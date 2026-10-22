@@ -69,6 +69,13 @@ describe('normaliseSettings', () => {
 		expect(normaliseSettings({ dayStartsAt: '4:05' }).dayStartsAt).toBe('04:05');
 	});
 
+	it('validates the dashboard settings', () => {
+		const out = normaliseSettings({ heatmapMetric: 'words', heatmapRangeMonths: 6, streakFreeze: false, weekStartsOn: 'sunday' });
+		expect(out).toMatchObject({ heatmapMetric: 'words', heatmapRangeMonths: 6, streakFreeze: false, weekStartsOn: 'sunday' });
+		const bad = normaliseSettings({ heatmapMetric: 'speed', heatmapRangeMonths: 5, streakFreeze: 'no', weekStartsOn: 'friday' });
+		expect(bad).toMatchObject({ heatmapMetric: 'minutes', heatmapRangeMonths: 12, streakFreeze: true, weekStartsOn: 'monday' });
+	});
+
 	it('ignores unknown keys', () => {
 		expect(normaliseSettings({ nonsense: 1 })).toEqual(DEFAULT_SETTINGS);
 	});

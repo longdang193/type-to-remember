@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Phase 3 — Dashboard and heatmap
+- Dashboard tab (ribbon icon and "Open dashboard" command; reuses its tab): current and longest streak, minutes this week, a GitHub-style calendar, and a per-day session list.
+- Calendar: metric (minutes, words, chunks, quality) and range (3, 6, 12 months) toggles, quartile colour levels from `--interactive-accent`, one-tab-stop keyboard navigation, accessible labels, and a tooltip.
+- Pure statistics in `src/core/stats`: day-key calendar maths, daily totals (qualifying sessions only, WPM kept per mode), levels, streaks with the freeze rule, and the calendar grid builder.
+- `SessionLog` lists months and emits save events; `SessionHistory` caches months for the dashboard.
+- Settings: calendar metric and range, forgive a missed day (default on), week start (Monday by default).
+- Debug scripts: `scripts/seed-sessions.mjs` (deterministic 14-month history with independent expected values), arrow-key support and clipped screenshots.
+- Decisions: quality is minutes times accuracy; the freeze forgives one missed day per rolling week; qualifying uses the stored value; the "due today" tile waits for Phase 6; renamed notes show as missing in history.
+- Fixes found by looking at the real app: month labels were stacked by grid auto-placement, active cells were grey because Obsidian's button style outranked a one-class selector, legend swatches had no size, and the tooltip was offset by a transformed ancestor.
+
 ### Phase 2 — Trigger, pre-session bar, settings, opt-in
 - Settings: flat, validated settings (`src/core/settings.ts`) kept in `data.json` behind a shared `SettingsStore`; declarative settings tab (session, content, matching, streaks).
 - Pre-session bar in the practice tab: length presets (15, 30, 60, 120 s; 25, 50, 100 words; no limit) and content toggles (headings, lists, quotes, tables, callouts, code), collapsible, with a gear for the matching options. It edits the same settings as the settings tab.

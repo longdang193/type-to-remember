@@ -9,6 +9,8 @@ import { TypeToRememberSettingTab } from './obsidian/settings-tab';
 import { toFileAdapter } from './obsidian/vault-adapter';
 import { SessionLog } from './storage/session-log';
 import { SettingsStore } from './storage/settings-store';
+import { SessionHistory } from './storage/session-history';
+import { DASHBOARD_VIEW_TYPE, DashboardView } from './views/dashboard-view';
 import { PRACTICE_VIEW_TYPE, PracticeView } from './views/practice-view';
 import type { PracticeServices } from './views/practice-view';
 
@@ -32,14 +34,24 @@ export default class TypeToRememberPlugin extends Plugin {
 			tzOffsetMinutes: (at) => -at.getTimezoneOffset(),
 		};
 		const noteChunks = new NoteChunks(this.app);
-		const services: PracticeServices = {
-			noteChunks,
-			log: new SessionLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app)),
-			deps,
-			settings,
-		};
+		const log = new SessionLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
+		const services: PracticeServices = { noteChunks, log, deps, settings };
+		const history = new SessionHistory(log);
 
 		this.registerView(PRACTICE_VIEW_TYPE, (leaf) => new PracticeView(leaf, services));
+		this.registerView(
+			DASHBOARD_VIEW_TYPE,
+			(leaf) =>
+				new DashboardView(leaf, {
+					history,
+					settings,
+					now: () => deps.now(),
+					tzOffsetMinutes: (at) => deps.tzOffsetMinutes(at),
+					openNote: (path) => this.openNote(path),
+					noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
+				}),
+		);
+		this.addRibbonIcon('keyboard', 'Open dashboard', () => void this.openDashboard());
 		this.addSettingTab(new TypeToRememberSettingTab(this.app, this, settings));
 		this.registerEvent(this.app.vault.on('modify', (file) => noteChunks.forget(file.path)));
 		this.registerEvent(this.app.vault.on('delete', (file) => noteChunks.forget(file.path)));
@@ -59,6 +71,12 @@ export default class TypeToRememberPlugin extends Plugin {
 				if (!checking) void this.openPractice(file);
 				return true;
 			},
+		});
+
+		this.addCommand({
+			id: 'open-dashboard',
+			name: 'Open dashboard',
+			callback: () => void this.openDashboard(),
 		});
 
 		this.addCommand({
@@ -82,6 +100,21 @@ export default class TypeToRememberPlugin extends Plugin {
 		const leaf = this.app.workspace.getLeaf('tab');
 		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state: { path: file.path } });
 		await this.app.workspace.revealLeaf(leaf);
+	}
+
+	/** Show the dashboard, reusing its tab if it is already open. */
+	private async openDashboard(): Promise<void> {
+		const existing = this.app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)[0];
+		const leaf = existing ?? this.app.workspace.getLeaf('tab');
+		if (!existing) await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true });
+		await this.app.workspace.revealLeaf(leaf);
+	}
+
+	private openNote(path: string): boolean {
+		const file = this.app.vault.getFileByPath(path);
+		if (!file) return false;
+		void this.app.workspace.getLeaf('tab').openFile(file);
+		return true;
 	}
 
 	/** The only action that writes to a note, and only because the user asked for it. */

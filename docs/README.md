@@ -9,7 +9,8 @@ How Type to Remember is built. The design intent lives in `../initial-details/`;
 | `src/modes/line` | The line-by-line state machine (pure; clock, id and timezone are injected) |
 | `src/storage` | Safe JSON files, the per-device session log, migrations, an in-memory adapter for tests |
 | `src/obsidian` | Vault reading (read-only, cached), device id, adapter wrapper |
-| `src/views` | The practice view (renders state, forwards input) |
+| `src/core/stats` | Pure statistics: calendar maths, daily totals, streaks, calendar grid, formatting |
+| `src/views` | The practice view and the dashboard (render state, forward input) |
 | `src/main.ts` | Registers the view and the "Start on current note" command |
 
 ## How a practice session flows
@@ -26,3 +27,8 @@ Notes are never written to.
 
 ## Decisions that differ from the first draft of the specs
 See `../CHANGELOG.md`. In short: chunk ids are content hash plus ordinal; session files are per device; `recallScore` is null at levels 1–2; atomic writes avoid `adapter.rename` because it cannot overwrite.
+
+## Dashboard data flow
+Sessions are written by `SessionLog` (one file per device per month). `SessionHistory` reads every month lazily and caches it; it is invalidated when this device saves a session and by the refresh button or tab focus. `dailyTotals` turns qualifying sessions into per-day totals, `buildHeatmap` lays them out in weeks, and the streak functions work on the set of practised days. All of this is pure and tested; the dashboard view only renders it.
+
+`node scripts/seed-sessions.mjs <expected.json> [--heavy]` writes a deterministic history into the scratch vault and the values to compare against, computed independently of the plugin code.

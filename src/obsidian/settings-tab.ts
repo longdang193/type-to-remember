@@ -17,12 +17,14 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 	}
 
 	getControlValue(key: string): unknown {
-		return this.store.get()[key as keyof PluginSettings];
+		const value = this.store.get()[key as keyof PluginSettings];
+		// Dropdown values are strings; the range is stored as a number.
+		return key === 'heatmapRangeMonths' ? String(value) : value;
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
 		try {
-			await this.store.update({ [key]: value });
+			await this.store.update({ [key]: key === 'heatmapRangeMonths' ? Number(value) : value });
 		} catch (error) {
 			console.error('[type-to-remember] could not save settings', error);
 		}
@@ -113,6 +115,33 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 							key: 'dayStartsAt',
 							validate: (value: string) => (parseDayStart(value) === null ? 'Use HH:MM, for example 04:00.' : undefined),
 						},
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Dashboard',
+				items: [
+					{
+						name: 'Calendar shows',
+						control: {
+							type: 'dropdown',
+							key: 'heatmapMetric',
+							options: { minutes: 'Minutes', words: 'Words', chunks: 'Chunks', quality: 'Quality (minutes times accuracy)' },
+						},
+					},
+					{
+						name: 'Calendar range',
+						control: { type: 'dropdown', key: 'heatmapRangeMonths', options: { '3': '3 months', '6': '6 months', '12': '12 months' } },
+					},
+					{
+						name: 'Forgive a missed day',
+						desc: 'One missed day per rolling week does not break a streak. Only sessions saved from now on follow the streak thresholds above.',
+						control: { type: 'toggle', key: 'streakFreeze' },
+					},
+					{
+						name: 'Week starts on',
+						control: { type: 'dropdown', key: 'weekStartsOn', options: { monday: 'Monday', sunday: 'Sunday' } },
 					},
 				],
 			},

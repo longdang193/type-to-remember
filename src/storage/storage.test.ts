@@ -3,6 +3,7 @@ import type { SessionSummary } from '../core/types';
 import { MemoryAdapter } from './adapter';
 import { readJsonSafely, writeJsonSafely } from './json-file';
 import { migrateSessionFile, SESSION_SCHEMA_VERSION } from './session-file';
+import { SessionHistory } from './session-history';
 import { monthOf, SessionLog } from './session-log';
 
 function session(id: string, dayKey = '2026-10-22', startedAt = `${dayKey}T10:00:00+01:00`): SessionSummary {
@@ -168,5 +169,76 @@ describe('SessionLog', () => {
 		const ids = (await log.loadMonth('2026-10')).map((s) => s.sessionId);
 		expect(ids).toContain('c');
 		expect(fs.files.has(`${BASE}/sessions/2026-10.dev1.json.corrupt`)).toBe(true);
+	});
+});
+
+describe('SessionLog months and events', () => {
+	it('lists months across devices, oldest first, ignoring other files', async () => {
+		const fs = new MemoryAdapter();
+		const a = new SessionLog(fs, BASE, 'dev1');
+		const b = new SessionLog(fs, BASE, 'dev2');
+		await a.append(session('a', '2026-11-02'));
+		await b.append(session('b', '2026-09-30'));
+		await a.append(session('c', '2026-11-03'));
+		fs.files.set(`${BASE}/sessions/notes.txt`, 'x');
+		fs.files.set(`${BASE}/sessions/2026-11.dev1.json.bak`, '{}');
+		expect(await a.listMonths()).toEqual(['2026-09', '2026-11']);
+	});
+
+	it('returns no months before anything is written', async () => {
+		expect(await new SessionLog(new MemoryAdapter(), BASE, 'dev1').listMonths()).toEqual([]);
+	});
+
+	it('notifies after a save, and stops after unsubscribe', async () => {
+		const log = new SessionLog(new MemoryAdapter(), BASE, 'dev1');
+		const seen: string[] = [];
+		const off = log.onAppend((s) => seen.push(s.sessionId));
+		await log.append(session('a'));
+		await log.append(session('a')); // duplicate: nothing new saved, no event
+		off();
+		await log.append(session('b'));
+		expect(seen).toEqual(['a']);
+	});
+});
+
+describe('SessionHistory', () => {
+	it('loads every month in order across devices and month boundaries', async () => {
+		const fs = new MemoryAdapter();
+		const a = new SessionLog(fs, BASE, 'dev1');
+		const b = new SessionLog(fs, BASE, 'dev2');
+		await a.append(session('oct', '2026-10-31'));
+		await b.append(session('nov', '2026-11-01'));
+		await a.append(session('dec', '2026-12-31'));
+		await b.append(session('jan', '2027-01-01'));
+		const history = new SessionHistory(a);
+		expect((await history.loadAll()).map((s) => s.sessionId)).toEqual(['oct', 'nov', 'dec', 'jan']);
+	});
+
+	it('caches months and re-reads only after a refresh', async () => {
+		const fs = new MemoryAdapter();
+		const log = new SessionLog(fs, BASE, 'dev1');
+		await log.append(session('a'));
+		const history = new SessionHistory(log);
+		expect(await history.loadAll()).toHaveLength(1);
+		// A session arriving from another device is not seen until a refresh.
+		await new SessionLog(fs, BASE, 'dev2').append(session('b', '2026-10-23'));
+		expect(await history.loadAll()).toHaveLength(1);
+		history.refresh();
+		expect(await history.loadAll()).toHaveLength(2);
+	});
+
+	it('picks up this device\'s own saves at once and tells listeners', async () => {
+		const log = new SessionLog(new MemoryAdapter(), BASE, 'dev1');
+		const history = new SessionHistory(log);
+		let changes = 0;
+		history.onChange(() => changes++);
+		expect(await history.loadAll()).toEqual([]);
+		await log.append(session('a'));
+		expect(changes).toBe(1);
+		expect((await history.loadAll()).map((s) => s.sessionId)).toEqual(['a']);
+	});
+
+	it('is empty for a fresh install', async () => {
+		expect(await new SessionHistory(new SessionLog(new MemoryAdapter(), BASE, 'dev1')).loadAll()).toEqual([]);
 	});
 });

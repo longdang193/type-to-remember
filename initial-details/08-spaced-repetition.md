@@ -33,4 +33,4 @@ Suggest moving up a recall level after 2 consecutive Good/Easy reviews at the cu
 ## Heatmap and streak rules
 - Only sessions with `qualifies = true` count (min accuracy 70%, min length 20 s, both configurable).
 - Day boundary uses "day starts at" (default 04:00).
-- Optional streak freeze: one missed day forgiven per week.
+- Streak freeze (default on): one missed day is forgiven in any rolling 7 days, and forgiven days must be at least 7 days apart. Two missed days in a row always end a streak, and a forgiven day does not add to the count. A streak is not broken until a whole day passes without practice, so today not yet practised does not reset it.

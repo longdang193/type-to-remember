@@ -19,8 +19,8 @@
 
 ## Dashboard (main tab)
 Top to bottom:
-1. Header strip: streak (with longest), due today count, minutes this week.
-2. **Heatmap** (GitHub-style): metric toggle (minutes, words, chunks reviewed, quality-weighted), range toggle (3/6/12 months).
+1. Header strip: current streak (with longest) and minutes this week. The "due today" tile arrives with the scheduler in Phase 6 rather than showing a fake zero.
+2. **Heatmap** (GitHub-style): metric toggle (minutes, words, chunks reviewed, quality), range toggle (3/6/12 months). Quality is minutes multiplied by accuracy.
    Tooltip with date, minutes, words, avg WPM, accuracy, notes practised. Click a day to list sessions; click a session to open the note.
    Colours from `--interactive-accent` with opacity steps. "Day starts at" respected.
 3. **Random practice panel**: include/exclude folder tree, tag filters, mode (true random / weighted / neglected first / shuffle bag),
@@ -41,3 +41,11 @@ first run with no sessions (hide heatmap noise, show a friendly start prompt).
 
 ## Styling
 Single `styles.css`, prefixed `ttr-`. Only CSS variables. Test light, dark, and at least two popular community themes.
+
+## Decisions made in Phase 3
+- The week starts on Monday by default (setting: Monday or Sunday); it drives the calendar layout and "this week".
+- The calendar and streaks count only sessions whose stored `qualifies` is true. The value is fixed when a session is saved, so changing a threshold later affects new sessions only.
+- The day list shows every session on a day, with a badge on those that do not count.
+- Notes are stored by path at the time of the session. A renamed or deleted note shows as "missing" in the day list; the stats are kept. Phase 4's note index can resolve renames through chunk hashes.
+- Sessions saved on another device appear when the dashboard is opened or focused, or through the refresh button; there is no typed API for plugin-folder file events.
+- Day cells are buttons with one tab stop and arrow-key movement; each carries its full description as its accessible label, and a shared tooltip repeats it visually.

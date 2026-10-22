@@ -1,4 +1,7 @@
 import { DEFAULT_DAY_STARTS_AT, MIN_NOTE_WORDS } from './defaults';
+import { HEATMAP_METRICS } from './stats/aggregate';
+import type { HeatmapMetric } from './stats/aggregate';
+import type { WeekStart } from './stats/calendar';
 import type { ExtractOptions, MatchOptions, Preset, Thresholds } from './types';
 
 export const SETTINGS_SCHEMA_VERSION = 1;
@@ -16,6 +19,9 @@ export const PRESET_IDS = [
 export type PresetId = (typeof PRESET_IDS)[number];
 
 export type CodeBlockChoice = 'exact' | 'comments';
+
+export const HEATMAP_RANGES = [3, 6, 12] as const;
+export type HeatmapRange = (typeof HEATMAP_RANGES)[number];
 
 /**
  * Flat so each key binds straight to a settings control. The practice bar and the settings tab
@@ -44,6 +50,11 @@ export interface PluginSettings {
 	dayStartsAt: string;
 	/** Notes with fewer typeable words than this cannot be practised. */
 	minNoteWords: number;
+	heatmapMetric: HeatmapMetric;
+	heatmapRangeMonths: HeatmapRange;
+	/** Forgive one missed day per rolling week when counting streaks. */
+	streakFreeze: boolean;
+	weekStartsOn: WeekStart;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -65,6 +76,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	minSessionSeconds: 20,
 	dayStartsAt: '04:00',
 	minNoteWords: MIN_NOTE_WORDS,
+	heatmapMetric: 'minutes',
+	heatmapRangeMonths: 12,
+	streakFreeze: true,
+	weekStartsOn: 'monday',
 };
 
 /** Shape of data.json. */
@@ -126,6 +141,10 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		minSessionSeconds: whole(source.minSessionSeconds, 5, 600, d.minSessionSeconds),
 		dayStartsAt: dayStart === null ? d.dayStartsAt : formatDayStart(dayStart),
 		minNoteWords: whole(source.minNoteWords, 5, 500, d.minNoteWords),
+		heatmapMetric: HEATMAP_METRICS.find((m) => m === source.heatmapMetric) ?? d.heatmapMetric,
+		heatmapRangeMonths: HEATMAP_RANGES.find((r) => r === source.heatmapRangeMonths) ?? d.heatmapRangeMonths,
+		streakFreeze: bool(source.streakFreeze, d.streakFreeze),
+		weekStartsOn: source.weekStartsOn === 'sunday' ? 'sunday' : d.weekStartsOn,
 	};
 }
 

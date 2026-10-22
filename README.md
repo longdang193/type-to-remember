@@ -13,6 +13,9 @@ More options are in **Settings > Type to Remember**: matching rules (case, punct
 
 Typing the text with the prompt in view builds fluency; it is not a test of recall.
 
+### Dashboard
+Open it from the ribbon icon or the **Open dashboard** command. It shows your current and longest streak, minutes this week, and a calendar of the last 3, 6 or 12 months by minutes, words, chunks or quality (minutes multiplied by accuracy). Choose a day to see its sessions and jump to the notes. Only sessions that meet the accuracy and length thresholds count towards the calendar and streaks.
+
 ### Opting notes in
 Notes you want in future pickers and random pools can be opted in three ways: the frontmatter property `type-to-remember: true`, the tag `#remember`, or the three-dot menu item **Add to type to remember** (or the command **Opt in current note**), which adds the property. You can practise any note without opting it in.
 

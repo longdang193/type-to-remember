@@ -128,7 +128,14 @@ if (command === 'status') {
 	printEvents(events);
 } else if (command === 'screenshot') {
 	const file = resolve(args[0] ?? join(scratch, 'screenshot.png'));
-	const res = await send('Page.captureScreenshot', { format: 'png' });
+	// Optional --clip x,y,w,h in CSS pixels (scale 1) to inspect one region closely.
+	const clipAt = args.indexOf('--clip');
+	const params = { format: 'png' };
+	if (clipAt >= 0) {
+		const [x, y, width, height] = (args[clipAt + 1] ?? '').split(',').map(Number);
+		params.clip = { x, y, width, height, scale: 2 };
+	}
+	const res = await send('Page.captureScreenshot', params);
 	writeFileSync(file, Buffer.from(res.result.data, 'base64'));
 	console.log(file);
 } else if (command === 'type' || command === 'key') {
@@ -138,6 +145,12 @@ if (command === 'status') {
 		Tab: { key: 'Tab', code: 'Tab', vk: 9 },
 		Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
 		Enter: { key: 'Enter', code: 'Enter', vk: 13 },
+		ArrowLeft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+		ArrowUp: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+		ArrowRight: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
+		ArrowDown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
+		Home: { key: 'Home', code: 'Home', vk: 36 },
+		End: { key: 'End', code: 'End', vk: 35 },
 	};
 	const press = async (info) => {
 		await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: info.key, code: info.code, windowsVirtualKeyCode: info.vk });

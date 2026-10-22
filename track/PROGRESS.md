@@ -5,7 +5,8 @@
 | 0 Scaffold | Done 2026-10-22 |
 | 1 Content pipeline, line-by-line, session logging | Done 2026-10-22, awaiting review |
 | 2 Trigger, pre-session bar, settings, opt-in | Done 2026-10-22, awaiting review |
-| 3–9 | Not started |
+| 3 Dashboard and heatmap | Done 2026-10-22, awaiting review |
+| 4–9 | Not started |
 
 ## Phase 1 checks
 - `npm run build`, `npm run lint`, `npm test` (147 tests) pass.
@@ -32,3 +33,14 @@
   - no hard-coded colours in `styles.css`; light and dark screenshots; clean unload.
 - The three-dot menu was tested by triggering `file-menu` with a stub (macOS native menus are not in the DOM), so the click path through a real native menu is untested.
 - Not covered: Windows, Linux, mobile, IME, community themes.
+
+## Phase 3 checks
+- `npm run build`, `npm run lint`, `npm test` (272 tests) pass.
+- Real Obsidian 1.14.4 on macOS, isolated scratch vault, release files only, with a seeded 14-month history in two device files:
+  - every one of the 70 active calendar days matches an independent computation of minutes, words and chunks; days either side of month and year ends are correct; days outside the range are absent; a day with only a non-qualifying session is blank but listed with a badge; a session present in both device files counts once;
+  - header tiles match the independent values (streak 8 with the freeze, 5 without, longest 40, 54 minutes this week; 1 h 33 min with a Sunday week start);
+  - metric and range toggles, tooltip text and placement, day list, note link (opens the note), missing note label, keyboard navigation (real key events: arrows, Home, End), empty state;
+  - a real practice session (real key events) updated an open dashboard: streak 8 to 9, today's cell lit;
+  - 2,739 sessions in 96 files: full reload and render 175 to 340 ms, metric switch 16 ms, 28 MB heap;
+  - light and dark screenshots; no colour literals in `styles.css`; clean unload with the dashboard open (no console output, tooltip and ribbon icon removed).
+- Not covered: Windows, Linux, mobile, community themes, behaviour with very long histories (years of daily use), and sessions arriving from another device while the dashboard is open (they appear on refresh or focus only).
