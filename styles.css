@@ -64,13 +64,17 @@
 	position: relative;
 }
 
+/* A drawn dot, not a glyph: centred across the space and at mid height, well above a full stop's baseline. */
 .ttr-space::after {
-	content: "\00b7";
+	content: "";
 	position: absolute;
-	top: 0;
-	left: 0;
-	width: 100%;
-	text-align: center;
+	top: 55%;
+	left: 50%;
+	width: 0.2em;
+	height: 0.2em;
+	border-radius: 50%;
+	background-color: currentcolor;
+	transform: translate(-50%, -50%);
 }
 
 .ttr-char.ttr-pending {
