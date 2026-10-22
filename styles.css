@@ -68,7 +68,7 @@
 .ttr-space::after {
 	content: "";
 	position: absolute;
-	top: 55%;
+	top: 45%;
 	left: 50%;
 	width: 0.2em;
 	height: 0.2em;
