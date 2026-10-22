@@ -34,7 +34,7 @@ interface PracticeState {
 }
 
 const VISIBLE_BEFORE = 1;
-const VISIBLE_AFTER = 2;
+const VISIBLE_AFTER = 4;
 const MIN_LIVE_WPM_SECONDS = 2;
 
 /** Practice tab for line-by-line mode. Read-only: it never writes to a note. */
@@ -313,7 +313,7 @@ export class PracticeView extends ItemView {
 			if (distance < -VISIBLE_BEFORE || distance > VISIBLE_AFTER) return;
 			const row = linesEl.createDiv({ cls: 'ttr-line' });
 			if (distance < 0) row.addClass('ttr-line-done');
-			if (distance > 0) row.addClass('ttr-line-next');
+			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
 			const prompt = row.createDiv({ cls: 'ttr-prompt' });
 			const chars = Array.from(line);
 			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.

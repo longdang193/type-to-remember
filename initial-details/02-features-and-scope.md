@@ -3,7 +3,7 @@
 ## Tier 1 — MVP (usable end to end)
 - Command and three-dot-menu entry "Type to remember" on the active note.
 - Content pipeline: markdown to typeable text, chunking by heading and paragraph (30–80 words).
-- **Line-by-line mode**, recall level 1 (Copy). Prompt line with an input line under it; a window of 3–4 lines visible.
+- **Line-by-line mode**, recall level 1 (Copy). Prompt line with an input line under it; a window of one finished line, the active line and four upcoming lines (owner decision; it was 3–4 lines in the first draft).
 - Pre-session bar: preset (15 s, 30 s, 60 s, 120 s, word count 25/50/100, no limit), include/exclude toggles
   (headings, lists, quotes, tables, callouts; code blocks off by default).
 - Live stats: WPM, accuracy, time, progress. Results screen.

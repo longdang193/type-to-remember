@@ -16,7 +16,7 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 
 ## Mode 1: Line-by-line (build first)
 - A chunk is broken into display lines of 5–8 words (by word count, never by pane width). Single long tokens (URLs) get their own line.
-- Visible window: 3–4 lines; the active line's input sits directly beneath its prompt line; completed lines collapse upward.
+- Visible window: one finished line, the active line and four upcoming lines (owner decision; the first draft said 3–4 lines). Upcoming lines fade with distance. The active line's input sits directly beneath its prompt line; completed lines collapse upward.
 - Prompt in muted grey. Every space in the prompt is drawn as a centre dot (·), over a real space. Characters you have typed correctly turn the normal text colour; a wrong character, or a wrong space (its dot), turns the error colour. There is no background box or underline (owner decision, Phase 3 review). The input line is exactly as wide as the prompt line and uses the same font and padding, so typed characters sit under the prompt characters. A caret on the active input.
 - Line completes when its character count is reached (and, if "block on error" is set, only when all characters match).
 - A line locks automatically when its length is reached (and every character matches, if "block on error" is on). There is no early skip. Esc pauses. Tab restarts the chunk. Settings control these bindings.
