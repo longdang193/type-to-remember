@@ -12,7 +12,7 @@ Default simplifications:
 - Callouts: type line removed, body kept (toggle).
 - Tables: off by default; if on, each row becomes "cell, cell, cell".
 - Math (`$...$`): off by default.
-- Headings: a toggle "type headings" (default on in the chunk as a short first line) or "show only as section titles".
+- Headings: typed headings do not count towards chunk size or the minimum note length. A toggle "type headings" (default on in the chunk as a short first line) or "show only as section titles".
 - Code blocks: **off by default**. Options: skip, type exactly (preserve indentation, no auto-indent), or type comments only.
 
 Toggles exposed in the pre-session bar: headings, lists, quotes, tables, callouts, code blocks. "All bodies enabled by default" means all prose body text on; code blocks and tables are the exceptions, chosen deliberately.
@@ -35,8 +35,14 @@ Toggles exposed in the pre-session bar: headings, lists, quotes, tables, callout
 - Invalidate on `metadataCache.on('changed')`. Keep a lightweight index (path, tags, opt-in flag, chunk ids, typeable word count) for pools and the picker.
 
 ## Edits and identity
+- Chunk identity is its content hash plus a duplicate ordinal within the note (path is not part of it). Extraction and chunking are versioned (`PIPELINE_VERSION`); bumping it invalidates caches and ids on purpose.
 - Chunk identity is its content hash. If a chunk text changes, it appears as a new chunk; old state is kept for a grace period (default 30 days), then pruned.
 - Show a small "updated" badge on changed chunks in the picker.
 
 ## Test list (minimum)
 Frontmatter stripping; wikilink alias; nested lists; callouts; tables off and on; code block modes; very long paragraph; single-word paragraph; unicode (accents, CJK, emoji); empty note; note with only code; heading-only note; hash stability on whitespace-only edits.
+
+## Known limits (Phase 1)
+- Setext headings (underlined with `===` or `---`) are not recognised.
+- Code blocks typed "exactly" keep their indentation in the extracted text, but the line-by-line display collapses whitespace; this is revisited if a code mode is built.
+- Comments (`<!-- -->`, `%% %%`) are removed outside code fences; escaped characters lose their backslash inside inline code.

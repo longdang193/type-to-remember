@@ -5,12 +5,12 @@ Fixed interfaces between layers. Implement as TypeScript types in `src/core/type
 ## Chunk (output of content pipeline)
 | Field | Type | Notes |
 |---|---|---|
-| id | string | Hash of normalised text plus note path |
+| id | string | `contentHash` plus a duplicate ordinal within the note (`<hash>:<n>`). Not the path, so renames keep progress (decided Phase 1) |
 | notePath | string | Vault-relative path at time of extraction |
 | headingPath | string[] | e.g. ["Networking", "TCP"] |
 | text | string | Typeable text, after extraction rules |
-| wordCount | number | 30–80 target |
-| keyTerms | string[] | For cloze; heuristic in MVP |
+| wordCount | number | 30–80 target; body words only, a typed heading line is not counted |
+| keyTerms | string[] | For cloze; empty until Phase 7, when extraction records the marks |
 | contentHash | string | Hash of text only (for edit tracking) |
 | index | number | Order within note |
 
@@ -25,17 +25,17 @@ Fixed interfaces between layers. Implement as TypeScript types in `src/core/type
 | level | 1–5 | Recall level |
 | preset | string | e.g. "time-60", "words-50", "none" |
 | activeSeconds | number | Excludes pauses |
-| chunks | array | Per chunk: chunkId, notePath, contentHash, words typed, accuracy, errors (count), recallScore (nullable) |
+| chunks | array | Per chunk: chunkId, notePath, contentHash, words typed, accuracy, errors (count), recallScore (null at levels 1 and 2, never 0) |
 | netWpm / rawWpm | number | |
 | wpmKind | enum | "live" / "estimated" |
 | accuracy | number | 0–1 |
 | qualifies | boolean | Passed min accuracy and min length (for heatmap and streak) |
 | source | enum | "note" / "multi" / "random" |
-| weakWords | array | Optional, top mistyped words (cap at 10) |
+| weakWords | array | Optional, `{ word, errors }`, top mistyped words (cap at 10). Discarded with a restarted chunk attempt |
 
 ## Storage layout (inside the plugin's own folder)
 - `data.json` — settings, saved presets, small state (index version, last-used options).
-- `sessions/YYYY-MM.json` — append-only list of session summaries for that month. One file per month limits conflict surface and size.
+- `sessions/YYYY-MM.<deviceId>.json` — append-only `{ schemaVersion, sessions }` for that month, **one file per device** so a sync service never sees two devices change the same file (decided Phase 1). Loading merges every file for the month by `sessionId`. The device id is kept in local storage, not in synced data. The month comes from `dayKey`.
 - `chunk-state.json` — per chunk or per note schedule state (see 08), keyed by chunk id. Written atomically (write temp, then rename).
 - `daily-rollup.json` — optional totals per day for sessions older than 12 months, so old months can be archived.
 - Every file has a `schemaVersion` and a migration function.
@@ -43,7 +43,7 @@ Fixed interfaces between layers. Implement as TypeScript types in `src/core/type
 ## Rules
 - Never store per-keystroke data. One summary per session.
 - Session files are append-only. Merge on load by `sessionId`; ignore duplicates.
-- Writes are debounced and atomic. On parse failure, keep a `.bak` and start safely rather than overwriting.
+- Writes are serialised and safe. Obsidian's `adapter.rename` fails when the target exists (verified 1.14.4), so: write a complete `.tmp`, copy the old file to `.bak`, write the target, delete the `.tmp`. On a parse failure the file is kept as `.corrupt`, a leftover `.tmp` or `.bak` is used, and reading never throws.
 - Paths in saved presets are updated on `vault.on('rename')`; on `delete`, flag the entry rather than delete silently.
 - Notes opt-in is stored in the note (frontmatter or tag), not duplicated in plugin data, except the menu action which writes the frontmatter property only after explicit user action.
 

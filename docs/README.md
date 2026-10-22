@@ -1,11 +1,28 @@
 # Developer documentation
 
-How Type to Remember is built.
+How Type to Remember is built. The design intent lives in `../initial-details/`; this explains what exists.
 
-- Design intent and specs: `../initial-details/` (source of truth).
-- Layout: `src/core` pure logic (no `obsidian` imports), `src/modes` typing modes, `src/obsidian` vault and commands,
-  `src/storage` files in the plugin folder, `src/views` UI.
-- Testing in a real app: `npm run vault:create`, `npm run debug:launch`, then `npm run debug -- <command>`
-  (`status`, `eval "<js>"`, `reload`, `console`, `screenshot`, `stop`). The scratch Obsidian uses its own profile and a
-  copy of the test vault, never your real one.
-- Each phase is planned, approved, built, tested and summarised before the next starts. Progress is in `../track/`.
+## Layout
+| Folder | What it holds |
+|---|---|
+| `src/core` | Pure logic, no `obsidian` import: `extract`, `chunk`, `match`, `stats`, shared `types.ts` and `defaults.ts` |
+| `src/modes/line` | The line-by-line state machine (pure; clock, id and timezone are injected) |
+| `src/storage` | Safe JSON files, the per-device session log, migrations, an in-memory adapter for tests |
+| `src/obsidian` | Vault reading (read-only, cached), device id, adapter wrapper |
+| `src/views` | The practice view (renders state, forwards input) |
+| `src/main.ts` | Registers the view and the "Start on current note" command |
+
+## How a practice session flows
+1. The command passes the active note's path to a new practice tab.
+2. `NoteChunks` reads the note with `cachedRead` and runs `extractSections`, then `chunkSections`. Results are cached per modification time, options and pipeline version.
+3. The view builds a `LineSession` and renders the active line. Each `input` event sends the input's value to the session, which decides what is correct and when a line locks.
+4. When the session ends (last line, time or word limit, Finish, or closing the tab) `toSummary()` produces one `SessionSummary`, which `SessionLog` appends to `sessions/YYYY-MM.<deviceId>.json`.
+
+Notes are never written to.
+
+## Testing
+- `npm test` runs the unit tests (pure logic and storage).
+- Real-app testing uses an isolated Obsidian: `npm run vault:create`, `npm run debug:launch`, then `npm run debug -- status | eval "<js>" | reload | console | screenshot | stop`. It uses its own profile and a scratch copy of the test vault, never your real vault.
+
+## Decisions that differ from the first draft of the specs
+See `../CHANGELOG.md`. In short: chunk ids are content hash plus ordinal; session files are per device; `recallScore` is null at levels 1–2; atomic writes avoid `adapter.rename` because it cannot overwrite.

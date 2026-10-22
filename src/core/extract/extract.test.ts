@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_EXTRACT_OPTIONS } from '../defaults';
+import type { ExtractOptions } from '../types';
+import { extractSections } from './extract';
+import { stripFrontmatter } from './frontmatter';
+import { simplifyInline } from './inline';
+
+const opts = (over: Partial<ExtractOptions> = {}): ExtractOptions => ({ ...DEFAULT_EXTRACT_OPTIONS, ...over });
+const paragraphs = (md: string, over: Partial<ExtractOptions> = {}): string[] =>
+	extractSections(md, opts(over)).flatMap((s) => s.paragraphs);
+
+describe('stripFrontmatter', () => {
+	it('removes a leading YAML block', () => {
+		expect(stripFrontmatter('---\ntitle: x\ntags: [a]\n---\nBody')).toBe('Body');
+	});
+	it('leaves a horizontal rule that is not at the start', () => {
+		expect(stripFrontmatter('Intro\n---\nmore\n---\nend')).toBe('Intro\n---\nmore\n---\nend');
+	});
+	it('handles CRLF and a BOM', () => {
+		expect(stripFrontmatter('﻿---\r\na: 1\r\n---\r\nBody')).toBe('Body');
+	});
+});
+
+describe('simplifyInline', () => {
+	const s = (t: string): string => simplifyInline(t, { math: false });
+	it('flattens emphasis, strike and highlight', () => {
+		expect(s('**bold** and *italic* and ~~gone~~ and ==marked==')).toBe('bold and italic and gone and marked');
+	});
+	it('keeps snake_case intact but unwraps _italic_', () => {
+		expect(s('use snake_case_name and _this_ one')).toBe('use snake_case_name and this one');
+	});
+	it('uses the alias of a wikilink, else the target', () => {
+		expect(s('see [[Note|the alias]] and [[Other Note]]')).toBe('see the alias and Other Note');
+	});
+	it('reads a heading link as "Note > Heading"', () => {
+		expect(s('[[Note#Part]]')).toBe('Note > Part');
+	});
+	it('keeps link text and drops the url', () => {
+		expect(s('[docs](https://example.com/x)')).toBe('docs');
+	});
+	it('keeps inline code text without backticks, untouched by emphasis rules', () => {
+		expect(s('run `a*b*c` now')).toBe('run a*b*c now');
+	});
+	it('drops embeds and images', () => {
+		expect(s('before ![[pic.png]] after ![alt](x.png)')).toBe('before after');
+	});
+	it('honours escapes', () => {
+		expect(s('2 \\* 3 \\* 4 and \\*not italic\\*')).toBe('2 * 3 * 4 and *not italic*');
+	});
+	it('drops inline math unless enabled, and does not eat prices', () => {
+		expect(s('area is $a^2$ here')).toBe('area is here');
+		expect(simplifyInline('area is $a^2$ here', { math: true })).toBe('area is a^2 here');
+		expect(s('costs $5 and $10 total')).toBe('costs $5 and $10 total');
+	});
+	it('strips html tags and block ids but not comparison signs', () => {
+		expect(s('a <b>bold</b> line ^abc123')).toBe('a bold line');
+		expect(s('1 < 2 and 3 > 2')).toBe('1 < 2 and 3 > 2');
+	});
+});
+
+describe('extractSections', () => {
+	it('returns nothing for an empty note', () => {
+		expect(extractSections('', opts())).toEqual([]);
+		expect(extractSections('\n\n  \n', opts())).toEqual([]);
+	});
+
+	it('drops frontmatter, comments, rules, footnotes, embeds and query blocks', () => {
+		const md = [
+			'---',
+			'type-to-remember: true',
+			'---',
+			'Visible <!-- hidden --> text.',
+			'%% obsidian comment %%',
+			'---',
+			'[^1]: footnote body',
+			'![[embedded note]]',
+			'```dataview',
+			'TABLE file.name',
+			'```',
+			'Last line.',
+		].join('\n');
+		expect(paragraphs(md, { codeBlocks: 'exact' })).toEqual(['Visible text.', 'Last line.']);
+	});
+
+	it('strips multi-line comments', () => {
+		expect(paragraphs('one\n<!--\nhidden\nlines\n-->\ntwo')).toEqual(['one two']);
+		expect(paragraphs('a\n\n%%\nsecret\n%%\n\nb')).toEqual(['a', 'b']);
+	});
+
+	it('builds heading paths and types headings as section titles', () => {
+		const sections = extractSections('# A\n\nintro\n\n## B\n\nbody\n\n# C\n\nend', opts());
+		expect(sections.map((s) => s.headingPath)).toEqual([['A'], ['A', 'B'], ['C']]);
+		expect(sections.map((s) => s.heading)).toEqual(['A', 'B', 'C']);
+	});
+
+	it('keeps the path but omits the typed heading when headings are off', () => {
+		const [section] = extractSections('# A\n\ntext', opts({ headings: false }));
+		expect(section?.headingPath).toEqual(['A']);
+		expect(section?.heading).toBeNull();
+	});
+
+	it('gives text before the first heading an empty path', () => {
+		const [section] = extractSections('lead\n\n# A\n\nbody', opts());
+		expect(section?.headingPath).toEqual([]);
+	});
+
+	it('joins wrapped lines into one paragraph and splits on blank lines', () => {
+		expect(paragraphs('line one\nline two\n\nnext para')).toEqual(['line one line two', 'next para']);
+	});
+
+	it('handles nested lists and task markers, stripping markers by default', () => {
+		const md = '- top\n  - nested\n    - deeper\n- [ ] todo\n- [x] done\n1. first\n2) second';
+		expect(paragraphs(md)).toEqual(['top', 'nested', 'deeper', 'todo', 'done', 'first', 'second']);
+	});
+
+	it('can keep list markers, and can skip lists', () => {
+		expect(paragraphs('- a\n- b', { listMarkers: true })).toEqual(['- a', '- b']);
+		expect(paragraphs('intro\n\n- a\n- b', { lists: false })).toEqual(['intro']);
+	});
+
+	it('joins an indented list continuation to its item', () => {
+		expect(paragraphs('- item one\n  continues here\n- item two')).toEqual(['item one continues here', 'item two']);
+	});
+
+	it('removes the callout type line and keeps the body; toggles work', () => {
+		const md = '> [!note] A title\n> Body line one\n> body line two\n\nafter';
+		expect(paragraphs(md)).toEqual(['Body line one body line two', 'after']);
+		expect(paragraphs(md, { callouts: false })).toEqual(['after']);
+	});
+
+	it('keeps plain quotes unless switched off', () => {
+		expect(paragraphs('> quoted words\n\nplain')).toEqual(['quoted words', 'plain']);
+		expect(paragraphs('> quoted words\n\nplain', { quotes: false })).toEqual(['plain']);
+	});
+
+	it('skips tables by default and flattens rows when on', () => {
+		const md = '| Name | Role |\n| --- | --- |\n| Ada | Maths |\n\nafter';
+		expect(paragraphs(md)).toEqual(['after']);
+		expect(paragraphs(md, { tables: true })).toEqual(['Name, Role', 'Ada, Maths', 'after']);
+	});
+
+	it('skips code blocks by default', () => {
+		expect(paragraphs('before\n\n```ts\nconst x = 1;\n```\n\nafter')).toEqual(['before', 'after']);
+	});
+
+	it('types code exactly, keeping indentation, when asked', () => {
+		const md = '```py\ndef f():\n    return 1\n```';
+		expect(paragraphs(md, { codeBlocks: 'exact' })).toEqual(['def f():\n    return 1']);
+	});
+
+	it('types only code comments in comments mode', () => {
+		const md = '```js\n// adds one\nconst a = 1;\n# ignore? no, a comment\n```';
+		expect(paragraphs(md, { codeBlocks: 'comments' })).toEqual(['adds one ignore? no, a comment']);
+	});
+
+	it('copes with an unterminated code fence and a note of only code', () => {
+		expect(paragraphs('```\nnever closed')).toEqual([]);
+		expect(paragraphs('```\nnever closed', { codeBlocks: 'exact' })).toEqual(['never closed']);
+	});
+
+	it('treats a heading-only note as having no paragraphs', () => {
+		expect(extractSections('# Title\n\n## Another', opts())).toEqual([]);
+	});
+
+	it('skips block math unless enabled', () => {
+		expect(paragraphs('a\n\n$$\nx^2\n$$\n\nb')).toEqual(['a', 'b']);
+		expect(paragraphs('one $$x$$ line\n\n$$y$$\n\nend', { math: true })).toEqual(['one x line', 'y', 'end']);
+	});
+
+	it('does not treat a hashtag line as a heading', () => {
+		expect(paragraphs('#tag at start')).toEqual(['#tag at start']);
+	});
+
+	it('keeps unicode: accents, CJK and emoji', () => {
+		expect(paragraphs('Café déjà vu 日本語のテキスト 🎉 done')).toEqual(['Café déjà vu 日本語のテキスト 🎉 done']);
+	});
+
+	it('normalises to NFC', () => {
+		const decomposed = 'café';
+		expect(paragraphs(decomposed)).toEqual(['café']);
+	});
+});

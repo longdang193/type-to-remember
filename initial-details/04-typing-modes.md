@@ -19,7 +19,7 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 - Visible window: 3–4 lines; the active line's input sits directly beneath its prompt line; completed lines collapse upward.
 - Prompt in muted grey; typed characters correct = normal colour, wrong = error colour; a caret on the active input.
 - Line completes when its character count is reached (and, if "block on error" is set, only when all characters match).
-- Space/Enter advances. Esc pauses. Tab restarts the chunk. Settings control these bindings.
+- A line locks automatically when its length is reached (and every character matches, if "block on error" is on). There is no early skip. Esc pauses. Tab restarts the chunk. Settings control these bindings.
 - Timer: starts on first keystroke. Presets: time (15/30/60/120 s), words (25/50/100), none. When time ends, session ends mid-chunk and records partial progress.
 - At level 2 (Fade) a completed prompt line fades as the next begins; at level 3 (Hint) the prompt line shows only first letters of words while the input line is blank.
 
@@ -49,13 +49,13 @@ Key terms for cloze (level 4): MVP uses simple heuristics (bold text, capitalise
 Optional AI selection is later and behind a setting.
 
 ## Matching and strictness (shared settings, per-mode interpretation)
-- Case sensitive: off by default. Punctuation strict: off by default (ignore trailing punctuation differences).
+- Case sensitive: off by default. Punctuation strict: off by default. Phase 1 reading of "not strict": any punctuation mark is accepted for any other (so "," for "."), never for a letter, digit or space.
 - Smart quotes and dashes normalised. Multiple spaces collapse. Unicode normalised (NFC).
 - Backspace allowed: on by default. Stop on error: off by default.
 - Define these in `src/core/match` as pure functions with a table of test cases.
 
 ## Metrics definitions (write these into tests)
 - **Raw WPM** = all typed characters / 5 per minute. **Net WPM** = correct characters / 5 per minute.
-- **Accuracy** = correct keystrokes / total keystrokes (live modes); matched words / total words (chat mode).
-- **Recall score** = fraction of chunk text the user produced correctly **without prompt visible**; 0 at level 1–2 by definition unless prompt hidden.
+- **Accuracy** = correct keystrokes / total keystrokes (live modes); matched words / total words (chat mode). Every appended character is a keystroke, so a mistake that is later corrected still counts against accuracy; backspaces are not keystrokes. Net WPM uses characters correct in the final text; raw WPM uses all keystrokes.
+- **Recall score** = fraction of chunk text the user produced correctly **without prompt visible**; `null` at levels 1–2 (prompt visible), never 0.
 - WPM is stored with its mode and never aggregated across modes.

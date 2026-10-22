@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Phase 1 — Content pipeline, line-by-line mode (level 1), session logging
+- Content pipeline (pure, in `src/core`): frontmatter, comments, embeds and query blocks removed; inline Markdown simplified; headings, lists, quotes, callouts, tables, maths and code-block modes; chunking to 30–80 words (hard cap 120); content hashing; 5–8 word display lines.
+- Matching primitives with forgiving rules (case, smart quotes and dashes, punctuation, NFC).
+- Line-by-line state machine (pure, injected clock): timer on first keystroke, pause, restart chunk, time and word presets, partial progress, weak words.
+- Practice view (read-only) with live stats, pause overlay and results screen; command "Start on current note".
+- Session summaries written to per-device monthly files and merged on load; safe writes with `.bak` and `.corrupt` recovery.
+- 147 Vitest tests.
+- Known limits: header inside the practice tab stays "Type to remember" (tab title is correct); Setext headings are not recognised; preset and matching settings use defaults until Phase 2.
+
 ### Phase 0 — Scaffold
 - Plugin scaffold: TypeScript (strict), esbuild, Vitest, ESLint (`obsidianmd`), stylelint.
 - `manifest.json` (`isDesktopOnly: true`, `minAppVersion` 1.13.4), MIT licence.

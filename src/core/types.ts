@@ -1,0 +1,106 @@
+/** Fixed contracts between layers (see initial-details/05-data-contracts.md). */
+
+export type Mode = 'line' | 'inline' | 'chat';
+export type Level = 1 | 2 | 3 | 4 | 5;
+export type WpmKind = 'live' | 'estimated';
+export type Source = 'note' | 'multi' | 'random';
+
+export type CodeBlockMode = 'skip' | 'exact' | 'comments';
+
+export interface ExtractOptions {
+	headings: boolean;
+	lists: boolean;
+	/** Keep list markers ("-", "1.") as a prefix. Default off. */
+	listMarkers: boolean;
+	quotes: boolean;
+	callouts: boolean;
+	tables: boolean;
+	math: boolean;
+	codeBlocks: CodeBlockMode;
+}
+
+/** A heading and the typeable paragraphs beneath it, before chunking. */
+export interface Section {
+	headingPath: string[];
+	/** Heading text to type as the first line, or null when headings are off or there is none. */
+	heading: string | null;
+	paragraphs: string[];
+}
+
+export interface ChunkLimits {
+	minWords: number;
+	targetMaxWords: number;
+	hardCapWords: number;
+}
+
+/** Output of the content pipeline. */
+export interface Chunk {
+	/** contentHash plus a duplicate ordinal within the note, so renames keep progress. */
+	id: string;
+	notePath: string;
+	headingPath: string[];
+	/** Typeable text. A heading line, when typed, is separated from the body by "\n". */
+	text: string;
+	/** Body words only; typed headings are not counted. */
+	wordCount: number;
+	keyTerms: string[];
+	contentHash: string;
+	index: number;
+}
+
+export interface MatchOptions {
+	caseSensitive: boolean;
+	punctuationStrict: boolean;
+	backspace: boolean;
+	/** Block line completion until every character matches. */
+	stopOnError: boolean;
+}
+
+export interface Thresholds {
+	/** 0 to 1. */
+	minAccuracy: number;
+	minSeconds: number;
+}
+
+export interface WeakWord {
+	word: string;
+	errors: number;
+}
+
+export interface ChunkResult {
+	chunkId: string;
+	notePath: string;
+	contentHash: string;
+	wordsTyped: number;
+	/** 0 to 1, correct keystrokes over all keystrokes for this chunk. */
+	accuracy: number;
+	/** Count of wrong keystrokes. */
+	errors: number;
+	/** Null at levels 1 and 2 (prompt visible). */
+	recallScore: number | null;
+}
+
+/** Output of any typing mode. One per session; never per keystroke. */
+export interface SessionSummary {
+	sessionId: string;
+	/** Local time with offset, e.g. 2026-10-22T18:30:00+01:00. */
+	startedAt: string;
+	endedAt: string;
+	/** Local date (YYYY-MM-DD) after applying the "day starts at" setting. */
+	dayKey: string;
+	mode: Mode;
+	level: Level;
+	/** "none", "time-60" or "words-50". */
+	preset: string;
+	/** Excludes pauses. */
+	activeSeconds: number;
+	chunks: ChunkResult[];
+	netWpm: number;
+	rawWpm: number;
+	wpmKind: WpmKind;
+	/** 0 to 1. */
+	accuracy: number;
+	qualifies: boolean;
+	source: Source;
+	weakWords?: WeakWord[];
+}
