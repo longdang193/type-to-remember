@@ -11,7 +11,7 @@
   and toggles for headings, lists, quotes, tables, callouts, code blocks. Collapsible so it stays light.
 - **Gear icon top right** opens the matching options (case, strict punctuation, backspace, stop on error). Everything else is in the plugin's settings tab. The bar and the settings tab edit the same stored settings (decided Phase 2), so there is no separate "last used" layer. Controls are disabled while typing and enabled when paused, on the results screen and before the first keystroke; the bar collapses on the first keystroke.
 - Key rebinding (Esc, Tab) is deferred to Phase 9: Obsidian's hotkey UI cannot bind keys inside the practice input.
-- Prompt text in mild grey with spaces shown as centre dots; correct text normal; errors in the theme's error colour (red letter, or red dot for a wrong space), with no box or underline. The input line matches the prompt line's width. Caret visible, respects reduced-motion.
+- Prompt text in mild grey with spaces shown as centre dots; correct text normal; errors in the theme's error colour (red letter, or red dot for a wrong space), with no box or underline. The input line matches the prompt line's width, and can be placed under the active line or below all the lines. Caret visible, respects reduced-motion.
 - Live row: time, WPM, accuracy, progress through chunk and note. Minimal and unobtrusive while typing.
 - Results screen: net WPM, raw WPM, accuracy, weak words, "retype mistakes", "next chunk", "back to dashboard". Show per-chunk recall score if applicable.
 - Esc to pause, Tab to restart, Enter on results to continue. Keyboard-first.

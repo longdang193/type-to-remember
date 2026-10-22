@@ -20,6 +20,9 @@ export type PresetId = (typeof PRESET_IDS)[number];
 
 export type CodeBlockChoice = 'exact' | 'comments';
 
+/** Where the typing line sits: directly under the active prompt line, or below all the prompt lines. */
+export type InputPosition = 'under' | 'below';
+
 export const HEATMAP_RANGES = [3, 6, 12] as const;
 export type HeatmapRange = (typeof HEATMAP_RANGES)[number];
 
@@ -43,6 +46,7 @@ export interface PluginSettings {
 	punctuationStrict: boolean;
 	allowBackspace: boolean;
 	stopOnError: boolean;
+	inputPosition: InputPosition;
 	/** Whole percent, 50 to 100. */
 	minAccuracyPercent: number;
 	minSessionSeconds: number;
@@ -72,6 +76,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	punctuationStrict: false,
 	allowBackspace: true,
 	stopOnError: false,
+	inputPosition: 'under',
 	minAccuracyPercent: 70,
 	minSessionSeconds: 20,
 	dayStartsAt: '04:00',
@@ -137,6 +142,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		punctuationStrict: bool(source.punctuationStrict, d.punctuationStrict),
 		allowBackspace: bool(source.allowBackspace, d.allowBackspace),
 		stopOnError: bool(source.stopOnError, d.stopOnError),
+		inputPosition: source.inputPosition === 'below' ? 'below' : d.inputPosition,
 		minAccuracyPercent: whole(source.minAccuracyPercent, 50, 100, d.minAccuracyPercent),
 		minSessionSeconds: whole(source.minSessionSeconds, 5, 600, d.minSessionSeconds),
 		dayStartsAt: dayStart === null ? d.dayStartsAt : formatDayStart(dayStart),

@@ -10,7 +10,7 @@ import {
 	toPreset,
 	toThresholds,
 } from '../core/settings';
-import type { PluginSettings } from '../core/settings';
+import type { InputPosition, PluginSettings } from '../core/settings';
 import type { MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createLineSession } from '../modes/line/session';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
@@ -59,6 +59,7 @@ export class PracticeView extends ItemView {
 	private promptSpans: HTMLElement[] = [];
 	private input: HTMLInputElement | null = null;
 	private renderedKey = '';
+	private renderedInputPosition: InputPosition = 'under';
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -133,6 +134,15 @@ export class PracticeView extends ItemView {
 
 	/** A bar change applies to a fresh session: whatever was typed is saved first. */
 	private async applyBarChange(patch: Partial<PluginSettings>): Promise<void> {
+		// A layout change keeps the running session: just redraw the lines.
+		if (Object.keys(patch).every((key) => key === 'inputPosition')) {
+			this.applyingOwnChange = true;
+			const layoutSaved = this.services.settings.update(patch);
+			this.applyingOwnChange = false;
+			layoutSaved.catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
+			this.renderLines();
+			return;
+		}
 		await this.finalise();
 		this.applyingOwnChange = true;
 		const saved = this.services.settings.update(patch);
@@ -146,6 +156,7 @@ export class PracticeView extends ItemView {
 		if (this.applyingOwnChange) return;
 		const phase = this.session?.snapshot().phase;
 		if (!this.session || phase === 'ready') void this.start();
+		else if (this.services.settings.get().inputPosition !== this.renderedInputPosition) this.renderLines();
 		else this.refreshBar();
 	}
 
@@ -300,9 +311,13 @@ export class PracticeView extends ItemView {
 		if (!session || !linesEl) return;
 		const snap = session.snapshot();
 		this.renderedKey = this.snapshotKey(snap);
+		const position = this.services.settings.get().inputPosition;
+		this.renderedInputPosition = position;
 		linesEl.empty();
 		this.promptSpans = [];
 		this.input = null;
+		let activeChars = 0;
+		let activeRow: HTMLElement | null = null;
 
 		if (snap.chunk && snap.chunk.headingPath.length > 0) {
 			linesEl.createDiv({ cls: 'ttr-path', text: snap.chunk.headingPath.join(' > ') });
@@ -320,25 +335,32 @@ export class PracticeView extends ItemView {
 			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
 			if (distance !== 0) return;
 			row.addClass('ttr-line-active');
-			// The input is exactly as wide as the prompt line, in characters.
-			row.setCssProps({ '--ttr-line-chars': String(chars.length) });
+			activeChars = chars.length;
+			activeRow = row;
 			for (const span of spans) {
 				span.addClass('ttr-pending');
 				this.promptSpans.push(span);
 			}
-			this.input = row.createEl('input', {
+		});
+
+		// The typing line goes under the active prompt line, or in a dock below all the lines.
+		// Either way it is exactly as wide as the active prompt line, in characters.
+		const host = position === 'below' ? linesEl.createDiv({ cls: 'ttr-input-dock' }) : activeRow;
+		if (host) {
+			host.setCssProps({ '--ttr-line-chars': String(activeChars) });
+			this.input = host.createEl('input', {
 				cls: 'ttr-input',
 				attr: {
 					type: 'text',
 					spellcheck: 'false',
 					autocomplete: 'off',
 					autocapitalize: 'off',
-					'aria-label': 'Type the line above',
+					'aria-label': 'Type the active line',
 				},
 			});
 			this.input.value = snap.typed;
 			this.input.disabled = snap.phase === 'paused';
-		});
+		}
 
 		this.updateActiveLine(snap);
 		this.renderOverlay(snap);

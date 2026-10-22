@@ -42,6 +42,11 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 						control: { type: 'dropdown', key: 'preset', options: PRESET_OPTIONS },
 					},
 					{
+						name: 'Typing line position',
+						desc: 'Put the line you type directly under the active prompt line, or below all the prompt lines.',
+						control: { type: 'dropdown', key: 'inputPosition', options: { under: 'Under the active line', below: 'Below all lines' } },
+					},
+					{
 						name: 'Minimum words in a note',
 						desc: 'Notes with fewer typeable words than this cannot be practised.',
 						control: { type: 'number', key: 'minNoteWords', min: 5, max: 500, step: 1 },

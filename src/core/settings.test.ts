@@ -76,6 +76,13 @@ describe('normaliseSettings', () => {
 		expect(bad).toMatchObject({ heatmapMetric: 'minutes', heatmapRangeMonths: 12, streakFreeze: true, weekStartsOn: 'monday' });
 	});
 
+	it('validates the typing line position', () => {
+		expect(normaliseSettings({}).inputPosition).toBe('under');
+		expect(normaliseSettings({ inputPosition: 'below' }).inputPosition).toBe('below');
+		expect(normaliseSettings({ inputPosition: 'above' }).inputPosition).toBe('under');
+		expect(normaliseSettings({ inputPosition: 3 }).inputPosition).toBe('under');
+	});
+
 	it('ignores unknown keys', () => {
 		expect(normaliseSettings({ nonsense: 1 })).toEqual(DEFAULT_SETTINGS);
 	});

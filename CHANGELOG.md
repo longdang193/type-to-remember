@@ -6,6 +6,7 @@
 - Wrong letters are red only: no background box and no underline, as in Monkeytype.
 - Every space in the prompt is a dot drawn in CSS, centred across the space and at mid height so it cannot be mistaken for a full stop on the baseline; correct spaces take the normal colour and wrong spaces turn red.
 - The input line is exactly as wide as the prompt line, in the same monospace font and padding, so typed characters line up under the prompt.
+- New setting "Typing line position": under the active prompt line (default) or below all the prompt lines. It is in the settings tab and in the bar's gear panel, and changing it keeps the running session.
 - The prompt shows four upcoming lines instead of two (plus the active line and one finished line); upcoming lines fade with distance.
 - Trade-off recorded: a wrong letter is now marked by colour alone (the spec asked for a non-colour cue too).
 - Found by measuring in the real app: Obsidian's own input styling overrode the monospace font, so the input selector was strengthened.

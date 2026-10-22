@@ -48,3 +48,7 @@
 ## Practice view styling change (after Phase 3)
 - Red letters without a box or underline; every space a centre dot (wrong spaces red); input exactly as wide as the prompt line, monospace, characters aligned column by column (measured: prompt text and input text start and end at the same x, 9.63 px per character).
 - Checked in light and dark themes in the real app with real key events. Build, lint and 272 tests pass.
+
+## Typing line position (after Phase 3)
+- New setting `inputPosition` (under the active line, or below all lines), in the settings tab and the bar's gear panel (always enabled, never restarts the session).
+- Real app, real key events: both layouts align the typed text with the active prompt line (same start and end x); switching mid-line kept the typed text, accuracy and focus; an external settings change redrew the lines and kept the typed text. Build, lint and 273 tests pass.

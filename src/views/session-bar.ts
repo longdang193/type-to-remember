@@ -121,6 +121,20 @@ export class SessionBar {
 					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
 				})),
 			);
+			// A layout choice, so it stays available while typing and does not restart the session.
+			this.renderChips(
+				panel,
+				'Typing line',
+				[
+					{ label: 'Under line', value: 'under' },
+					{ label: 'Below all', value: 'below' },
+				].map(({ label, value }) => ({
+					label,
+					active: settings.inputPosition === value,
+					onClick: () => this.handlers.onChange({ inputPosition: value as 'under' | 'below' }),
+				})),
+				true,
+			);
 			panel.createDiv({ cls: 'ttr-hint', text: 'More options are in the plugin settings.' });
 		}
 
@@ -131,6 +145,7 @@ export class SessionBar {
 		parent: HTMLElement,
 		label: string,
 		chips: { label: string; active: boolean; onClick: () => void }[],
+		alwaysEnabled = false,
 	): void {
 		const row = parent.createDiv({ cls: 'ttr-chip-row' });
 		row.createSpan({ cls: 'ttr-chip-label', text: label });
@@ -141,7 +156,7 @@ export class SessionBar {
 				text: chip.label,
 				attr: { 'aria-pressed': String(chip.active) },
 			});
-			button.disabled = !this.enabled;
+			button.disabled = !(this.enabled || alwaysEnabled);
 			button.addEventListener('click', chip.onClick);
 		}
 	}

@@ -40,6 +40,11 @@
 	margin-bottom: var(--size-4-4);
 }
 
+/* The typing line when it sits below all the prompt lines. */
+.ttr-input-dock {
+	margin-top: var(--size-4-4);
+}
+
 .ttr-line-done {
 	opacity: 0.45;
 }
@@ -104,7 +109,7 @@
 }
 
 /* Two classes, so Obsidian's own text-input styling (font, padding, height) does not win. */
-.ttr-line .ttr-input {
+.ttr-practice .ttr-input {
 	/* As wide as the prompt line: its characters, plus the same padding and border as the prompt. */
 	width: calc(var(--ttr-line-chars, 1) * 1ch + 2 * var(--size-4-2) + 2px);
 	max-width: 100%;
@@ -121,7 +126,7 @@
 	border: 1px solid var(--background-modifier-border);
 }
 
-.ttr-line .ttr-input:focus {
+.ttr-practice .ttr-input:focus {
 	border-color: var(--interactive-accent);
 	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
 }

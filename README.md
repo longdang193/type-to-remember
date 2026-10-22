@@ -9,7 +9,7 @@ Status: early development. Desktop only (Obsidian 1.13.4 or later).
 2. Choose a length and what to include (headings, lists, quotes, tables, callouts, code) in the bar at the top, then start typing the grey text. The timer starts on your first keystroke.
 3. Esc pauses. Tab restarts the current chunk. When the session ends you see net and raw WPM, accuracy and the words you mistyped.
 
-More options are in **Settings > Type to Remember**: matching rules (case, punctuation, backspace, stop on error), what counts towards streaks, and when your day starts.
+More options are in **Settings > Type to Remember**: where the typing line sits (under the active line or below all lines), matching rules (case, punctuation, backspace, stop on error), what counts towards streaks, and when your day starts.
 
 Typing the text with the prompt in view builds fluency; it is not a test of recall.
 
