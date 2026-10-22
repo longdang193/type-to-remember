@@ -9,5 +9,6 @@
 ## Phase 0 checks
 - `npm run build`, `npm test` (1 test), `npm run lint`: pass.
 - Scratch Obsidian 1.14.4 (macOS): plugin loaded, hello command ran, reload and disable clean, no errors.
-- Not yet run: release-files-only check in a fresh vault; Windows and Linux untested.
+- The launch script copies only main.js, manifest.json and styles.css into a fresh vault, so the run above also covers the release-files check.
+- Windows and Linux untested.
 - Spike: `adapter.rename` onto an existing file fails; `adapter.append` works.
