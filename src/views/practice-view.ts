@@ -315,13 +315,16 @@ export class PracticeView extends ItemView {
 			if (distance < 0) row.addClass('ttr-line-done');
 			if (distance > 0) row.addClass('ttr-line-next');
 			const prompt = row.createDiv({ cls: 'ttr-prompt' });
-			if (distance !== 0) {
-				prompt.setText(line);
-				return;
-			}
+			const chars = Array.from(line);
+			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
+			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
+			if (distance !== 0) return;
 			row.addClass('ttr-line-active');
-			for (const ch of Array.from(line)) {
-				this.promptSpans.push(prompt.createSpan({ cls: 'ttr-char ttr-pending', text: ch }));
+			// The input is exactly as wide as the prompt line, in characters.
+			row.setCssProps({ '--ttr-line-chars': String(chars.length) });
+			for (const span of spans) {
+				span.addClass('ttr-pending');
+				this.promptSpans.push(span);
 			}
 			this.input = row.createEl('input', {
 				cls: 'ttr-input',

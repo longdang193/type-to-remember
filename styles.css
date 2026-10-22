@@ -49,11 +49,28 @@
 }
 
 .ttr-prompt {
+	/* Same horizontal padding and border as the input, so each prompt character sits above the one typed under it. */
+	padding: 0 var(--size-4-2);
+	border: 1px solid transparent;
 	font-family: var(--font-monospace);
 	font-size: var(--font-text-size);
 	line-height: var(--line-height-normal);
 	white-space: pre-wrap;
 	color: var(--text-faint);
+}
+
+/* A space is drawn as a centre dot laid over the real space, so copying and screen readers still see a space. */
+.ttr-space {
+	position: relative;
+}
+
+.ttr-space::after {
+	content: "\00b7";
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	text-align: center;
 }
 
 .ttr-char.ttr-pending {
@@ -64,25 +81,30 @@
 	color: var(--text-normal);
 }
 
-/* Wrong characters use colour and an underline, so the cue does not rely on colour alone. */
+/* A wrong character, or a wrong space (its dot), turns the error colour. No box, as in Monkeytype. */
 .ttr-char.ttr-wrong {
 	color: var(--text-error);
-	background-color: var(--background-modifier-error);
-	text-decoration: underline;
 }
 
-.ttr-input {
-	width: 100%;
+/* Two classes, so Obsidian's own text-input styling (font, padding, height) does not win. */
+.ttr-line .ttr-input {
+	/* As wide as the prompt line: its characters, plus the same padding and border as the prompt. */
+	width: calc(var(--ttr-line-chars, 1) * 1ch + 2 * var(--size-4-2) + 2px);
+	max-width: 100%;
+	box-sizing: border-box;
 	margin-top: var(--size-4-1);
+	height: auto;
+	padding: 0 var(--size-4-2);
 	font-family: var(--font-monospace);
 	font-size: var(--font-text-size);
+	line-height: var(--line-height-normal);
 	color: var(--text-normal);
 	caret-color: var(--text-accent);
 	background-color: var(--background-modifier-form-field);
 	border: 1px solid var(--background-modifier-border);
 }
 
-.ttr-input:focus {
+.ttr-line .ttr-input:focus {
 	border-color: var(--interactive-accent);
 	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
 }
