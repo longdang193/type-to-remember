@@ -44,3 +44,7 @@
   - 2,739 sessions in 96 files: full reload and render 175 to 340 ms, metric switch 16 ms, 28 MB heap;
   - light and dark screenshots; no colour literals in `styles.css`; clean unload with the dashboard open (no console output, tooltip and ribbon icon removed).
 - Not covered: Windows, Linux, mobile, community themes, behaviour with very long histories (years of daily use), and sessions arriving from another device while the dashboard is open (they appear on refresh or focus only).
+
+## Practice view styling change (after Phase 3)
+- Red letters without a box or underline; every space a centre dot (wrong spaces red); input exactly as wide as the prompt line, monospace, characters aligned column by column (measured: prompt text and input text start and end at the same x, 9.63 px per character).
+- Checked in light and dark themes in the real app with real key events. Build, lint and 272 tests pass.

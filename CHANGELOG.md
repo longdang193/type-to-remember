@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Practice view styling (owner request, after Phase 3)
+- Wrong letters are red only: no background box and no underline, as in Monkeytype.
+- Every space in the prompt is a centre dot; correct spaces take the normal colour and wrong spaces turn red.
+- The input line is exactly as wide as the prompt line, in the same monospace font and padding, so typed characters line up under the prompt.
+- Trade-off recorded: a wrong letter is now marked by colour alone (the spec asked for a non-colour cue too).
+- Found by measuring in the real app: Obsidian's own input styling overrode the monospace font, so the input selector was strengthened.
+
 ### Phase 3 — Dashboard and heatmap
 - Dashboard tab (ribbon icon and "Open dashboard" command; reuses its tab): current and longest streak, minutes this week, a GitHub-style calendar, and a per-day session list.
 - Calendar: metric (minutes, words, chunks, quality) and range (3, 6, 12 months) toggles, quartile colour levels from `--interactive-accent`, one-tab-stop keyboard navigation, accessible labels, and a tooltip.
