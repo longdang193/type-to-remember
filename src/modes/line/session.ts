@@ -4,9 +4,18 @@ import { toLocalIso, dayKey } from '../../core/stats/day';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
 import { qualifies } from '../../core/stats/qualify';
 import { countWords } from '../../core/text';
-import type { Chunk, ChunkResult, MatchOptions, SessionSummary, Source, Thresholds, WeakWord } from '../../core/types';
+import type {
+	Chunk,
+	ChunkResult,
+	MatchOptions,
+	Preset,
+	SessionSummary,
+	Source,
+	Thresholds,
+	WeakWord,
+} from '../../core/types';
 
-export type Preset = { kind: 'none' } | { kind: 'time'; seconds: number } | { kind: 'words'; count: number };
+export type { Preset };
 
 export function presetId(preset: Preset): string {
 	switch (preset.kind) {

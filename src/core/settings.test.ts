@@ -1,0 +1,134 @@
+import { describe, expect, it } from 'vitest';
+import {
+	DEFAULT_CHUNK_LIMITS,
+	DEFAULT_EXTRACT_OPTIONS,
+	DEFAULT_MATCH_OPTIONS,
+	DEFAULT_THRESHOLDS,
+	MIN_NOTE_WORDS,
+} from './defaults';
+import {
+	DEFAULT_SETTINGS,
+	PRESET_IDS,
+	dayStartMinutes,
+	formatDayStart,
+	normaliseSettings,
+	parseDayStart,
+	presetLabel,
+	settingsFromData,
+	toExtractOptions,
+	toMatchOptions,
+	toPreset,
+	toSettingsFile,
+	toThresholds,
+} from './settings';
+
+describe('defaults agree with the pipeline defaults', () => {
+	it('maps to the same extract, match and threshold defaults', () => {
+		expect(toExtractOptions(DEFAULT_SETTINGS)).toEqual(DEFAULT_EXTRACT_OPTIONS);
+		expect(toMatchOptions(DEFAULT_SETTINGS)).toEqual(DEFAULT_MATCH_OPTIONS);
+		expect(toThresholds(DEFAULT_SETTINGS)).toEqual(DEFAULT_THRESHOLDS);
+		expect(DEFAULT_SETTINGS.minNoteWords).toBe(MIN_NOTE_WORDS);
+		expect(DEFAULT_CHUNK_LIMITS.minWords).toBe(30);
+	});
+});
+
+describe('normaliseSettings', () => {
+	it('gives the defaults for nothing, junk or the wrong type', () => {
+		for (const raw of [undefined, null, 'x', 5, [], {}]) {
+			expect(normaliseSettings(raw)).toEqual(DEFAULT_SETTINGS);
+		}
+	});
+
+	it('keeps valid values', () => {
+		const out = normaliseSettings({ preset: 'time-60', includeTables: true, minAccuracyPercent: 80, dayStartsAt: '05:30' });
+		expect(out.preset).toBe('time-60');
+		expect(out.includeTables).toBe(true);
+		expect(out.minAccuracyPercent).toBe(80);
+		expect(out.dayStartsAt).toBe('05:30');
+	});
+
+	it('drops values of the wrong type or unknown choices', () => {
+		const out = normaliseSettings({ preset: 'time-7', typeHeadings: 'yes', codeBlockMode: 'weird', minNoteWords: '20' });
+		expect(out.preset).toBe('none');
+		expect(out.typeHeadings).toBe(true);
+		expect(out.codeBlockMode).toBe('exact');
+		expect(out.minNoteWords).toBe(MIN_NOTE_WORDS);
+	});
+
+	it('clamps and rounds numbers', () => {
+		const out = normaliseSettings({ minAccuracyPercent: 10, minSessionSeconds: 99999, minNoteWords: 0.4 });
+		expect(out.minAccuracyPercent).toBe(50);
+		expect(out.minSessionSeconds).toBe(600);
+		expect(out.minNoteWords).toBe(5);
+		expect(normaliseSettings({ minAccuracyPercent: Number.NaN }).minAccuracyPercent).toBe(70);
+	});
+
+	it('repairs a bad day-start and normalises a good one', () => {
+		expect(normaliseSettings({ dayStartsAt: '25:00' }).dayStartsAt).toBe('04:00');
+		expect(normaliseSettings({ dayStartsAt: 'later' }).dayStartsAt).toBe('04:00');
+		expect(normaliseSettings({ dayStartsAt: '4:05' }).dayStartsAt).toBe('04:05');
+	});
+
+	it('ignores unknown keys', () => {
+		expect(normaliseSettings({ nonsense: 1 })).toEqual(DEFAULT_SETTINGS);
+	});
+});
+
+describe('settingsFromData / toSettingsFile', () => {
+	it('round-trips the file shape', () => {
+		const settings = { ...DEFAULT_SETTINGS, preset: 'words-50' as const };
+		expect(settingsFromData(toSettingsFile(settings))).toEqual(settings);
+	});
+	it('reads a bare settings object and survives junk', () => {
+		expect(settingsFromData({ preset: 'time-30' }).preset).toBe('time-30');
+		expect(settingsFromData('garbage')).toEqual(DEFAULT_SETTINGS);
+	});
+});
+
+describe('mappers', () => {
+	it('maps code-block choices', () => {
+		expect(toExtractOptions({ ...DEFAULT_SETTINGS, includeCodeBlocks: true }).codeBlocks).toBe('exact');
+		expect(toExtractOptions({ ...DEFAULT_SETTINGS, includeCodeBlocks: true, codeBlockMode: 'comments' }).codeBlocks).toBe('comments');
+		expect(toExtractOptions({ ...DEFAULT_SETTINGS, includeCodeBlocks: false, codeBlockMode: 'comments' }).codeBlocks).toBe('skip');
+	});
+	it('maps toggles to extract options', () => {
+		const out = toExtractOptions({ ...DEFAULT_SETTINGS, typeHeadings: false, includeTables: true });
+		expect(out.headings).toBe(false);
+		expect(out.tables).toBe(true);
+	});
+	it('maps matching options and thresholds', () => {
+		expect(toMatchOptions({ ...DEFAULT_SETTINGS, allowBackspace: false, stopOnError: true })).toMatchObject({
+			backspace: false,
+			stopOnError: true,
+		});
+		expect(toThresholds({ ...DEFAULT_SETTINGS, minAccuracyPercent: 85, minSessionSeconds: 30 })).toEqual({
+			minAccuracy: 0.85,
+			minSeconds: 30,
+		});
+	});
+	it('maps every preset id to a preset and a label', () => {
+		expect(PRESET_IDS).toHaveLength(8);
+		expect(toPreset('none')).toEqual({ kind: 'none' });
+		expect(toPreset('time-30')).toEqual({ kind: 'time', seconds: 30 });
+		expect(toPreset('words-100')).toEqual({ kind: 'words', count: 100 });
+		expect(presetLabel('none')).toBe('No limit');
+		expect(presetLabel('time-120')).toBe('120 s');
+		expect(presetLabel('words-25')).toBe('25 words');
+	});
+});
+
+describe('day start', () => {
+	it('parses and formats', () => {
+		expect(parseDayStart('04:00')).toBe(240);
+		expect(parseDayStart('0:00')).toBe(0);
+		expect(parseDayStart('23:59')).toBe(1439);
+		expect(parseDayStart('24:00')).toBeNull();
+		expect(parseDayStart('12:60')).toBeNull();
+		expect(parseDayStart('noon')).toBeNull();
+		expect(formatDayStart(285)).toBe('04:45');
+	});
+	it('falls back to 04:00 minutes', () => {
+		expect(dayStartMinutes({ ...DEFAULT_SETTINGS, dayStartsAt: 'bad' })).toBe(240);
+		expect(dayStartMinutes({ ...DEFAULT_SETTINGS, dayStartsAt: '06:30' })).toBe(390);
+	});
+});

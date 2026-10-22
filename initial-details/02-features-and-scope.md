@@ -14,7 +14,7 @@
 ## Tier 2 — v1
 - Dashboard tab: streak, due today, this week minutes, **heatmap** (metric and range toggles).
 - Sidebar picker: tree of opted-in notes with headings, multi-select, filters (due, weak, new).
-- Opt-in: frontmatter property `type-to-remember: true`, tag `#remember`, or menu action "Add to Type to Remember".
+- Opt-in: frontmatter property `type-to-remember: true`, tag `#remember`, or menu action "Add to type to remember". Practising a note directly never requires opt-in; opt-in feeds the picker and random pools.
 - **Random practice** with include/exclude folders, tag filters, saved presets, live pool size.
 - Random modes: true random, weighted (default), neglected first, shuffle bag.
 - **Spaced repetition** per chunk and note (see 08).

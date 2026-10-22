@@ -1,17 +1,30 @@
-import { Plugin } from 'obsidian';
+import { Notice, Plugin } from 'obsidian';
 import type { TFile } from 'obsidian';
 import type { LineSessionDeps } from './modes/line/session';
 import { getDeviceId } from './obsidian/device-id';
 import { NoteChunks } from './obsidian/note-chunks';
+import { registerNoteMenu } from './obsidian/note-menu';
+import { addOptIn, isNoteOptedIn } from './obsidian/opt-in';
+import { TypeToRememberSettingTab } from './obsidian/settings-tab';
 import { toFileAdapter } from './obsidian/vault-adapter';
 import { SessionLog } from './storage/session-log';
+import { SettingsStore } from './storage/settings-store';
 import { PRACTICE_VIEW_TYPE, PracticeView } from './views/practice-view';
 import type { PracticeServices } from './views/practice-view';
 
 // Obsidian loads the plugin class from the default export, so this is the one
 // allowed default export in the codebase (see CLAUDE.md).
 export default class TypeToRememberPlugin extends Plugin {
-	onload(): void {
+	private settingsStore: SettingsStore | null = null;
+
+	async onload(): Promise<void> {
+		const settings = new SettingsStore({
+			load: () => this.loadData() as Promise<unknown>,
+			save: (data) => this.saveData(data),
+		});
+		await settings.load();
+		this.settingsStore = settings;
+
 		const baseDir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
 		const deps: LineSessionDeps = {
 			now: () => Date.now(),
@@ -23,12 +36,19 @@ export default class TypeToRememberPlugin extends Plugin {
 			noteChunks,
 			log: new SessionLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app)),
 			deps,
+			settings,
 		};
 
 		this.registerView(PRACTICE_VIEW_TYPE, (leaf) => new PracticeView(leaf, services));
+		this.addSettingTab(new TypeToRememberSettingTab(this.app, this, settings));
 		this.registerEvent(this.app.vault.on('modify', (file) => noteChunks.forget(file.path)));
 		this.registerEvent(this.app.vault.on('delete', (file) => noteChunks.forget(file.path)));
 		this.registerEvent(this.app.vault.on('rename', (_file, oldPath) => noteChunks.forget(oldPath)));
+
+		registerNoteMenu(this, this.app, {
+			practise: (file) => void this.openPractice(file),
+			optIn: (file) => void this.optIn(file),
+		});
 
 		this.addCommand({
 			id: 'start-on-current-note',
@@ -40,11 +60,38 @@ export default class TypeToRememberPlugin extends Plugin {
 				return true;
 			},
 		});
+
+		this.addCommand({
+			id: 'opt-in-current-note',
+			name: 'Opt in current note',
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== 'md' || isNoteOptedIn(this.app, file)) return false;
+				if (!checking) void this.optIn(file);
+				return true;
+			},
+		});
+	}
+
+	/** Settings written by another device arrive through sync. */
+	async onExternalSettingsChange(): Promise<void> {
+		await this.settingsStore?.load();
 	}
 
 	private async openPractice(file: TFile): Promise<void> {
 		const leaf = this.app.workspace.getLeaf('tab');
 		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state: { path: file.path } });
 		await this.app.workspace.revealLeaf(leaf);
+	}
+
+	/** The only action that writes to a note, and only because the user asked for it. */
+	private async optIn(file: TFile): Promise<void> {
+		try {
+			await addOptIn(this.app, file);
+			new Notice(`Added "type-to-remember: true" to ${file.basename}.`);
+		} catch (error) {
+			console.error('[type-to-remember] could not opt in note', error);
+			new Notice(`Could not opt in ${file.basename}.`);
+		}
 	}
 }

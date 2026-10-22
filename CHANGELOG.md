@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Phase 2 — Trigger, pre-session bar, settings, opt-in
+- Settings: flat, validated settings (`src/core/settings.ts`) kept in `data.json` behind a shared `SettingsStore`; declarative settings tab (session, content, matching, streaks).
+- Pre-session bar in the practice tab: length presets (15, 30, 60, 120 s; 25, 50, 100 words; no limit) and content toggles (headings, lists, quotes, tables, callouts, code), collapsible, with a gear for the matching options. It edits the same settings as the settings tab.
+- Time presets show a countdown; word presets show words against the target.
+- Opt-in by property `type-to-remember: true`, tag `#remember`, or the menu action; the action (menu or "Opt in current note" command) is the only place the plugin writes to a note.
+- Three-dot menu items: "Type to remember" and, for notes not yet opted in, "Add to type to remember".
+- Debug script: `type` and `key` commands that send real key events.
+- Decisions: bar and settings tab share one set of settings; key rebinding deferred to Phase 9; practising does not require opt-in; "Add to type to remember" is lower case to satisfy the sentence-case lint.
+- Open for Phase 6: toggling content options changes chunk boundaries and ids, so decide which sessions feed the scheduler.
+
 ### Phase 1 — Content pipeline, line-by-line mode (level 1), session logging
 - Content pipeline (pure, in `src/core`): frontmatter, comments, embeds and query blocks removed; inline Markdown simplified; headings, lists, quotes, callouts, tables, maths and code-block modes; chunking to 30–80 words (hard cap 120); content hashing; 5–8 word display lines.
 - Matching primitives with forgiving rules (case, smart quotes and dashes, punctuation, NFC).

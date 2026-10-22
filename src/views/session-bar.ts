@@ -1,0 +1,148 @@
+import { setIcon } from 'obsidian';
+import { PRESET_IDS, presetLabel } from '../core/settings';
+import type { PluginSettings } from '../core/settings';
+
+type BooleanKey = {
+	[K in keyof PluginSettings]: PluginSettings[K] extends boolean ? K : never;
+}[keyof PluginSettings];
+
+const INCLUDE_TOGGLES: { key: BooleanKey; label: string }[] = [
+	{ key: 'typeHeadings', label: 'Headings' },
+	{ key: 'includeLists', label: 'Lists' },
+	{ key: 'includeQuotes', label: 'Quotes' },
+	{ key: 'includeTables', label: 'Tables' },
+	{ key: 'includeCallouts', label: 'Callouts' },
+	{ key: 'includeCodeBlocks', label: 'Code' },
+];
+
+const MATCH_TOGGLES: { key: BooleanKey; label: string }[] = [
+	{ key: 'caseSensitive', label: 'Case sensitive' },
+	{ key: 'punctuationStrict', label: 'Strict punctuation' },
+	{ key: 'allowBackspace', label: 'Allow backspace' },
+	{ key: 'stopOnError', label: 'Stop on error' },
+];
+
+export interface SessionBarHandlers {
+	onChange(patch: Partial<PluginSettings>): void;
+}
+
+/**
+ * The pre-session bar: length presets and content toggles, collapsible, with a gear for the
+ * matching options. It edits the shared settings, so it always agrees with the settings tab.
+ */
+export class SessionBar {
+	private collapsed = false;
+	private matchingOpen = false;
+	private settings: PluginSettings | null = null;
+	private enabled = true;
+
+	constructor(
+		private readonly host: HTMLElement,
+		private readonly handlers: SessionBarHandlers,
+	) {}
+
+	/** Show the current settings. Controls are disabled while a session is being typed. */
+	update(settings: PluginSettings, enabled: boolean): void {
+		this.settings = settings;
+		this.enabled = enabled;
+		this.render();
+	}
+
+	collapse(): void {
+		if (this.collapsed) return;
+		this.collapsed = true;
+		this.render();
+	}
+
+	/** Open the bar again, for a fresh session or the results screen. */
+	expand(): void {
+		if (!this.collapsed) return;
+		this.collapsed = false;
+		this.render();
+	}
+
+	private render(): void {
+		const settings = this.settings;
+		this.host.empty();
+		if (!settings) return;
+		const bar = this.host.createDiv({ cls: 'ttr-bar' });
+
+		const head = bar.createDiv({ cls: 'ttr-bar-head' });
+		const toggle = head.createEl('button', {
+			cls: 'clickable-icon ttr-bar-toggle',
+			attr: { 'aria-label': this.collapsed ? 'Show options' : 'Hide options', 'aria-expanded': String(!this.collapsed) },
+		});
+		setIcon(toggle, this.collapsed ? 'chevron-right' : 'chevron-down');
+		toggle.addEventListener('click', () => {
+			this.collapsed = !this.collapsed;
+			this.render();
+		});
+		head.createSpan({ cls: 'ttr-bar-title', text: this.collapsed ? presetLabel(settings.preset) : 'Options' });
+
+		const gear = head.createEl('button', {
+			cls: 'clickable-icon ttr-bar-gear',
+			attr: { 'aria-label': 'Matching options', 'aria-expanded': String(this.matchingOpen) },
+		});
+		setIcon(gear, 'settings');
+		gear.addEventListener('click', () => {
+			this.matchingOpen = !this.matchingOpen;
+			this.render();
+		});
+
+		if (!this.collapsed) {
+			this.renderChips(
+				bar,
+				'Length',
+				PRESET_IDS.map((id) => ({
+					label: presetLabel(id),
+					active: settings.preset === id,
+					onClick: () => this.handlers.onChange({ preset: id }),
+				})),
+			);
+			this.renderChips(
+				bar,
+				'Include',
+				INCLUDE_TOGGLES.map(({ key, label }) => ({
+					label,
+					active: settings[key],
+					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
+				})),
+			);
+		}
+
+		if (this.matchingOpen) {
+			const panel = bar.createDiv({ cls: 'ttr-matching' });
+			this.renderChips(
+				panel,
+				'Matching',
+				MATCH_TOGGLES.map(({ key, label }) => ({
+					label,
+					active: settings[key],
+					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
+				})),
+			);
+			panel.createDiv({ cls: 'ttr-hint', text: 'More options are in the plugin settings.' });
+		}
+
+		if (!this.enabled) bar.createDiv({ cls: 'ttr-hint', text: 'Pause to change options.' });
+	}
+
+	private renderChips(
+		parent: HTMLElement,
+		label: string,
+		chips: { label: string; active: boolean; onClick: () => void }[],
+	): void {
+		const row = parent.createDiv({ cls: 'ttr-chip-row' });
+		row.createSpan({ cls: 'ttr-chip-label', text: label });
+		const group = row.createDiv({ cls: 'ttr-chips', attr: { role: 'group', 'aria-label': label } });
+		for (const chip of chips) {
+			const button = group.createEl('button', {
+				cls: chip.active ? 'ttr-chip is-active' : 'ttr-chip',
+				text: chip.label,
+				attr: { 'aria-pressed': String(chip.active) },
+			});
+			button.disabled = !this.enabled;
+			button.addEventListener('click', chip.onClick);
+		}
+	}
+}

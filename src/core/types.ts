@@ -5,6 +5,9 @@ export type Level = 1 | 2 | 3 | 4 | 5;
 export type WpmKind = 'live' | 'estimated';
 export type Source = 'note' | 'multi' | 'random';
 
+/** How long a session lasts: a time limit, a word count, or until the note is done. */
+export type Preset = { kind: 'none' } | { kind: 'time'; seconds: number } | { kind: 'words'; count: number };
+
 export type CodeBlockMode = 'skip' | 'exact' | 'comments';
 
 export interface ExtractOptions {

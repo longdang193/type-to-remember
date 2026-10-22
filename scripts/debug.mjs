@@ -1,5 +1,5 @@
 // Drives the isolated scratch Obsidian over the Chrome DevTools Protocol.
-// Usage: npm run debug -- status | eval "<js>" | reload | console [ms] | screenshot [file] | stop
+// Usage: npm run debug -- status | type "text" [delayMs] | key <Escape|Tab|Backspace|Enter> | eval "<js>" | reload | console [ms] | screenshot [file] | stop
 // Put `--window settings` AFTER the command to target the Settings window.
 import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -15,7 +15,7 @@ const windowName = windowFlag >= 0 ? rest[windowFlag + 1] : 'main';
 const args = windowFlag >= 0 ? rest.filter((_, i) => i !== windowFlag && i !== windowFlag + 1) : rest;
 
 if (!command) {
-	console.log('Usage: debug <status|eval|reload|console|screenshot|stop> [args] [--window settings]');
+	console.log('Usage: debug <status|type|key|eval|reload|console|screenshot|stop> [args] [--window settings]');
 	process.exit(1);
 }
 
@@ -131,6 +131,31 @@ if (command === 'status') {
 	const res = await send('Page.captureScreenshot', { format: 'png' });
 	writeFileSync(file, Buffer.from(res.result.data, 'base64'));
 	console.log(file);
+} else if (command === 'type' || command === 'key') {
+	// Real key events through the browser's input pipeline: type "text" [delayMs] | key Escape|Tab|Backspace|Enter
+	const special = {
+		Escape: { key: 'Escape', code: 'Escape', vk: 27 },
+		Tab: { key: 'Tab', code: 'Tab', vk: 9 },
+		Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
+		Enter: { key: 'Enter', code: 'Enter', vk: 13 },
+	};
+	const press = async (info) => {
+		await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: info.key, code: info.code, windowsVirtualKeyCode: info.vk });
+		await send('Input.dispatchKeyEvent', { type: 'keyUp', key: info.key, code: info.code, windowsVirtualKeyCode: info.vk });
+	};
+	if (command === 'key') {
+		const info = special[args[0] ?? ''];
+		if (!info) throw new Error(`Unknown key: ${args[0]}`);
+		await press(info);
+	} else {
+		const delay = Number(args[1] ?? 0);
+		for (const ch of Array.from(args[0] ?? '')) {
+			await send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
+			await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+			if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+		}
+	}
+	console.log('typed');
 } else {
 	console.error(`Unknown command: ${command}`);
 	ws.close();

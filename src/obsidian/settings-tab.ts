@@ -1,0 +1,121 @@
+import { PluginSettingTab } from 'obsidian';
+import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
+import { PRESET_IDS, parseDayStart, presetLabel } from '../core/settings';
+import type { PluginSettings } from '../core/settings';
+import type { SettingsStore } from '../storage/settings-store';
+
+const PRESET_OPTIONS: Record<string, string> = Object.fromEntries(PRESET_IDS.map((id) => [id, presetLabel(id)]));
+
+/** Settings tab. Values come from and go to the shared SettingsStore, so the practice bar stays in step. */
+export class TypeToRememberSettingTab extends PluginSettingTab {
+	constructor(
+		app: App,
+		plugin: Plugin,
+		private readonly store: SettingsStore,
+	) {
+		super(app, plugin);
+	}
+
+	getControlValue(key: string): unknown {
+		return this.store.get()[key as keyof PluginSettings];
+	}
+
+	async setControlValue(key: string, value: unknown): Promise<void> {
+		try {
+			await this.store.update({ [key]: value });
+		} catch (error) {
+			console.error('[type-to-remember] could not save settings', error);
+		}
+	}
+
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		return [
+			{
+				type: 'group',
+				heading: 'Session',
+				items: [
+					{
+						name: 'Session length',
+						desc: 'How long a practice session lasts. Word limits end at the end of a line.',
+						control: { type: 'dropdown', key: 'preset', options: PRESET_OPTIONS },
+					},
+					{
+						name: 'Minimum words in a note',
+						desc: 'Notes with fewer typeable words than this cannot be practised.',
+						control: { type: 'number', key: 'minNoteWords', min: 5, max: 500, step: 1 },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Content',
+				items: [
+					{ name: 'Type headings', desc: 'Type each section heading as the first line of its chunk.', control: { type: 'toggle', key: 'typeHeadings' } },
+					{ name: 'Include lists', control: { type: 'toggle', key: 'includeLists' } },
+					{ name: 'Keep list markers', desc: 'Type the "-" or "1." in front of list items.', control: { type: 'toggle', key: 'listMarkers' } },
+					{ name: 'Include quotes', control: { type: 'toggle', key: 'includeQuotes' } },
+					{ name: 'Include callouts', control: { type: 'toggle', key: 'includeCallouts' } },
+					{ name: 'Include tables', desc: 'Each row is typed as "cell, cell, cell".', control: { type: 'toggle', key: 'includeTables' } },
+					{ name: 'Include maths', control: { type: 'toggle', key: 'includeMath' } },
+					{ name: 'Include code blocks', control: { type: 'toggle', key: 'includeCodeBlocks' } },
+					{
+						name: 'Code block style',
+						desc: 'Type code exactly as written, or type only its comments.',
+						visible: () => this.store.get().includeCodeBlocks,
+						control: { type: 'dropdown', key: 'codeBlockMode', options: { exact: 'Exactly', comments: 'Comments only' } },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Matching',
+				items: [
+					{ name: 'Case sensitive', control: { type: 'toggle', key: 'caseSensitive' } },
+					{
+						name: 'Strict punctuation',
+						desc: 'When off, any punctuation mark is accepted for any other.',
+						control: { type: 'toggle', key: 'punctuationStrict' },
+					},
+					{ name: 'Allow backspace', control: { type: 'toggle', key: 'allowBackspace' } },
+					{
+						name: 'Stop on error',
+						desc: 'A line cannot finish until every character is right.',
+						control: { type: 'toggle', key: 'stopOnError' },
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Streaks',
+				items: [
+					{
+						name: 'Minimum accuracy',
+						desc: 'A session needs at least this accuracy to count towards streaks.',
+						control: {
+							type: 'slider',
+							key: 'minAccuracyPercent',
+							min: 50,
+							max: 100,
+							step: 1,
+							displayFormat: (value: number) => `${value}%`,
+						},
+					},
+					{
+						name: 'Minimum session length',
+						desc: 'Seconds of typing needed to count towards streaks.',
+						control: { type: 'number', key: 'minSessionSeconds', min: 5, max: 600, step: 5 },
+					},
+					{
+						name: 'Day starts at',
+						desc: 'Practice before this time counts towards the previous day. Use HH:MM.',
+						control: {
+							type: 'text',
+							key: 'dayStartsAt',
+							validate: (value: string) => (parseDayStart(value) === null ? 'Use HH:MM, for example 04:00.' : undefined),
+						},
+					},
+				],
+			},
+		];
+	}
+}

@@ -4,7 +4,7 @@
 |---|---|
 | 0 Scaffold | Done 2026-10-22 |
 | 1 Content pipeline, line-by-line, session logging | Done 2026-10-22, awaiting review |
-| 2 Trigger, pre-session bar, settings, opt-in | Not started |
+| 2 Trigger, pre-session bar, settings, opt-in | Done 2026-10-22, awaiting review |
 | 3–9 | Not started |
 
 ## Phase 1 checks
@@ -18,3 +18,17 @@
   - short note shows "Not enough text to practise"; renaming a note mid-session and unloading the plugin gave no console errors;
   - light and dark themes checked by screenshot (two community themes not yet tried).
 - Not covered: Windows, Linux, mobile, IME input, community themes, real (not scripted) typing speed on a physical keyboard.
+
+## Phase 2 checks
+- `npm run build`, `npm run lint`, `npm test` (194 tests) pass.
+- Real Obsidian 1.14.4 on macOS, isolated scratch vault, release files only:
+  - bar renders; clicking a chip applies it, restarts the session and persists to `data.json`;
+  - 15 s preset: countdown from 0:15, ended at 15 s, summary `time-15`; 25-word preset ended at exactly 25 words;
+  - headings, tables and code toggles change the typed lines as expected;
+  - opt-in detected by property and by inline tag; menu shows "Type to remember" under more-options only, and "Add to type to remember" only for notes not opted in;
+  - the Add action changed only one line (`type-to-remember: true`) in a note with frontmatter, created a minimal block in a note without, and left other notes byte-identical;
+  - settings tab renders natively, edits persist across a reload and reach the open practice bar; an invalid day start shows a validation message;
+  - bar collapses and disables while typing, enables on pause, re-expands on results; real key events sent for typing, Esc and Tab;
+  - no hard-coded colours in `styles.css`; light and dark screenshots; clean unload.
+- The three-dot menu was tested by triggering `file-menu` with a stub (macOS native menus are not in the DOM), so the click path through a real native menu is untested.
+- Not covered: Windows, Linux, mobile, IME, community themes.

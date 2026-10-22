@@ -1,7 +1,7 @@
 # 07 Dashboard and UI
 
 ## Entry points
-- Three-dot menu on a note: "Type to remember" (and "Add to Type to Remember" when not opted in).
+- Three-dot menu on a note: "Type to remember" (and "Add to type to remember" when not opted in; sentence case is required by the plugin linter). Shown only for the three-dot menu, not the file explorer.
 - Command palette: Start on current note, Open dashboard, Random practice, Practise due notes.
 - Ribbon icon opens the dashboard.
 
@@ -9,7 +9,8 @@
 - Own tab (ItemView). Calm, centred column, readable width, theme-aware.
 - **Pre-session bar at the top** (like Monkeytype): time/word presets, "no limit", level selector, mode selector (once multiple exist),
   and toggles for headings, lists, quotes, tables, callouts, code blocks. Collapsible so it stays light.
-- **Gear icon top right** opens the full settings popover (strictness, key bindings, day-start, etc.).
+- **Gear icon top right** opens the matching options (case, strict punctuation, backspace, stop on error). Everything else is in the plugin's settings tab. The bar and the settings tab edit the same stored settings (decided Phase 2), so there is no separate "last used" layer. Controls are disabled while typing and enabled when paused, on the results screen and before the first keystroke; the bar collapses on the first keystroke.
+- Key rebinding (Esc, Tab) is deferred to Phase 9: Obsidian's hotkey UI cannot bind keys inside the practice input.
 - Prompt text in mild grey; correct text normal; errors in the theme's error colour. Caret visible, respects reduced-motion.
 - Live row: time, WPM, accuracy, progress through chunk and note. Minimal and unobtrusive while typing.
 - Results screen: net WPM, raw WPM, accuracy, weak words, "retype mistakes", "next chunk", "back to dashboard". Show per-chunk recall score if applicable.

@@ -1,18 +1,24 @@
 import { ItemView, Notice } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
-import {
-	DEFAULT_DAY_STARTS_AT,
-	DEFAULT_MATCH_OPTIONS,
-	DEFAULT_THRESHOLDS,
-	MIN_NOTE_WORDS,
-} from '../core/defaults';
+import { DEFAULT_MATCH_OPTIONS } from '../core/defaults';
 import { evaluateLine } from '../core/match/match';
-import type { Chunk, SessionSummary } from '../core/types';
+import {
+	dayStartMinutes,
+	toExtractOptions,
+	toMatchOptions,
+	toPreset,
+	toThresholds,
+} from '../core/settings';
+import type { PluginSettings } from '../core/settings';
+import type { MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createLineSession } from '../modes/line/session';
-import type { LineSession, LineSessionConfig, LineSessionDeps, LineSnapshot } from '../modes/line/session';
+import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
+import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/session';
 import type { NoteChunks } from '../obsidian/note-chunks';
 import type { SessionLog } from '../storage/session-log';
+import type { SettingsStore } from '../storage/settings-store';
+import { SessionBar } from './session-bar';
 
 export const PRACTICE_VIEW_TYPE = 'type-to-remember-practice';
 
@@ -20,44 +26,30 @@ export interface PracticeServices {
 	noteChunks: NoteChunks;
 	log: SessionLog;
 	deps: LineSessionDeps;
+	settings: SettingsStore;
 }
 
 interface PracticeState {
 	path?: string;
 }
 
-const SESSION_CONFIG: LineSessionConfig = {
-	preset: { kind: 'none' },
-	match: DEFAULT_MATCH_OPTIONS,
-	thresholds: DEFAULT_THRESHOLDS,
-	dayStartsAt: DEFAULT_DAY_STARTS_AT,
-	source: 'note',
-};
-
 const VISIBLE_BEFORE = 1;
 const VISIBLE_AFTER = 2;
-
 const MIN_LIVE_WPM_SECONDS = 2;
-
-/** One decimal, rounded down, so a single mistake never reads as 100%. */
-function formatPercent(value: number): string {
-	return `${Math.floor(value * 1000) / 10}%`;
-}
-
-function formatTime(seconds: number): string {
-	const whole = Math.floor(seconds);
-	return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
-}
 
 /** Practice tab for line-by-line mode. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
 	private path: string | null = null;
-	private chunks: Chunk[] = [];
 	private session: LineSession | null = null;
 	private saved = false;
 	private composing = false;
+	private startToken = 0;
+	private applyingOwnChange = false;
+	private matchOptions: MatchOptions = DEFAULT_MATCH_OPTIONS;
+	private preset: Preset = { kind: 'none' };
 
-	private statsEl: HTMLElement | null = null;
+	private bar: SessionBar | null = null;
+	private body: HTMLElement | null = null;
 	private linesEl: HTMLElement | null = null;
 	private overlayEl: HTMLElement | null = null;
 	private timeEl: HTMLElement | null = null;
@@ -103,6 +95,13 @@ export class PracticeView extends ItemView {
 
 	onOpen(): Promise<void> {
 		this.contentEl.addClass('ttr-practice');
+		const column = this.contentEl.createDiv({ cls: 'ttr-column' });
+		const barHost = column.createDiv({ cls: 'ttr-bar-host' });
+		this.body = column.createDiv({ cls: 'ttr-body' });
+		this.bar = new SessionBar(barHost, { onChange: (patch) => void this.applyBarChange(patch) });
+		this.refreshBar();
+
+		this.register(this.services.settings.subscribe(() => this.onSettingsChanged()));
 		this.registerDomEvent(this.contentEl, 'input', (ev) => this.onInput(ev));
 		this.registerDomEvent(this.contentEl, 'keydown', (ev) => this.onKeydown(ev));
 		this.registerDomEvent(this.contentEl, 'compositionstart', () => {
@@ -112,37 +111,84 @@ export class PracticeView extends ItemView {
 			this.composing = false;
 			this.onInput(ev);
 		});
-		this.registerDomEvent(this.contentEl, 'click', () => this.focusInput());
+		this.registerDomEvent(this.contentEl, 'click', (ev) => {
+			if (!(ev.target instanceof HTMLButtonElement)) this.focusInput();
+		});
 		this.registerInterval(window.setInterval(() => this.onTick(), 250));
 		return Promise.resolve();
 	}
 
 	async onClose(): Promise<void> {
 		// A session left open when the tab closes still counts what was typed.
+		this.startToken++;
 		await this.finalise();
+	}
+
+	// ---- settings and the bar ----------------------------------------------------------------
+
+	private refreshBar(): void {
+		const phase = this.session?.snapshot().phase;
+		this.bar?.update(this.services.settings.get(), phase !== 'typing');
+	}
+
+	/** A bar change applies to a fresh session: whatever was typed is saved first. */
+	private async applyBarChange(patch: Partial<PluginSettings>): Promise<void> {
+		await this.finalise();
+		this.applyingOwnChange = true;
+		const saved = this.services.settings.update(patch);
+		this.applyingOwnChange = false;
+		saved.catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
+		await this.start();
+	}
+
+	/** Settings changed elsewhere (the settings tab, another practice tab). */
+	private onSettingsChanged(): void {
+		if (this.applyingOwnChange) return;
+		const phase = this.session?.snapshot().phase;
+		if (!this.session || phase === 'ready') void this.start();
+		else this.refreshBar();
 	}
 
 	// ---- session lifecycle -------------------------------------------------------------------
 
 	private async start(): Promise<void> {
+		const token = ++this.startToken;
 		await this.finalise();
+		if (token !== this.startToken) return;
 		this.session = null;
 		this.saved = false;
 		this.renderedKey = '';
+		this.bar?.expand();
+		this.refreshBar();
+
+		const settings = this.services.settings.get();
 		const file = this.path ? this.app.vault.getFileByPath(this.path) : null;
 		if (!file) {
 			this.renderMessage('This note no longer exists', 'It may have been renamed, moved or deleted.');
 			return;
 		}
-		this.chunks = await this.services.noteChunks.chunksFor(file);
-		if (!isPractisable(this.chunks)) {
+		const chunks = await this.services.noteChunks.chunksFor(file, toExtractOptions(settings));
+		if (token !== this.startToken) return;
+		if (!isPractisable(chunks, settings.minNoteWords)) {
 			this.renderMessage(
 				'Not enough text to practise',
-				`This note has ${totalWords(this.chunks)} typeable words; at least ${MIN_NOTE_WORDS} are needed.`,
+				`With these options the note has ${totalWords(chunks)} typeable words; at least ${settings.minNoteWords} are needed. Try turning on more content above.`,
 			);
 			return;
 		}
-		this.session = createLineSession(this.chunks, SESSION_CONFIG, this.services.deps);
+		this.matchOptions = toMatchOptions(settings);
+		this.preset = toPreset(settings.preset);
+		this.session = createLineSession(
+			chunks,
+			{
+				preset: this.preset,
+				match: this.matchOptions,
+				thresholds: toThresholds(settings),
+				dayStartsAt: dayStartMinutes(settings),
+				source: 'note',
+			},
+			this.services.deps,
+		);
 		this.renderShell();
 		this.renderLines();
 		this.updateStats();
@@ -178,6 +224,7 @@ export class PracticeView extends ItemView {
 			this.showResults();
 			return;
 		}
+		if (snap.phase === 'typing' && !before.startsWith('typing')) this.bar?.collapse();
 		if (this.snapshotKey(snap) !== before) {
 			this.renderLines();
 		} else {
@@ -202,7 +249,7 @@ export class PracticeView extends ItemView {
 			else session.pause();
 			this.renderLines();
 			this.updateStats();
-		} else if (ev.key === 'Tab') {
+		} else if (ev.key === 'Tab' && ev.target === this.input) {
 			ev.preventDefault();
 			ev.stopPropagation();
 			session.restartChunk();
@@ -222,23 +269,24 @@ export class PracticeView extends ItemView {
 	// ---- rendering ---------------------------------------------------------------------------
 
 	private renderMessage(title: string, detail: string): void {
-		this.contentEl.empty();
-		const box = this.contentEl.createDiv({ cls: 'ttr-message' });
+		if (!this.body) return;
+		this.body.empty();
+		const box = this.body.createDiv({ cls: 'ttr-message' });
 		box.createEl('h3', { text: title });
 		box.createEl('p', { text: detail });
 	}
 
 	private renderShell(): void {
-		this.contentEl.empty();
-		const column = this.contentEl.createDiv({ cls: 'ttr-column' });
-		this.statsEl = column.createDiv({ cls: 'ttr-stats' });
-		this.timeEl = this.statsEl.createSpan({ cls: 'ttr-stat' });
-		this.wpmEl = this.statsEl.createSpan({ cls: 'ttr-stat' });
-		this.accEl = this.statsEl.createSpan({ cls: 'ttr-stat' });
-		this.progressEl = this.statsEl.createSpan({ cls: 'ttr-stat ttr-stat-progress' });
-		this.linesEl = column.createDiv({ cls: 'ttr-lines' });
-		this.overlayEl = column.createDiv({ cls: 'ttr-overlay ttr-hidden' });
-		column.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
+		if (!this.body) return;
+		this.body.empty();
+		const stats = this.body.createDiv({ cls: 'ttr-stats' });
+		this.timeEl = stats.createSpan({ cls: 'ttr-stat' });
+		this.wpmEl = stats.createSpan({ cls: 'ttr-stat' });
+		this.accEl = stats.createSpan({ cls: 'ttr-stat' });
+		this.progressEl = stats.createSpan({ cls: 'ttr-stat ttr-stat-progress' });
+		this.linesEl = this.body.createDiv({ cls: 'ttr-lines' });
+		this.overlayEl = this.body.createDiv({ cls: 'ttr-overlay ttr-hidden' });
+		this.body.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
 	}
 
 	/** Identifies which line is active, so a change means the line rows must be rebuilt. */
@@ -291,13 +339,14 @@ export class PracticeView extends ItemView {
 
 		this.updateActiveLine(snap);
 		this.renderOverlay(snap);
+		this.refreshBar();
 		if (snap.phase !== 'paused') this.focusInput();
 	}
 
 	private updateActiveLine(snap: LineSnapshot): void {
 		const line = snap.lines[snap.lineIndex];
 		if (line === undefined) return;
-		const states = evaluateLine(line, snap.typed, DEFAULT_MATCH_OPTIONS);
+		const states = evaluateLine(line, snap.typed, this.matchOptions);
 		this.promptSpans.forEach((span, i) => {
 			const state = states[i] ?? 'pending';
 			span.toggleClass('ttr-correct', state === 'correct');
@@ -328,13 +377,11 @@ export class PracticeView extends ItemView {
 		const session = this.session;
 		if (!session) return;
 		const snap = session.snapshot();
-		this.timeEl?.setText(formatTime(snap.activeSeconds));
+		this.timeEl?.setText(formatTime(clockSeconds(this.preset, snap.activeSeconds)));
 		// The first seconds give wild WPM figures, so show a dash until there is enough time.
-		this.wpmEl?.setText(snap.activeSeconds < MIN_LIVE_WPM_SECONDS ? '\u2013 wpm' : `${Math.round(snap.netWpm)} wpm`);
+		this.wpmEl?.setText(snap.activeSeconds < MIN_LIVE_WPM_SECONDS ? '– wpm' : `${Math.round(snap.netWpm)} wpm`);
 		this.accEl?.setText(formatPercent(snap.accuracy));
-		this.progressEl?.setText(
-			`Chunk ${Math.min(snap.chunksDone + 1, snap.chunkCount)} of ${snap.chunkCount}`,
-		);
+		this.progressEl?.setText(progressText(this.preset, snap));
 		if (this.snapshotKey(snap) !== this.renderedKey && snap.phase !== 'finished') this.renderLines();
 	}
 
@@ -345,21 +392,24 @@ export class PracticeView extends ItemView {
 
 	private showResults(): void {
 		const session = this.session;
-		if (!session) return;
+		const body = this.body;
+		if (!session || !body) return;
 		session.finish();
 		const snap = session.snapshot();
 		const summary = session.toSummary();
 		void this.finalise();
+		this.bar?.expand();
+		this.refreshBar();
 
-		this.contentEl.empty();
-		const column = this.contentEl.createDiv({ cls: 'ttr-column ttr-results' });
-		column.createEl('h2', { text: 'Session complete' });
+		body.empty();
+		const results = body.createDiv({ cls: 'ttr-results' });
+		results.createEl('h2', { text: 'Session complete' });
 		if (!summary) {
-			column.createEl('p', { text: 'Nothing was typed, so nothing was saved.' });
+			results.createEl('p', { text: 'Nothing was typed, so nothing was saved.' });
 		} else {
-			this.renderSummary(column, summary, snap);
+			this.renderSummary(results, summary, snap);
 		}
-		const actions = column.createDiv({ cls: 'ttr-actions' });
+		const actions = results.createDiv({ cls: 'ttr-actions' });
 		actions.createEl('button', { text: 'Practise again', cls: 'mod-cta' }).addEventListener('click', () => {
 			void this.start();
 		});
