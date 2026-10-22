@@ -1,0 +1,42 @@
+# 07 Dashboard and UI
+
+## Entry points
+- Three-dot menu on a note: "Type to remember" (and "Add to Type to Remember" when not opted in).
+- Command palette: Start on current note, Open dashboard, Random practice, Practise due notes.
+- Ribbon icon opens the dashboard.
+
+## Practice view
+- Own tab (ItemView). Calm, centred column, readable width, theme-aware.
+- **Pre-session bar at the top** (like Monkeytype): time/word presets, "no limit", level selector, mode selector (once multiple exist),
+  and toggles for headings, lists, quotes, tables, callouts, code blocks. Collapsible so it stays light.
+- **Gear icon top right** opens the full settings popover (strictness, key bindings, day-start, etc.).
+- Prompt text in mild grey; correct text normal; errors in the theme's error colour. Caret visible, respects reduced-motion.
+- Live row: time, WPM, accuracy, progress through chunk and note. Minimal and unobtrusive while typing.
+- Results screen: net WPM, raw WPM, accuracy, weak words, "retype mistakes", "next chunk", "back to dashboard". Show per-chunk recall score if applicable.
+- Esc to pause, Tab to restart, Enter on results to continue. Keyboard-first.
+- Accessibility: sufficient contrast, not colour-only error cues (underline or marker too), screen-reader label for progress.
+
+## Dashboard (main tab)
+Top to bottom:
+1. Header strip: streak (with longest), due today count, minutes this week.
+2. **Heatmap** (GitHub-style): metric toggle (minutes, words, chunks reviewed, quality-weighted), range toggle (3/6/12 months).
+   Tooltip with date, minutes, words, avg WPM, accuracy, notes practised. Click a day to list sessions; click a session to open the note.
+   Colours from `--interactive-accent` with opacity steps. "Day starts at" respected.
+3. **Random practice panel**: include/exclude folder tree, tag filters, mode (true random / weighted / neglected first / shuffle bag),
+   count (one note or N chunks), saved presets, live pool size, a large "Surprise me" button.
+4. Due and weak notes list.
+5. Per-note strength bars and WPM trend (collapsible; WPM trends are per mode).
+6. Later: topic heatmap (folders or tags by week).
+
+## Sidebar picker (left)
+- Tree: folders > notes > headings of opted-in notes, with a search box.
+- Click a note or heading to start; checkboxes for multi-select and a "Practise selected" button.
+- Filters: due, weak, new, updated. Badges: due count, strength, "updated".
+- Reuses the same tree component as the random panel's folder filter.
+
+## Empty and edge states (design these)
+No opted-in notes (explain how to opt in); empty pool; note too short; deleted note referenced in history (show as "missing", keep stats);
+first run with no sessions (hide heatmap noise, show a friendly start prompt).
+
+## Styling
+Single `styles.css`, prefixed `ttr-`. Only CSS variables. Test light, dark, and at least two popular community themes.

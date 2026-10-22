@@ -1,0 +1,61 @@
+# 04 Typing modes
+
+The three modes have **genuinely different core logic**. They share the chunk-in / summary-out contract (05), nothing else.
+
+## Comparison
+| | Inline (Monkeytype) | Line-by-line (TypingTest "Normal") | Chat / bottom input |
+|---|---|---|---|
+| Input capture | Hidden input, global listener while view focused | One real input per line | One text box |
+| Matching unit | Character | Character within line, then line | Word, then whole chunk |
+| Backspace | Current word only (configurable) | Free within current line | Free until submit |
+| Judged when | Every keystroke | Every keystroke, line locks on completion | On submit |
+| Error handling | Mark red, continue or stop (setting) | Mark red, optionally block line completion | Diff after submit |
+| WPM | Live, correct characters / 5 | Live, per line and cumulative | Computed from time-to-submit, labelled "estimated" |
+| Hidden prompt support | No | Partial (prompt line fades or shortens) | Yes |
+| Phase | Later | **First (MVP)** | Later |
+
+## Mode 1: Line-by-line (build first)
+- A chunk is broken into display lines of 5–8 words (by word count, never by pane width). Single long tokens (URLs) get their own line.
+- Visible window: 3–4 lines; the active line's input sits directly beneath its prompt line; completed lines collapse upward.
+- Prompt in muted grey; typed characters correct = normal colour, wrong = error colour; a caret on the active input.
+- Line completes when its character count is reached (and, if "block on error" is set, only when all characters match).
+- Space/Enter advances. Esc pauses. Tab restarts the chunk. Settings control these bindings.
+- Timer: starts on first keystroke. Presets: time (15/30/60/120 s), words (25/50/100), none. When time ends, session ends mid-chunk and records partial progress.
+- At level 2 (Fade) a completed prompt line fades as the next begins; at level 3 (Hint) the prompt line shows only first letters of words while the input line is blank.
+
+## Mode 2: Inline (Monkeytype style, later)
+- Prompt text shown as one flowing block; user types over it. Per-character colouring in place. Caret follows.
+- Pure character state machine with word boundaries. Extra characters beyond a word are shown red (Monkeytype convention).
+- Levels 1–2 only (hiding the text breaks the metaphor).
+- Needs hidden input, careful focus handling, IME composition handling.
+
+## Mode 3: Chat / bottom input (later)
+- Each chunk is a "message": prompt above, answer box at bottom, answered chunks scroll up as history.
+- Prompt may be full, partial (hint), cloze, or heading only (blind) depending on level.
+- Submit with Enter (Shift+Enter for newline). After submit: word-level diff against original, with scores.
+- Matching: normalise (case, punctuation, whitespace per settings), align by words (edit distance), score = matched words / total words. Optional later: fuzzy accept for key terms.
+- Not a live WPM mode. Summary records `wpmKind = "estimated"`.
+
+## Recall ladder (applies across modes where it fits)
+| Level | Name | Prompt shown | Skill | Modes |
+|---|---|---|---|---|
+| 1 | Copy | Full | Typing speed | Line, Inline |
+| 2 | Fade | Fades as you pass | Short-term recall | Line, Inline |
+| 3 | Hint | First letters of words | Cued recall | Line, Chat |
+| 4 | Cloze | Key terms blanked | Targeted recall | Chat |
+| 5 | Blind | Heading only | Free recall | Chat |
+
+Key terms for cloze (level 4): MVP uses simple heuristics (bold text, capitalised terms, numbers, terms in wikilinks/backticks).
+Optional AI selection is later and behind a setting.
+
+## Matching and strictness (shared settings, per-mode interpretation)
+- Case sensitive: off by default. Punctuation strict: off by default (ignore trailing punctuation differences).
+- Smart quotes and dashes normalised. Multiple spaces collapse. Unicode normalised (NFC).
+- Backspace allowed: on by default. Stop on error: off by default.
+- Define these in `src/core/match` as pure functions with a table of test cases.
+
+## Metrics definitions (write these into tests)
+- **Raw WPM** = all typed characters / 5 per minute. **Net WPM** = correct characters / 5 per minute.
+- **Accuracy** = correct keystrokes / total keystrokes (live modes); matched words / total words (chat mode).
+- **Recall score** = fraction of chunk text the user produced correctly **without prompt visible**; 0 at level 1–2 by definition unless prompt hidden.
+- WPM is stored with its mode and never aggregated across modes.
