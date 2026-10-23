@@ -10,6 +10,13 @@
 - A running session pauses by itself when its tab or the window is hidden, so the timer only counts visible time.
 - New command "Start on current heading" (the section under the cursor, with its parents); starting over a running session shows a notice that the unfinished one was saved.
 
+### Phase 5: random practice
+- New "Random" tab on the home page and commands "Random practice" and "Surprise me". Pool: include and exclude folders (exclude wins, subfolders optional), include and exclude tags (nested tags match), only-opted-in toggle, minimum length. Live pool size and time estimate. Modes: true random, weighted (default), neglected first, shuffle bag. Count: one note or N chunks. Saved presets that follow folder renames and deletions. Results screen offers "Another one"; sessions are logged with `source: "random"`.
+- Decisions (owner approved): notes are drawn first, then chunks within them (at most a third of the chunks from one note when the pool has three or more notes); weighted and neglected-first use session history as a stand-in for the Phase 6 scheduler (weight = 0.15 + 0.5 x min(days since practice / 30, 1) + 0.35 x (1 - last accuracy); never practised = 1); folders and tags are chosen with chips and pickers, not a tri-state tree; the shuffle bag is per device (`random-bag.<deviceId>.json`); presets and the last-used options live in `data.json`.
+- A selection entry can now name specific chunk ids (`chunkIds`), so a random draw is an ordinary selection for the practice view.
+- Bug found in the real app and fixed: a multi-note shuffle-bag draw forgot the notes it had just drawn, so the next draw could repeat them.
+- Not verified: notes that are not opted in are not read until drawn, so their sizes show as "not read yet".
+
 ### Queue (owner request)
 - Notes with `queue: true` (or a number for order, or `[typing, recall]`) and optional `queue_repeat` (never, daily, weekly, monthly, N days, auto) form a queue. New "Queue" tab on the home page, commands to add, remove, skip and practise next, and note-panel buttons. A finish notice offers "Practise next".
 - Finished state is kept in the plugin's own per-device log, not in your notes. Optional setting "Write queue status to notes" (off by default) writes `queue_typing_done`, `queue_typing_last` and `queue_typing_next`. Property names are configurable.

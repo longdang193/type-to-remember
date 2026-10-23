@@ -21,6 +21,16 @@ Open it from the ribbon icon or the **Open home page** command. It has three tab
 - **Overview:** your current and longest streak, minutes this week, and a calendar of the last 3, 6 or 12 months by minutes, words, chunks or quality (minutes multiplied by accuracy). Choose a day to see its sessions and jump to the notes. Only sessions that meet the accuracy and length thresholds count.
 - **Practise:** your opted-in notes in a tree with their headings. Click a note or heading to practise just that; tick several (even in different folders) and choose **Practise selected** for one combined session. Search finds notes and headings; **New** and **Updated** show what you have not practised yet and what you have edited since. It follows renames, moves and deletions.
 - **Queue:** the notes you put in your queue, in the order to practise them (see below).
+- **Random:** draws notes for you (see below).
+
+### Random practice
+Open the **Random** tab (or run **Random practice**), choose where to draw from, and press **Surprise me**. The **Surprise me** command starts one straight away with your last choices.
+- **Where from:** include folders and exclude folders (exclude wins, with or without subfolders), include and exclude tags (a tag also matches its nested tags), and whether only opted-in notes count. Notes too short to practise are left out. The pool size, an estimate of the typing time and how many notes were left out update as you change things.
+- **How to pick:** *true random*; *weighted* (default), which favours notes you have not practised for a while or typed badly last time, while every note can still come up; *neglected first*, the longest since you last practised; *shuffle bag*, which never repeats a note until every note has come up.
+- **How much:** one whole note, or 3, 5 or 10 chunks (any number up to 50 in the settings). Several chunks come from several notes where the pool allows.
+- **Presets:** save your folders, tags, mode and count under a name. Presets follow folders that are renamed and drop folders that are deleted.
+- Random sessions count towards the calendar and streaks like any other, and the results screen has **Another one**.
+Until spaced repetition arrives, "weighted" and "neglected first" use your practice history (when you last practised each note and how accurate you were).
 
 ### One session at a time
 There is one practice tab. Starting a session anywhere reuses it, and what you had typed so far is saved as a partial session. A running session pauses by itself when its tab or the window is hidden, so the timer only counts time you can see.

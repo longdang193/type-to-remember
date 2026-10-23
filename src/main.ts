@@ -7,12 +7,14 @@ import { getDeviceId } from './obsidian/device-id';
 import { NoteChunks } from './obsidian/note-chunks';
 import { NoteIndex } from './obsidian/note-index';
 import { QueueService } from './obsidian/queue-service';
+import { RandomService } from './obsidian/random-service';
 import { registerNoteMenu } from './obsidian/note-menu';
 import { addOptIn, isNoteOptedIn } from './obsidian/opt-in';
 import { TypeToRememberSettingTab } from './obsidian/settings-tab';
 import { toFileAdapter } from './obsidian/vault-adapter';
 import { AliasLog } from './storage/alias-log';
 import { QueueLog } from './storage/queue-log';
+import { RandomBagStore } from './storage/random-bag-store';
 import { SessionLog } from './storage/session-log';
 import { SettingsStore } from './storage/settings-store';
 import { SessionHistory } from './storage/session-history';
@@ -52,6 +54,10 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 		this.register(() => queue.stop());
 		const index = new NoteIndex(this.app, noteChunks, () => toExtractOptions(settings.get()));
+		const bags = new RandomBagStore(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
+		const random = new RandomService(this.app, noteChunks, index, history, aliases, bags, settings, () => deps.now(), { next: () => Math.random() });
+		const surprise = (): void => void random.surprise((spec) => void this.openPracticeSelection(spec));
+		services.anotherRandom = surprise;
 		let extractKey = JSON.stringify(toExtractOptions(settings.get()));
 		this.register(
 			settings.subscribe((next) => {
@@ -80,6 +86,7 @@ export default class TypeToRememberPlugin extends Plugin {
 						practise: (path) => void this.practiseQueued(path),
 						noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
 					},
+					random: { app: this.app, random, index, settings, surprise },
 					practise: {
 						index,
 						history,
@@ -109,12 +116,14 @@ export default class TypeToRememberPlugin extends Plugin {
 			this.app.vault.on('delete', (file) => {
 				noteChunks.forget(file.path);
 				index.handleDelete(file);
+				random.handleDelete(file.path);
 			}),
 		);
 		this.registerEvent(
 			this.app.vault.on('rename', (file, oldPath) => {
 				noteChunks.forget(oldPath);
 				index.handleRename(file, oldPath);
+				random.handleRename(oldPath, file.path);
 				// Remember the rename, so history written under the old path still finds the note.
 				const isFolder = file instanceof TFolder;
 				if (isFolder || (file instanceof TFile && file.extension === 'md')) {
@@ -198,6 +207,18 @@ export default class TypeToRememberPlugin extends Plugin {
 				if (!checking) void this.practiseQueued(next.path);
 				return true;
 			},
+		});
+
+		this.addCommand({
+			id: 'random-practice',
+			name: 'Random practice',
+			callback: () => void this.openDashboard('random'),
+		});
+
+		this.addCommand({
+			id: 'random-surprise-me',
+			name: 'Surprise me',
+			callback: surprise,
 		});
 
 		this.addCommand({
@@ -303,7 +324,7 @@ export default class TypeToRememberPlugin extends Plugin {
 	}
 
 	/** Show the home page, reusing its tab if it is already open. */
-	private async openDashboard(section: 'overview' | 'practise'): Promise<void> {
+	private async openDashboard(section: 'overview' | 'practise' | 'queue' | 'random'): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)[0];
 		const leaf = existing ?? this.tabLeaf();
 		await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true, state: { section } });

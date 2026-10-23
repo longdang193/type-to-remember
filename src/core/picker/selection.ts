@@ -12,7 +12,15 @@ export interface NoteSelection {
 
 /** What to practise, in a form that can be saved in a tab's state. */
 export interface SelectionSpec {
-	entries: { path: string; /** Heading paths; absent means the whole note. */ headings?: string[][] }[];
+	entries: {
+		path: string;
+		/** Heading paths; absent means the whole note. */
+		headings?: string[][];
+		/** Only these chunks of the note (a random draw). */
+		chunkIds?: string[];
+	}[];
+	/** Set when the selection came from a random draw. */
+	source?: 'random';
 }
 
 export interface HeadingCheck {
@@ -130,8 +138,9 @@ export function isSelectionSpec(value: unknown): value is SelectionSpec {
 		Array.isArray(entries) &&
 		entries.every((entry: unknown) => {
 			if (typeof entry !== 'object' || entry === null) return false;
-			const e = entry as { path?: unknown; headings?: unknown };
+			const e = entry as { path?: unknown; headings?: unknown; chunkIds?: unknown };
 			if (typeof e.path !== 'string') return false;
+			if (e.chunkIds !== undefined && !(Array.isArray(e.chunkIds) && e.chunkIds.every((id: unknown) => typeof id === 'string'))) return false;
 			if (e.headings === undefined) return true;
 			return Array.isArray(e.headings) && e.headings.every((h: unknown) => Array.isArray(h) && h.every((part) => typeof part === 'string'));
 		})
@@ -171,7 +180,9 @@ export function resolveSelection(
 			out.skipped.push({ path: entry.path, reason: 'tooShort' });
 			continue;
 		}
-		const picked = entry.headings
+		const picked = entry.chunkIds
+			? chunks.filter((chunk) => entry.chunkIds?.includes(chunk.id))
+			: entry.headings
 			? chunks.filter((chunk) => entry.headings?.some((h) => startsWithPath(chunk.headingPath, h)))
 			: [...chunks];
 		if (picked.length === 0) {

@@ -78,3 +78,6 @@
 ## Queue
 - Core, log, service, home tab, commands, panel buttons and optional mirror built. 389 tests. Real app: queue order, a queued-for-recall note excluded, finish recorded after a qualifying session, resting until the next week, notice with Practise next, notes untouched with mirroring off and status properties written with it on. Not verified: sync merge across two real devices, light/dark theme, Windows/Linux.
 - Queue dates and two-way done flag: 404 tests. Real app: scheduled, overdue and numbered notes list in the right order; marking done in YAML finishes a note ("marked done"), setting it false after the grace period starts it again. Harness note: the launch script's trust-prompt reload creates a second device id, so two queue files appear in the scratch vault; reading merges them.
+
+## Phase 5 (random practice)
+- 435 tests then 437 (pool, weights, modes, bag, draw, presets). Real app on a 2,000-note synthetic vault: pool size 1880 (1920 opted in minus 40 too short), include/exclude-wins, each mode draws in a few ms and stays in the chosen folder, six chunks from three notes, preset followed a folder rename, random session logged with source random and counted, Another one works, one practice tab. Not verified: tag filters in the app (unit tested), non-opted-in notes in the pool, two devices, light/dark, Windows/Linux.

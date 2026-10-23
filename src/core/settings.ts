@@ -1,3 +1,6 @@
+import { normaliseChunks, normaliseFilter, normalisePresets } from './random/presets';
+import { DEFAULT_RANDOM_OPTIONS, RANDOM_MODES } from './random/types';
+import type { PoolFilter, RandomMode, RandomPreset } from './random/types';
 import { DEFAULT_DAY_STARTS_AT, MIN_NOTE_WORDS } from './defaults';
 import { HEATMAP_METRICS } from './stats/aggregate';
 import type { HeatmapMetric } from './stats/aggregate';
@@ -75,6 +78,13 @@ export interface PluginSettings {
 	queueDueProperty: string;
 	/** Write queue status (done, last, next) into the note's frontmatter. Off by default. */
 	queueMirror: boolean;
+	/** How random practice picks a note. */
+	randomMode: RandomMode;
+	/** Chunks per random session; 0 means one whole note. */
+	randomChunks: number;
+	/** Where random practice draws from (last used). */
+	randomFilter: PoolFilter;
+	randomPresets: RandomPreset[];
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -108,6 +118,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	queueRepeatProperty: 'queue_repeat',
 	queueDueProperty: 'queue_due',
 	queueMirror: false,
+	randomMode: DEFAULT_RANDOM_OPTIONS.mode,
+	randomChunks: DEFAULT_RANDOM_OPTIONS.chunks,
+	randomFilter: DEFAULT_RANDOM_OPTIONS.filter,
+	randomPresets: [],
 };
 
 /** Shape of data.json. */
@@ -198,6 +212,10 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		queueRepeatProperty: propertyName(source.queueRepeatProperty, d.queueRepeatProperty),
 		queueDueProperty: propertyName(source.queueDueProperty, d.queueDueProperty),
 		queueMirror: bool(source.queueMirror, d.queueMirror),
+		randomMode: RANDOM_MODES.find((m) => m === source.randomMode) ?? d.randomMode,
+		randomChunks: normaliseChunks(source.randomChunks, d.randomChunks),
+		randomFilter: normaliseFilter(source.randomFilter),
+		randomPresets: normalisePresets(source.randomPresets),
 	};
 }
 

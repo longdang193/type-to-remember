@@ -23,6 +23,9 @@ Suggest moving up a recall level after 2 consecutive Good/Easy reviews at the cu
 | Neglected first | Longest since last practice first |
 | Shuffle bag | No repeats until the entire pool has been seen, then reshuffle |
 
+## Phase 5 decisions
+Notes are drawn first, then chunks within the note (at most a third of a multi-chunk draw from one note, when three or more notes are in the pool). Until the Phase 6 scheduler exists, weighted uses weight = 0.15 + 0.5 x min(days since last practice / 30, 1) + 0.35 x (1 - accuracy of the last session), and a note never practised weighs 1; neglected first sorts by last practice. The shuffle bag is stored per device and starts over when its pool (folders, tags, subfolders, opt-in filter) changes. Folders and tags are chosen as lists with pickers rather than a tri-state tree.
+
 ## Pool rules
 - Include folders and exclude folders; **exclude wins** on conflict. Optional subfolders. Tag include/exclude. Opt-in property filter.
 - Minimum typeable length enforced (default 20 words). Live pool size displayed.

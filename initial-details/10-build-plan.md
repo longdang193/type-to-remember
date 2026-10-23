@@ -44,3 +44,5 @@ Mistake replay, mix mode, zen mode, topic heatmap, stats export, accessibility p
 
 ## Per-phase checklist
 Plan approved; tests written for pure logic; no console errors; works in light and dark; data files migrate; docs and CHANGELOG updated; summary delivered.
+
+_Phase 5 built; see CHANGELOG. Random lives on the home page as a Random tab._

@@ -20,17 +20,20 @@ import { renderHeaderStrip } from './header-strip';
 import { HeatmapGrid } from './heatmap';
 import { PractiseSection } from './practise-section';
 import { QueueSection } from './queue-section';
+import { RandomSection } from './random-section';
+import type { RandomServices } from './random-section';
 import type { QueueServices } from './queue-section';
 import type { PractiseServices } from './practise-section';
 import { Tooltip } from './tooltip';
 
 export const DASHBOARD_VIEW_TYPE = 'type-to-remember-dashboard';
 
-export type HomeSection = 'overview' | 'practise' | 'queue';
+export type HomeSection = 'overview' | 'practise' | 'queue' | 'random';
 const SECTIONS: { value: HomeSection; label: string }[] = [
 	{ value: 'overview', label: 'Overview' },
 	{ value: 'practise', label: 'Practise' },
 	{ value: 'queue', label: 'Queue' },
+	{ value: 'random', label: 'Random' },
 ];
 
 export interface DashboardServices {
@@ -46,6 +49,7 @@ export interface DashboardServices {
 	/** What the Practise section needs. */
 	practise: PractiseServices;
 	queue: QueueServices;
+	random: RandomServices;
 }
 
 /**
@@ -73,6 +77,8 @@ export class DashboardView extends ItemView {
 	private practiseSection: PractiseSection | null = null;
 	private queueEl: HTMLElement | null = null;
 	private queueSection: QueueSection | null = null;
+	private randomEl: HTMLElement | null = null;
+	private randomSection: RandomSection | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -95,7 +101,7 @@ export class DashboardView extends ItemView {
 
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
 		const wanted = (state as { section?: unknown } | null)?.section;
-		if (wanted === 'overview' || wanted === 'practise' || wanted === 'queue') this.showSection(wanted);
+		if (wanted === 'overview' || wanted === 'practise' || wanted === 'queue' || wanted === 'random') this.showSection(wanted);
 		await super.setState(state, result);
 	}
 
@@ -114,6 +120,7 @@ export class DashboardView extends ItemView {
 		this.overviewEl = overview;
 		this.practiseEl = column.createDiv({ cls: 'ttr-dash-practise ttr-hidden' });
 		this.queueEl = column.createDiv({ cls: 'ttr-dash-queue ttr-hidden' });
+		this.randomEl = column.createDiv({ cls: 'ttr-dash-random ttr-hidden' });
 		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
 		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
 		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
@@ -123,6 +130,7 @@ export class DashboardView extends ItemView {
 		this.register(() => this.tooltip?.destroy());
 		this.register(() => this.practiseSection?.destroy());
 		this.register(() => this.queueSection?.destroy());
+		this.register(() => this.randomSection?.destroy());
 		this.renderTabs();
 
 		this.addAction('refresh-cw', 'Refresh', () => {
@@ -151,6 +159,11 @@ export class DashboardView extends ItemView {
 		this.overviewEl?.toggleClass('ttr-hidden', section !== 'overview');
 		this.practiseEl?.toggleClass('ttr-hidden', section !== 'practise');
 		this.queueEl?.toggleClass('ttr-hidden', section !== 'queue');
+		this.randomEl?.toggleClass('ttr-hidden', section !== 'random');
+		if (section === 'random' && this.randomEl) {
+			this.randomSection ??= new RandomSection(this.randomEl, this.services.random);
+			this.randomSection.show();
+		}
 		this.column?.toggleClass('ttr-dash-wide', section === 'practise');
 		if (section === 'queue' && this.queueEl) {
 			this.queueSection ??= new QueueSection(this.queueEl, this.services.queue);

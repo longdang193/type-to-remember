@@ -1,6 +1,7 @@
 import { PluginSettingTab } from 'obsidian';
 import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
 import { PRESET_IDS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
+import { MAX_RANDOM_CHUNKS, RANDOM_MODE_LABELS } from '../core/random/types';
 import type { PluginSettings } from '../core/settings';
 import type { SettingsStore } from '../storage/settings-store';
 
@@ -19,7 +20,7 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 	getControlValue(key: string): unknown {
 		const value = this.store.get()[key as keyof PluginSettings];
 		// Dropdown values are strings; the range is stored as a number.
-		return key === 'heatmapRangeMonths' ? String(value) : value;
+		return key === 'heatmapRangeMonths' ? String(this.store.get().heatmapRangeMonths) : value;
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
@@ -149,6 +150,22 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 							key: 'dayStartsAt',
 							validate: (value: string) => (parseDayStart(value) === null ? 'Use HH:MM, for example 04:00.' : undefined),
 						},
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Random practice',
+				items: [
+					{
+						name: 'How to pick',
+						desc: 'Weighted favours notes you have not practised lately or typed badly. Neglected first takes the longest since last practice. Shuffle bag never repeats a note until all have come up.',
+						control: { type: 'dropdown', key: 'randomMode', options: RANDOM_MODE_LABELS },
+					},
+					{
+						name: 'Chunks per session',
+						desc: 'How many chunks a random session has. 0 means one whole note.',
+						control: { type: 'number', key: 'randomChunks', min: 0, max: MAX_RANDOM_CHUNKS, step: 1 },
 					},
 				],
 			},

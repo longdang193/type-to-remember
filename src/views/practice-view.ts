@@ -35,6 +35,8 @@ export interface PracticeServices {
 	log: SessionLog;
 	deps: LineSessionDeps;
 	settings: SettingsStore;
+	/** Draw and start another random session (offered on the results screen of a random one). */
+	anotherRandom?: () => void;
 }
 
 interface PracticeState {
@@ -316,7 +318,7 @@ export class PracticeView extends ItemView {
 				match: this.matchOptions,
 				thresholds: toThresholds(settings),
 				dayStartsAt: dayStartMinutes(settings),
-				source: (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
+				source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
 				layout: { kind: 'words' },
 			},
 			this.services.deps,
@@ -643,7 +645,9 @@ export class PracticeView extends ItemView {
 			this.renderSummary(results, summary, snap);
 		}
 		const actions = results.createDiv({ cls: 'ttr-actions' });
-		actions.createEl('button', { text: 'Practise again', cls: 'mod-cta' }).addEventListener('click', () => {
+		const another = this.selection?.source === 'random' ? this.services.anotherRandom : undefined;
+		if (another) actions.createEl('button', { text: 'Another one', cls: 'mod-cta' }).addEventListener('click', () => another());
+		actions.createEl('button', { text: 'Practise again', cls: another ? '' : 'mod-cta' }).addEventListener('click', () => {
 			void this.start();
 		});
 		actions.createEl('button', { text: 'Close' }).addEventListener('click', () => this.leaf.detach());
