@@ -1,6 +1,6 @@
 {
   "name": "type-to-remember",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Practise recall by typing your own notes, with spaced repetition and a progress heatmap.",
   "main": "main.js",
   "type": "module",
