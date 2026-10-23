@@ -1273,3 +1273,27 @@
 .ttr-cell-empty {
 	color: var(--text-faint);
 }
+
+/* Where a chunk comes from, in sessions over several notes */
+.ttr-path {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: var(--size-4-2);
+}
+
+.ttr-path-folder {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.ttr-path-sep {
+	color: var(--text-faint);
+}
+
+.ttr-source-row {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+	margin-top: var(--size-2-2);
+}

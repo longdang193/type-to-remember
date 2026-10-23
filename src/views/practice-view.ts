@@ -542,8 +542,14 @@ export class PracticeView extends ItemView {
 		let activeChars = 0;
 		let activeRow: HTMLElement | null = null;
 
-		if (snap.chunk && snap.chunk.headingPath.length > 0) {
-			linesEl.createDiv({ cls: 'ttr-path', text: snap.chunk.headingPath.join(' > ') });
+		if (snap.chunk && (this.coversSeveralNotes() || snap.chunk.headingPath.length > 0)) {
+			// Where the chunk comes from: the note (a link to it) and its folder, then the section.
+			const where = linesEl.createDiv({ cls: 'ttr-path' });
+			if (this.coversSeveralNotes()) {
+				this.renderNoteLink(where, snap.chunk.notePath);
+				if (snap.chunk.headingPath.length > 0) where.createSpan({ cls: 'ttr-path-sep', text: '\u203a' });
+			}
+			if (snap.chunk.headingPath.length > 0) where.createSpan({ text: snap.chunk.headingPath.join(' > ') });
 		}
 
 		snap.lines.forEach((line, index) => {
@@ -708,6 +714,39 @@ export class PracticeView extends ItemView {
 		});
 	}
 
+	/** A random draw, due chunks or a ticked selection can mix notes, so each chunk says which note it is from. */
+	private coversSeveralNotes(): boolean {
+		const spec = this.selection;
+		return spec !== null && (spec.source === 'random' || spec.entries.length > 1);
+	}
+
+	/** The note's name as a link that opens it, with its folder beside it. */
+	private renderNoteLink(host: HTMLElement, path: string): void {
+		const name = (path.split('/').pop() ?? path).replace(/\.md$/, '');
+		const link = host.createEl('button', { cls: 'ttr-link', text: name, attr: { title: path } });
+		link.addEventListener('click', () => {
+			const file = this.app.vault.getFileByPath(path);
+			if (file) void this.app.workspace.getLeaf('tab').openFile(file);
+			else new Notice('That note no longer exists.');
+		});
+		const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+		if (folder !== '') host.createSpan({ cls: 'ttr-path-folder', text: folder });
+	}
+
+	/** After a session over several notes: which notes the chunks came from. */
+	private renderSources(column: HTMLElement, summary: SessionSummary): void {
+		const byNote = new Map<string, number>();
+		for (const chunk of summary.chunks) byNote.set(chunk.notePath, (byNote.get(chunk.notePath) ?? 0) + 1);
+		if (byNote.size === 0) return;
+		const box = column.createDiv({ cls: 'ttr-weak' });
+		box.createEl('h4', { text: 'From these notes' });
+		for (const [path, chunks] of byNote) {
+			const row = box.createDiv({ cls: 'ttr-source-row' });
+			this.renderNoteLink(row, path);
+			row.createSpan({ cls: 'ttr-path-folder', text: `${chunks} ${chunks === 1 ? 'chunk' : 'chunks'}` });
+		}
+	}
+
 	private renderSummary(column: HTMLElement, summary: SessionSummary, snap: LineSnapshot): void {
 		const grid = column.createDiv({ cls: 'ttr-grid' });
 		const stat = (label: string, value: string): void => {
@@ -721,6 +760,8 @@ export class PracticeView extends ItemView {
 		stat('Time', formatTime(summary.activeSeconds));
 		stat('Chunks', `${snap.chunksDone} of ${snap.chunkCount}`);
 		stat('Mistakes', String(summary.chunks.reduce((sum, c) => sum + c.errors, 0)));
+
+		if (this.coversSeveralNotes()) this.renderSources(column, summary);
 
 		if (summary.weakWords?.length) {
 			const weak = column.createDiv({ cls: 'ttr-weak' });
