@@ -44,8 +44,8 @@ export class WordStage implements Stage {
 
 	mount(host: HTMLElement): void {
 		this.root = host.createDiv({ cls: this.variant === 'race' ? 'ttr-wordstage ttr-race' : 'ttr-wordstage' });
-		// These styles read in a fixed column, not the full pane.
-		this.host.column()?.removeClass('ttr-fit');
+		// Like the line style, these use the whole width of the pane for the text. The options bar keeps its own width.
+		this.host.column()?.addClass('ttr-fit');
 	}
 
 	destroy(): void {

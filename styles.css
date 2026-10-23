@@ -93,6 +93,11 @@
 	max-width: none;
 }
 
+/* The options keep a readable width in every style, even when the text uses the whole pane. */
+.ttr-bar-host {
+	max-width: 46rem;
+}
+
 .ttr-body {
 	position: relative;
 }
