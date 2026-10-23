@@ -38,6 +38,13 @@ export function cellWidth(ch: string): number {
 	return 1;
 }
 
+/** Width of a line in cells when each space takes `spaceCells` (more than 1 when words are spaced further apart). */
+export function lineCells(text: string, spaceCells = 1): number {
+	let cells = 0;
+	for (const ch of text) cells += ch === ' ' ? spaceCells : cellWidth(ch);
+	return cells;
+}
+
 export function textCells(text: string): number {
 	let cells = 0;
 	for (const ch of text) cells += cellWidth(ch);
@@ -91,7 +98,7 @@ function wordLines(tokens: Token[]): LayoutLine[] {
 }
 
 /** Fill each line with whole words while they fit; a word wider than a line sits on its own. */
-function widthLines(tokens: Token[], maxCells: number): LayoutLine[] {
+function widthLines(tokens: Token[], maxCells: number, spaceCells: number): LayoutLine[] {
 	const lines: LayoutLine[] = [];
 	let current: Token[] = [];
 	let cells = 0;
@@ -100,9 +107,9 @@ function widthLines(tokens: Token[], maxCells: number): LayoutLine[] {
 		if (current.length === 0) {
 			current = [token];
 			cells = w;
-		} else if (cells + 1 + w <= maxCells) {
+		} else if (cells + spaceCells + w <= maxCells) {
 			current.push(token);
-			cells += 1 + w;
+			cells += spaceCells + w;
 		} else {
 			lines.push(lineOf(current));
 			current = [token];
@@ -122,7 +129,7 @@ function widthLines(tokens: Token[], maxCells: number): LayoutLine[] {
 export function layoutLines(text: string, layout: LineLayout = { kind: 'words' }): LayoutLine[] {
 	const lines: LayoutLine[] = [];
 	for (const tokens of segments(text)) {
-		const cut = layout.kind === 'words' ? wordLines(tokens) : widthLines(tokens, Math.max(1, layout.maxCells));
+		const cut = layout.kind === 'words' ? wordLines(tokens) : widthLines(tokens, Math.max(1, layout.maxCells), Math.max(1, layout.spaceCells ?? 1));
 		// The space where a line broke is still a space in the text, so it belongs to the line before it
 		// (drawn as a dot, and typed). The last line of a paragraph has none: a newline is not typed.
 		cut.forEach((line, i) => lines.push(i < cut.length - 1 ? { text: `${line.text} `, start: line.start } : line));

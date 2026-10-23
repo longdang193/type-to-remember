@@ -1,4 +1,4 @@
-import { layoutLines, textCells } from '../../core/chunk/lines';
+import { layoutLines, lineCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { createKeyRecorder } from '../../core/keys/keystats';
@@ -423,7 +423,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			if (!r || phase === 'finished') return;
 			// A line that no longer fits is cut again too, carrying what has been typed onto the new lines.
 			const active = r.lines[r.lineIndex];
-			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && textCells(active) > next.maxCells) {
+			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && lineCells(active.trimEnd(), next.spaceCells ?? 1) > next.maxCells) {
 				if (reflowActiveLine(r, next)) {
 					checkLimits();
 					return;

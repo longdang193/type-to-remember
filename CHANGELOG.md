@@ -18,6 +18,10 @@
 - Practice view: the options bar is one quiet line while typing ("No limit · Copy") with the "Pause to change options" hint hidden; the typing line has a softer fill and an accent border on focus instead of a ring.
 - Contrast: hints, row labels and footers use `--text-muted` instead of `--text-faint`.
 - Follow-up after seeing the redesign in the owner's own vault: all four home tabs now share one page width (the Practise tab used to be wider, so the tab bar jumped when switching); Practise is rebuilt to the same shape as Queue (top bar with the selection summary and "Practise selected", then one toolbar, then a full-width list; the old side column is gone); the Queue table's columns popover closes on an outside click or Escape; the focused tree row uses a soft tint instead of a heavy outline.
+### Lines style looks like Race (owner request)
+- The Lines style now uses the Race text: 15% larger, with half a character of extra word spacing. Prompt, typing line and drawn text share the same size and spacing, so characters stay aligned (measured 0 px offset in the real app).
+- The line layout counts a space as 1.5 cells (`spaceCells` in the width layout), so lines still fill the column exactly and never wrap.
+
 ### Defaults and plain spaces (owner request)
 - The settings now say plainly what a new session starts with: **Default style** (Lines, Word box or Race), **Default session length**, **Default level** and **Default width**. The options bar edits the same values, so the last choice you made is what the next session starts with. Checked in the real app: with the style set to Race, a fresh session starts in Race, with its lane.
 - New setting **Show spaces as**: a centre dot (the default) or a plain space, also a "Spaces" row (Dot / Plain) in the gear panel that takes effect at once without restarting the session. It applies in every style, in the prompt and in what you type. With plain spaces, a mistyped space is shaded in the error colour so it can still be seen. Implemented as a class on the practice view, so no redraw is needed.

@@ -1,13 +1,17 @@
-import { textCells } from '../../core/chunk/lines';
+import { lineCells } from '../../core/chunk/lines';
 import { hintText } from '../../core/chunk/hint';
 import { evaluateLine } from '../../core/match/match';
 import { MIN_LINE_CELLS, lineCapacity } from '../../core/settings';
+
 import type { InputPosition, PluginSettings } from '../../core/settings';
 import type { LineLayout } from '../../core/types';
 import type { LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
 import type { Stage, StageHost } from './stage';
+
+/** Cells a space takes: one character plus the 0.5em of word spacing (`--ttr-word-space` in styles.css). */
+const SPACE_CELLS = 1.5;
 
 const VISIBLE_BEFORE = 1;
 const VISIBLE_AFTER = 4;
@@ -118,7 +122,7 @@ export class LineStage implements Stage {
 		}
 		const capacity = Math.max(MIN_LINE_CELLS, lineCapacity(cells, settings) - this.layoutPenalty);
 		this.layoutCapacity = capacity;
-		return { kind: 'width', maxCells: capacity };
+		return { kind: 'width', maxCells: capacity, spaceCells: SPACE_CELLS };
 	}
 
 	/** Give the session the layout the pane calls for. True if the lines changed. */
@@ -217,14 +221,14 @@ export class LineStage implements Stage {
 			if (distance < 0) row.addClass('ttr-line-done');
 			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
 			const prompt = row.createDiv({ cls: 'ttr-prompt' });
-			prompt.dataset.cells = String(textCells(line));
+			prompt.dataset.cells = String(lineCells(line, SPACE_CELLS));
 			// Hint: only the first letter of each word shows. The hint is exactly as wide as the line.
 			const chars = Array.from(level === 3 ? hintText(line) : line);
 			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
 			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
 			if (distance !== 0) return;
 			row.addClass('ttr-line-active');
-			activeChars = textCells(line);
+			activeChars = lineCells(line, SPACE_CELLS);
 			activeRow = row;
 			for (const span of spans) {
 				span.addClass('ttr-pending');

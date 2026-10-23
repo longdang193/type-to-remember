@@ -178,12 +178,19 @@
 	opacity: 0.4;
 }
 
+/* Line style text: the larger size and wider word spacing of the Race style. Prompt, input and drawn text share them so characters line up. */
+.ttr-practice {
+	--ttr-line-size: calc(var(--font-text-size) * 1.15);
+	--ttr-word-space: 0.5em;
+}
+
 .ttr-prompt {
 	/* Same horizontal padding and border as the input, so each prompt character sits above the one typed under it. */
 	padding: 0 var(--size-4-2);
 	border: 1px solid transparent;
 	font-family: var(--font-monospace);
-	font-size: var(--font-text-size);
+	font-size: var(--ttr-line-size);
+	word-spacing: var(--ttr-word-space);
 	line-height: var(--line-height-normal);
 	white-space: pre-wrap;
 	color: var(--text-faint);
@@ -226,6 +233,8 @@
 	position: relative;
 	width: calc(var(--ttr-line-chars, 1) * 1ch + 2 * var(--size-4-2) + 2px);
 	max-width: 100%;
+	font-family: var(--font-monospace);
+	font-size: var(--ttr-line-size);
 	margin-top: var(--size-4-1);
 }
 
@@ -237,9 +246,10 @@
 	height: auto;
 	padding: 0 var(--size-4-2);
 	font-family: var(--font-monospace);
-	font-size: var(--font-text-size);
+	font-size: var(--ttr-line-size);
 	line-height: var(--line-height-normal);
 	color: transparent;
+	word-spacing: var(--ttr-word-space);
 	caret-color: var(--text-accent);
 	background-color: var(--background-secondary);
 	border: 1px solid transparent;
@@ -254,7 +264,8 @@
 	border: 1px solid transparent;
 	overflow: hidden;
 	font-family: var(--font-monospace);
-	font-size: var(--font-text-size);
+	font-size: var(--ttr-line-size);
+	word-spacing: var(--ttr-word-space);
 	line-height: var(--line-height-normal);
 	white-space: pre;
 	pointer-events: none;

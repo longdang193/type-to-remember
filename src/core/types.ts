@@ -13,7 +13,7 @@ export type Preset = { kind: 'none' } | { kind: 'time'; seconds: number } | { ki
  * How the prompt text is cut into display lines. "words" gives 5 to 8 words per line whatever the
  * pane width. "width" fills each line with whole words up to `maxCells` monospace cells.
  */
-export type LineLayout = { kind: 'words' } | { kind: 'width'; maxCells: number };
+export type LineLayout = { kind: 'words' } | { kind: 'width'; maxCells: number; spaceCells?: number };
 
 export type CodeBlockMode = 'skip' | 'exact' | 'comments';
 

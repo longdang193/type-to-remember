@@ -108,3 +108,6 @@
 
 ## Defaults and plain spaces
 - Default style/length/level/width labelled in settings; spaceMarker setting (dot or plain space) with a gear-panel row; applied live in all styles; wrong spaces shaded when plain. 577 tests.
+
+## Lines style text matches Race
+- Larger text and word spacing; width layout counts spaces as 1.5 cells; alignment measured.
