@@ -23,8 +23,13 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
+		// Number and dropdown controls can hand back text; the store only accepts a number for a numeric setting.
+		const current = this.store.get()[key as keyof PluginSettings];
+		const next = typeof current === 'number' && typeof value === 'string' ? Number(value) : value;
 		try {
-			await this.store.update({ [key]: key === 'heatmapRangeMonths' ? Number(value) : value });
+			await this.store.update({ [key]: next });
+			// Rows that appear or disappear depending on another setting need re-evaluating.
+			if (key === 'lineLayout' || key === 'includeCodeBlocks') this.refreshDomState();
 		} catch (error) {
 			console.error('[type-to-remember] could not save settings', error);
 		}
@@ -45,6 +50,30 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 						name: 'Typing line position',
 						desc: 'Put the line you type directly under the active prompt line, or below all the prompt lines.',
 						control: { type: 'dropdown', key: 'inputPosition', options: { under: 'Under the active line', below: 'Below all lines' } },
+					},
+					{
+						name: 'Line width',
+						desc: 'Fit the prompt lines to the width of the window and cut them again when it changes, or keep a few words per line.',
+						control: { type: 'dropdown', key: 'lineLayout', options: { fit: 'Fit window', words: 'Short lines' } },
+					},
+					{
+						name: 'Maximum line length',
+						desc: 'Longest prompt line in characters. 0 means as wide as the window allows.',
+						visible: () => this.store.get().lineLayout === 'fit',
+						control: {
+							type: 'number',
+							key: 'maxLineChars',
+							min: 0,
+							max: 400,
+							step: 5,
+							validate: (value: number) => (value === 0 || (value >= 20 && value <= 400) ? undefined : 'Use 0, or a number from 20 to 400.'),
+						},
+					},
+					{
+						name: 'Space at the line end',
+						desc: 'Characters kept free at the right end of the prompt and typing lines.',
+						visible: () => this.store.get().lineLayout === 'fit',
+						control: { type: 'number', key: 'lineEndSpace', min: 0, max: 20, step: 1 },
 					},
 					{
 						name: 'Minimum words in a note',

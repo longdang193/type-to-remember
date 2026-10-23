@@ -15,7 +15,7 @@ const windowName = windowFlag >= 0 ? rest[windowFlag + 1] : 'main';
 const args = windowFlag >= 0 ? rest.filter((_, i) => i !== windowFlag && i !== windowFlag + 1) : rest;
 
 if (!command) {
-	console.log('Usage: debug <status|type|key|eval|reload|console|screenshot|stop> [args] [--window settings]');
+	console.log('Usage: debug <status|type|key|size|mouse|eval|reload|console|screenshot|stop> [args] [--window settings]');
 	process.exit(1);
 }
 
@@ -138,6 +138,15 @@ if (command === 'status') {
 	const res = await send('Page.captureScreenshot', params);
 	writeFileSync(file, Buffer.from(res.result.data, 'base64'));
 	console.log(file);
+} else if (command === 'size') {
+	// Resize the real window: size 1200x800 (CSS pixels). Persists after this command ends.
+	const [w, h] = (args[0] ?? '').split('x').map(Number);
+	console.log(JSON.stringify(await evaluate(send, `(async () => { window.resizeTo(${w}, ${h}); await new Promise((r) => setTimeout(r, 500)); return { w: window.innerWidth, h: window.innerHeight }; })()`)));
+} else if (command === 'mouse') {
+	// Move a real pointer: mouse <x> <y> (CSS pixels). Hover effects and tooltips need this, not dispatched events.
+	const [x, y] = [Number(args[0]), Number(args[1])];
+	await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+	console.log('moved');
 } else if (command === 'type' || command === 'key') {
 	// Real key events through the browser's input pipeline: type "text" [delayMs] | key Escape|Tab|Backspace|Enter
 	const special = {

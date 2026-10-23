@@ -8,6 +8,12 @@ export type Source = 'note' | 'multi' | 'random';
 /** How long a session lasts: a time limit, a word count, or until the note is done. */
 export type Preset = { kind: 'none' } | { kind: 'time'; seconds: number } | { kind: 'words'; count: number };
 
+/**
+ * How the prompt text is cut into display lines. "words" gives 5 to 8 words per line whatever the
+ * pane width. "width" fills each line with whole words up to `maxCells` monospace cells.
+ */
+export type LineLayout = { kind: 'words' } | { kind: 'width'; maxCells: number };
+
 export type CodeBlockMode = 'skip' | 'exact' | 'comments';
 
 export interface ExtractOptions {

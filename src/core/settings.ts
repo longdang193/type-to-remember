@@ -20,6 +20,9 @@ export type PresetId = (typeof PRESET_IDS)[number];
 
 export type CodeBlockChoice = 'exact' | 'comments';
 
+/** How the prompt is cut into lines: to fill the window width, or a few words per line. */
+export type LineWidthMode = 'fit' | 'words';
+
 /** Where the typing line sits: directly under the active prompt line, or below all the prompt lines. */
 export type InputPosition = 'under' | 'below';
 
@@ -47,6 +50,11 @@ export interface PluginSettings {
 	allowBackspace: boolean;
 	stopOnError: boolean;
 	inputPosition: InputPosition;
+	lineLayout: LineWidthMode;
+	/** Longest prompt line in characters; 0 means as wide as the window allows. */
+	maxLineChars: number;
+	/** Characters kept free at the right end of the prompt and typing line. */
+	lineEndSpace: number;
 	/** Whole percent, 50 to 100. */
 	minAccuracyPercent: number;
 	minSessionSeconds: number;
@@ -77,6 +85,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	allowBackspace: true,
 	stopOnError: false,
 	inputPosition: 'under',
+	lineLayout: 'fit',
+	maxLineChars: 0,
+	lineEndSpace: 4,
 	minAccuracyPercent: 70,
 	minSessionSeconds: 20,
 	dayStartsAt: '04:00',
@@ -122,6 +133,13 @@ function whole(value: unknown, min: number, max: number, fallback: number): numb
 	return Math.min(max, Math.max(min, Math.round(value)));
 }
 
+/** 0 (no limit) or a whole number from 20 to 400; anything else falls back. */
+function maxLineChars(value: unknown, fallback: number): number {
+	if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+	const rounded = Math.round(value);
+	return rounded <= 0 ? 0 : Math.min(400, Math.max(20, rounded));
+}
+
 /** Merge unknown stored data over the defaults, dropping anything of the wrong type and clamping ranges. */
 export function normaliseSettings(raw: unknown): PluginSettings {
 	const d = DEFAULT_SETTINGS;
@@ -143,6 +161,9 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		allowBackspace: bool(source.allowBackspace, d.allowBackspace),
 		stopOnError: bool(source.stopOnError, d.stopOnError),
 		inputPosition: source.inputPosition === 'below' ? 'below' : d.inputPosition,
+		lineLayout: source.lineLayout === 'words' ? 'words' : d.lineLayout,
+		maxLineChars: maxLineChars(source.maxLineChars, d.maxLineChars),
+		lineEndSpace: whole(source.lineEndSpace, 0, 20, d.lineEndSpace),
 		minAccuracyPercent: whole(source.minAccuracyPercent, 50, 100, d.minAccuracyPercent),
 		minSessionSeconds: whole(source.minSessionSeconds, 5, 600, d.minSessionSeconds),
 		dayStartsAt: dayStart === null ? d.dayStartsAt : formatDayStart(dayStart),
@@ -189,6 +210,16 @@ export function toMatchOptions(settings: PluginSettings): MatchOptions {
 export function toThresholds(settings: PluginSettings): Thresholds {
 	return { minAccuracy: settings.minAccuracyPercent / 100, minSeconds: settings.minSessionSeconds };
 }
+
+/** Characters that fit across a prompt line, given the room measured in the window. */
+export function lineCapacity(availableCells: number, settings: Pick<PluginSettings, 'maxLineChars' | 'lineEndSpace'>): number {
+	const room = Math.floor(availableCells) - settings.lineEndSpace;
+	const capped = settings.maxLineChars > 0 ? Math.min(room, settings.maxLineChars) : room;
+	return Math.max(MIN_LINE_CELLS, capped);
+}
+
+/** No prompt line is cut narrower than this, however small the pane. */
+export const MIN_LINE_CELLS = 20;
 
 export function toPreset(id: PresetId): Preset {
 	if (id === 'none') return { kind: 'none' };

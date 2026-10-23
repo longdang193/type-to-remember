@@ -26,8 +26,10 @@ Toggles exposed in the pre-session bar: headings, lists, quotes, tables, callout
 6. A note with fewer than the minimum typeable words (default 20) is **not practisable**; show a clear message and skip in pools.
 
 ## Display lines (line-by-line mode)
-- Break chunk text into lines by word count (5–8), never by pane width, so lines are stable across pane resizes.
-- A word longer than ~24 characters (URLs) is its own line, with horizontal scroll if needed.
+- Default (owner decision, replacing the first draft): lines fill the pane. Each line holds whole words up to the number of monospace cells that fit across the prompt, minus a setting-controlled gap at the right end (default 4) and optionally capped by a maximum line length. Wide (East Asian, emoji) characters count as two cells. The pane is measured in the view and the lines are cut again when it changes (window, sidebars, zoom, font).
+- Re-flow never rewrites history: lines already locked stay as they were. The line being typed on keeps its words while it still fits; if the pane becomes too narrow for it, it is cut again and the typed text carries over to the new lines. Every later line is cut again. If a line still wraps (a fallback font), the layout narrows by a character and cuts again, up to three times.
+- Option "Short lines": break by word count (5–8 words) whatever the pane width, as in the first draft.
+- A word wider than a line (a URL, say) is its own line. A newline (a typed heading) is always a hard break.
 - Preserve punctuation attached to words.
 
 ## Caching and incremental update

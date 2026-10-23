@@ -1,4 +1,4 @@
-import { splitIntoLines } from '../../core/chunk/lines';
+import { layoutLines, textCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
@@ -7,6 +7,7 @@ import { countWords } from '../../core/text';
 import type {
 	Chunk,
 	ChunkResult,
+	LineLayout,
 	MatchOptions,
 	Preset,
 	SessionSummary,
@@ -30,6 +31,8 @@ export function presetId(preset: Preset): string {
 
 export interface LineSessionConfig {
 	preset: Preset;
+	/** How the prompt is cut into lines. Can change while a session runs (see setLineLayout). */
+	layout: LineLayout;
 	match: MatchOptions;
 	thresholds: Thresholds;
 	/** Minutes after midnight at which a new day starts. */
@@ -75,6 +78,11 @@ export interface LineSession {
 	pause(): void;
 	resume(): void;
 	restartChunk(): void;
+	/**
+	 * Re-cut the lines for a new width. The line being typed on keeps its words once any have been
+	 * typed; every line after it, and an untouched active line, is laid out again.
+	 */
+	setLineLayout(layout: LineLayout): void;
 	tick(): void;
 	finish(): void;
 	/** Null when nothing was typed. */
@@ -84,6 +92,8 @@ export interface LineSession {
 interface ChunkRun {
 	chunk: Chunk;
 	lines: string[];
+	/** Where each line starts in the chunk text, so the rest can be laid out again. */
+	starts: number[];
 	lineIndex: number;
 	typed: string[];
 	lockedChars: number;
@@ -98,10 +108,12 @@ interface ChunkRun {
 	activeAtStart: number;
 }
 
-function newRun(chunk: Chunk, activeAtStart: number): ChunkRun {
+function newRun(chunk: Chunk, activeAtStart: number, layout: LineLayout): ChunkRun {
+	const laid = layoutLines(chunk.text, layout);
 	return {
 		chunk,
-		lines: splitIntoLines(chunk.text),
+		lines: laid.map((line) => line.text),
+		starts: laid.map((line) => line.start),
 		lineIndex: 0,
 		typed: [],
 		lockedChars: 0,
@@ -133,7 +145,8 @@ function wordAt(chars: string[], index: number): string {
  */
 export function createLineSession(chunks: Chunk[], config: LineSessionConfig, deps: LineSessionDeps): LineSession {
 	const done: ChunkRun[] = [];
-	let run: ChunkRun | null = chunks[0] ? newRun(chunks[0], 0) : null;
+	let layout = config.layout;
+	let run: ChunkRun | null = chunks[0] ? newRun(chunks[0], 0, layout) : null;
 	let phase: Phase = run ? 'ready' : 'finished';
 	let startedAt: number | null = null;
 	let endedAt: number | null = null;
@@ -159,8 +172,19 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		resumedAt = null;
 	};
 
-	const wordsDone = (): number =>
-		done.reduce((sum, r) => sum + r.lockedWords, 0) + (run?.lockedWords ?? 0);
+	/** Words finished so far: completed lines, plus words on the active line that have been passed (a space typed after them). */
+	const wordsDone = (): number => {
+		let words = done.reduce((sum, r) => sum + r.lockedWords, 0);
+		if (run) {
+			words += run.lockedWords;
+			const line = run.lines[run.lineIndex];
+			if (line !== undefined) {
+				const expected = Array.from(line);
+				for (let i = 0; i < Math.min(run.typed.length, expected.length); i++) if (expected[i] === ' ') words += 1;
+			}
+		}
+		return words;
+	};
 
 	const checkLimits = (): void => {
 		if (phase !== 'typing') return;
@@ -200,11 +224,47 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		done.push(r);
 		const next = chunks[done.length];
 		if (next) {
-			run = newRun(next, activeMs);
+			run = newRun(next, activeMs, layout);
 		} else {
 			run = null;
 			finishNow();
 		}
+	};
+
+	/**
+	 * The pane got narrower than the line being typed on. Cut it again from its start. Lines the
+	 * typed text already fills are locked, and what is left of the typed text carries to the next
+	 * line (the space where the line broke was typed as part of the old line, so it is dropped).
+	 * Returns false, leaving everything as it was, if that would lock a line with mistakes while
+	 * "stop on error" is on.
+	 */
+	const reflowActiveLine = (r: ChunkRun, to: LineLayout): boolean => {
+		const from = r.starts[r.lineIndex] ?? 0;
+		const rest = layoutLines(r.chunk.text.slice(from), to).map((line) => ({ text: line.text, start: line.start + from }));
+		let typedChars = r.typed.slice();
+		const locks: { text: string; correct: number; length: number }[] = [];
+		let index = 0;
+		while (index < rest.length) {
+			const line = rest[index];
+			if (!line) break;
+			const length = Array.from(line.text).length;
+			if (typedChars.length < length) break;
+			const correct = evaluateLine(line.text, typedChars.slice(0, length).join(''), config.match).filter((s) => s === 'correct').length;
+			if (config.match.stopOnError && correct !== length) return false;
+			locks.push({ text: line.text, correct, length });
+			typedChars = typedChars.slice(length + 1);
+			index += 1;
+		}
+		for (const lock of locks) {
+			r.lockedChars += lock.length;
+			r.lockedCorrect += lock.correct;
+			r.lockedWords += countWords(lock.text);
+		}
+		r.lines = [...r.lines.slice(0, r.lineIndex), ...rest.map((line) => line.text)];
+		r.starts = [...r.starts.slice(0, r.lineIndex), ...rest.map((line) => line.start)];
+		r.lineIndex += locks.length;
+		r.typed = typedChars;
+		return true;
 	};
 
 	const typed = (value: string): void => {
@@ -352,11 +412,32 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		restartChunk(): void {
 			if (!run || phase === 'finished') return;
 			activeMs = run.activeAtStart;
-			run = newRun(run.chunk, activeMs);
+			run = newRun(run.chunk, activeMs, layout);
 			if (phase === 'paused') {
 				phase = 'typing';
 			}
 			if (phase === 'typing') resumedAt = deps.now();
+		},
+		setLineLayout(next: LineLayout): void {
+			layout = next;
+			const r = run;
+			if (!r || phase === 'finished') return;
+			// A line that no longer fits is cut again too, carrying what has been typed onto the new lines.
+			const active = r.lines[r.lineIndex];
+			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && textCells(active) > next.maxCells) {
+				if (reflowActiveLine(r, next)) {
+					checkLimits();
+					return;
+				}
+			}
+			// Otherwise keep every line up to and including the active one once it has been typed on.
+			const keep = r.typed.length === 0 ? r.lineIndex : r.lineIndex + 1;
+			const from = r.starts[keep];
+			const head = r.lines.slice(0, keep);
+			const headStarts = r.starts.slice(0, keep);
+			const laid = layoutLines(from === undefined ? '' : r.chunk.text.slice(from), layout);
+			r.lines = [...head, ...laid.map((line) => line.text)];
+			r.starts = [...headStarts, ...laid.map((line) => line.start + (from ?? 0))];
 		},
 		tick(): void {
 			syncTime();

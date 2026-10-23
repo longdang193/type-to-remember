@@ -1,6 +1,7 @@
 import { ItemView, Notice } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
+import { textCells } from '../core/chunk/lines';
 import { renamedPath } from '../core/picker/rename';
 import { isSelectionSpec, resolveSelection } from '../core/picker/selection';
 import type { SelectionSpec } from '../core/picker/selection';
@@ -8,14 +9,16 @@ import { count, noteName } from '../core/stats/format';
 import { DEFAULT_MATCH_OPTIONS } from '../core/defaults';
 import { evaluateLine } from '../core/match/match';
 import {
+	MIN_LINE_CELLS,
 	dayStartMinutes,
+	lineCapacity,
 	toExtractOptions,
 	toMatchOptions,
 	toPreset,
 	toThresholds,
 } from '../core/settings';
 import type { InputPosition, PluginSettings } from '../core/settings';
-import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
+import type { Chunk, LineLayout, MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createLineSession } from '../modes/line/session';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
 import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/session';
@@ -47,6 +50,8 @@ const MAX_SAVED_NOTES = 100;
 const VISIBLE_BEFORE = 1;
 const VISIBLE_AFTER = 4;
 const MIN_LIVE_WPM_SECONDS = 2;
+const PROBE_CHARS = 64;
+const MAX_LAYOUT_PENALTY = 3;
 
 /** Practice tab for line-by-line mode. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
@@ -72,6 +77,16 @@ export class PracticeView extends ItemView {
 	private input: HTMLInputElement | null = null;
 	private renderedKey = '';
 	private renderedInputPosition: InputPosition = 'under';
+	private column: HTMLElement | null = null;
+	private probe: HTMLElement | null = null;
+	private probeChar: HTMLElement | null = null;
+	/** Identifies the layout the session currently has, so an unchanged one is not applied again. */
+	private layoutKey = '';
+	private layoutCapacity = 0;
+	private lastCells = 0;
+	/** Characters taken off the width when a line was still found to wrap (a fallback font, say). */
+	private layoutPenalty = 0;
+	private relayoutPending = false;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -129,6 +144,7 @@ export class PracticeView extends ItemView {
 	onOpen(): Promise<void> {
 		this.contentEl.addClass('ttr-practice');
 		const column = this.contentEl.createDiv({ cls: 'ttr-column' });
+		this.column = column;
 		const barHost = column.createDiv({ cls: 'ttr-bar-host' });
 		this.body = column.createDiv({ cls: 'ttr-body' });
 		this.bar = new SessionBar(barHost, { onChange: (patch) => void this.applyBarChange(patch) });
@@ -149,6 +165,12 @@ export class PracticeView extends ItemView {
 		this.registerDomEvent(this.contentEl, 'click', (ev) => {
 			if (!(ev.target instanceof HTMLButtonElement)) this.focusInput();
 		});
+		// Lines are cut to the width of the pane, so cut them again when it changes (window, sidebars, zoom, font).
+		const observer = new ResizeObserver(() => this.scheduleRelayout());
+		observer.observe(this.contentEl);
+		observer.observe(column);
+		this.register(() => observer.disconnect());
+		this.registerEvent(this.app.workspace.on('css-change', () => this.scheduleRelayout()));
 		this.registerInterval(window.setInterval(() => this.onTick(), 250));
 		return Promise.resolve();
 	}
@@ -168,12 +190,14 @@ export class PracticeView extends ItemView {
 
 	/** A bar change applies to a fresh session: whatever was typed is saved first. */
 	private async applyBarChange(patch: Partial<PluginSettings>): Promise<void> {
-		// A layout change keeps the running session: just redraw the lines.
-		if (Object.keys(patch).every((key) => key === 'inputPosition')) {
+		// A layout change keeps the running session: just cut and draw the lines again.
+		if (Object.keys(patch).every((key) => key === 'inputPosition' || key === 'lineLayout')) {
 			this.applyingOwnChange = true;
 			const layoutSaved = this.services.settings.update(patch);
 			this.applyingOwnChange = false;
 			layoutSaved.catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
+			this.layoutPenalty = 0;
+			this.applyLayout();
 			this.renderLines();
 			return;
 		}
@@ -190,8 +214,12 @@ export class PracticeView extends ItemView {
 		if (this.applyingOwnChange) return;
 		const phase = this.session?.snapshot().phase;
 		if (!this.session || phase === 'ready') void this.start();
-		else if (this.services.settings.get().inputPosition !== this.renderedInputPosition) this.renderLines();
-		else this.refreshBar();
+		else {
+			this.layoutPenalty = 0;
+			const recut = this.applyLayout();
+			if (recut || this.services.settings.get().inputPosition !== this.renderedInputPosition) this.renderLines();
+			else this.refreshBar();
+		}
 	}
 
 	private followRename(from: string, to: string): void {
@@ -282,10 +310,14 @@ export class PracticeView extends ItemView {
 				thresholds: toThresholds(settings),
 				dayStartsAt: dayStartMinutes(settings),
 				source: (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
+				layout: { kind: 'words' },
 			},
 			this.services.deps,
 		);
 		this.renderShell();
+		this.layoutKey = '';
+		this.layoutPenalty = 0;
+		this.applyLayout();
 		this.renderLines();
 		this.updateStats();
 	}
@@ -366,6 +398,7 @@ export class PracticeView extends ItemView {
 
 	private renderMessage(title: string, detail: string): void {
 		if (!this.body) return;
+		this.column?.removeClass('ttr-fit');
 		this.body.empty();
 		const box = this.body.createDiv({ cls: 'ttr-message' });
 		box.createEl('h3', { text: title });
@@ -381,8 +414,82 @@ export class PracticeView extends ItemView {
 		this.accEl = stats.createSpan({ cls: 'ttr-stat' });
 		this.progressEl = stats.createSpan({ cls: 'ttr-stat ttr-stat-progress' });
 		this.linesEl = this.body.createDiv({ cls: 'ttr-lines' });
+		// An invisible prompt-styled line, used only to measure the width of a character and the room for lines.
+		this.probe = this.body.createDiv({ cls: 'ttr-prompt ttr-probe', attr: { 'aria-hidden': 'true' } });
+		this.probeChar = this.probe.createSpan({ text: 'x'.repeat(PROBE_CHARS) });
 		this.overlayEl = this.body.createDiv({ cls: 'ttr-overlay ttr-hidden' });
 		this.body.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
+	}
+
+	// ---- line layout -------------------------------------------------------------------------
+
+	/** Monospace cells that fit across a prompt line right now, or null if the pane is not measurable. */
+	private measureCells(): number | null {
+		const probe = this.probe;
+		const char = this.probeChar;
+		if (!probe || !char || !probe.isConnected) return null;
+		const charWidth = char.getBoundingClientRect().width / PROBE_CHARS;
+		const style = window.getComputedStyle(probe);
+		const room = probe.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+		if (!(charWidth > 0) || !(room > 0)) return null;
+		return Math.floor(room / charWidth);
+	}
+
+	private desiredLayout(): LineLayout | null {
+		const settings = this.services.settings.get();
+		// The full-width column must be in place before the room is measured.
+		this.column?.toggleClass('ttr-fit', settings.lineLayout === 'fit' && this.session !== null);
+		if (settings.lineLayout === 'words') return { kind: 'words' };
+		const cells = this.measureCells();
+		if (cells === null) return null;
+		if (cells !== this.lastCells) {
+			this.lastCells = cells;
+			this.layoutPenalty = 0;
+		}
+		const capacity = Math.max(MIN_LINE_CELLS, lineCapacity(cells, settings) - this.layoutPenalty);
+		this.layoutCapacity = capacity;
+		return { kind: 'width', maxCells: capacity };
+	}
+
+	/** Give the session the layout the pane calls for. True if the lines changed. */
+	private applyLayout(): boolean {
+		const session = this.session;
+		if (!session) return false;
+		const layout = this.desiredLayout();
+		if (!layout) return false;
+		const key = JSON.stringify(layout);
+		if (key === this.layoutKey) return false;
+		this.layoutKey = key;
+		session.setLineLayout(layout);
+		return true;
+	}
+
+	private scheduleRelayout(): void {
+		if (this.relayoutPending || !this.session) return;
+		this.relayoutPending = true;
+		window.requestAnimationFrame(() => {
+			this.relayoutPending = false;
+			if (this.session && this.session.snapshot().phase !== 'finished' && this.applyLayout()) this.renderLines();
+		});
+	}
+
+	/**
+	 * If a line that should fit still wraps (a fallback font, an emoji), take a character off the
+	 * width and cut again, up to three times, so text never spills past the right end.
+	 */
+	private guardOverflow(): void {
+		const probe = this.probe;
+		if (!probe || this.layoutKey === '' || this.layoutKey.includes('"words"') || this.layoutPenalty >= MAX_LAYOUT_PENALTY) return;
+		const single = probe.getBoundingClientRect().height;
+		if (!(single > 0)) return;
+		const rows: HTMLElement[] = this.linesEl ? Array.from(this.linesEl.querySelectorAll<HTMLElement>('.ttr-prompt')) : [];
+		const wrapped = rows.some(
+			(row) => Number(row.dataset.cells) <= this.layoutCapacity && row.getBoundingClientRect().height > single * 1.5,
+		);
+		if (!wrapped) return;
+		this.layoutPenalty += 1;
+		this.layoutKey = '';
+		if (this.applyLayout()) this.renderLines();
 	}
 
 	/** Identifies which line is active, so a change means the line rows must be rebuilt. */
@@ -398,6 +505,7 @@ export class PracticeView extends ItemView {
 		this.renderedKey = this.snapshotKey(snap);
 		const position = this.services.settings.get().inputPosition;
 		this.renderedInputPosition = position;
+		this.column?.toggleClass('ttr-fit', this.services.settings.get().lineLayout === 'fit');
 		linesEl.empty();
 		this.promptSpans = [];
 		this.input = null;
@@ -415,12 +523,13 @@ export class PracticeView extends ItemView {
 			if (distance < 0) row.addClass('ttr-line-done');
 			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
 			const prompt = row.createDiv({ cls: 'ttr-prompt' });
+			prompt.dataset.cells = String(textCells(line));
 			const chars = Array.from(line);
 			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
 			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
 			if (distance !== 0) return;
 			row.addClass('ttr-line-active');
-			activeChars = chars.length;
+			activeChars = textCells(line);
 			activeRow = row;
 			for (const span of spans) {
 				span.addClass('ttr-pending');
@@ -451,6 +560,7 @@ export class PracticeView extends ItemView {
 		this.renderOverlay(snap);
 		this.refreshBar();
 		if (snap.phase !== 'paused') this.focusInput();
+		this.guardOverflow();
 	}
 
 	private updateActiveLine(snap: LineSnapshot): void {
@@ -511,6 +621,7 @@ export class PracticeView extends ItemView {
 		this.bar?.expand();
 		this.refreshBar();
 
+		this.column?.removeClass('ttr-fit');
 		body.empty();
 		const results = body.createDiv({ cls: 'ttr-results' });
 		results.createEl('h2', { text: 'Session complete' });

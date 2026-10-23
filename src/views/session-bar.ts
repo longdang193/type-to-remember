@@ -135,6 +135,19 @@ export class SessionBar {
 				})),
 				true,
 			);
+			this.renderChips(
+				panel,
+				'Line width',
+				[
+					{ label: 'Fit window', value: 'fit' },
+					{ label: 'Short lines', value: 'words' },
+				].map(({ label, value }) => ({
+					label,
+					active: settings.lineLayout === value,
+					onClick: () => this.handlers.onChange({ lineLayout: value as 'fit' | 'words' }),
+				})),
+				true,
+			);
 			panel.createDiv({ cls: 'ttr-hint', text: 'More options are in the plugin settings.' });
 		}
 

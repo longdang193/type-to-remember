@@ -21,7 +21,7 @@
 | 17 | Large vaults slow | Cached index, incremental update, lazy dashboard |
 | 18 | Modes have different logic, scores differ | Per-mode state machines; shared chunk-in / summary-out contract; `wpmKind` field |
 | 19 | IME and non-Latin input | Handle composition events; desktop Latin first; document limitations; test CJK and accents |
-| 20 | Line breaks vary with pane width | Break by word count, not width |
+| 20 | Line breaks vary with pane width | Lines are cut to the measured pane width and cut again on resize (history, and the line being typed on while it fits, never change); a "short lines" option keeps the word-count layout |
 | 21 | Accessibility (colour-only feedback, motion) | Non-colour error cues; reduced-motion; contrast checks |
 | 22 | Scope creep from three modes and many features | Strict phases; line-by-line only until Phase 6; owner approval per phase |
 | 23 | Performance of live matching on long chunks | Chunk caps; incremental diff; no re-render of full text per keystroke |

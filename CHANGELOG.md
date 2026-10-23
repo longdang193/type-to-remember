@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Wide, self-resizing prompt lines (owner request)
+- Prompt lines now fill the pane (default "Fit window") and are cut again when the window, a sidebar, zoom or font size changes. The typing line stays exactly as wide as the active prompt line, in both positions.
+- Settings (plugin settings and, for line width, the gear panel): "Line width" (fit window or short lines), "Maximum line length" (0 = as wide as the window), "Space at the line end" (default 4 characters).
+- Re-flow rules (pure and tested): locked lines never change; the active line keeps its words while it fits, and is cut again, carrying the typed text over, when the pane becomes too narrow; later lines are always cut again. An overflow guard narrows the layout by a character (up to three times) if a line still wraps.
+- A word-limit preset now ends at the exact word, even mid-line.
+- Finished lines are clipped, not wrapped, when the pane shrinks.
+- Fixes found by testing: number settings were silently dropped (the control hands back text, the store accepts only numbers); rows that appear or disappear with another setting now refresh with `refreshDomState`; the full-width column class is applied before measuring.
+- Debug scripts: `size WxH` and `mouse x y` commands.
+
 ### Phase 4 — Sidebar picker
 - Note picker in the left sidebar ("Open note picker" command): a tree of opted-in notes and their headings, with search, All/New/Updated filters, text badges, tri-state checkboxes and a "Practise selected" bar that states the size and estimated time.
 - Click a note or heading to practise just that; tick several (across folders) for one combined session, saved as `multi`, in tree order.

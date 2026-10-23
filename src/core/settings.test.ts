@@ -8,7 +8,9 @@ import {
 } from './defaults';
 import {
 	DEFAULT_SETTINGS,
+	MIN_LINE_CELLS,
 	PRESET_IDS,
+	lineCapacity,
 	dayStartMinutes,
 	formatDayStart,
 	normaliseSettings,
@@ -81,6 +83,30 @@ describe('normaliseSettings', () => {
 		expect(normaliseSettings({ inputPosition: 'below' }).inputPosition).toBe('below');
 		expect(normaliseSettings({ inputPosition: 'above' }).inputPosition).toBe('under');
 		expect(normaliseSettings({ inputPosition: 3 }).inputPosition).toBe('under');
+	});
+
+	it('validates the line width settings', () => {
+		expect(normaliseSettings({})).toMatchObject({ lineLayout: 'fit', maxLineChars: 0, lineEndSpace: 4 });
+		expect(normaliseSettings({ lineLayout: 'words' }).lineLayout).toBe('words');
+		expect(normaliseSettings({ lineLayout: 'wide' }).lineLayout).toBe('fit');
+		expect(normaliseSettings({ maxLineChars: 0 }).maxLineChars).toBe(0);
+		expect(normaliseSettings({ maxLineChars: -5 }).maxLineChars).toBe(0);
+		expect(normaliseSettings({ maxLineChars: 5 }).maxLineChars).toBe(20);
+		expect(normaliseSettings({ maxLineChars: 90.4 }).maxLineChars).toBe(90);
+		expect(normaliseSettings({ maxLineChars: 9999 }).maxLineChars).toBe(400);
+		expect(normaliseSettings({ maxLineChars: 'wide' }).maxLineChars).toBe(0);
+		expect(normaliseSettings({ lineEndSpace: -3 }).lineEndSpace).toBe(0);
+		expect(normaliseSettings({ lineEndSpace: 99 }).lineEndSpace).toBe(20);
+	});
+
+	it('works out how many characters a line may hold', () => {
+		const base = { maxLineChars: 0, lineEndSpace: 4 };
+		expect(lineCapacity(100, base)).toBe(96);
+		expect(lineCapacity(100.9, base)).toBe(96);
+		expect(lineCapacity(100, { ...base, maxLineChars: 80 })).toBe(80);
+		expect(lineCapacity(100, { ...base, maxLineChars: 200 })).toBe(96);
+		expect(lineCapacity(10, base)).toBe(MIN_LINE_CELLS);
+		expect(lineCapacity(0, { maxLineChars: 0, lineEndSpace: 0 })).toBe(MIN_LINE_CELLS);
 	});
 
 	it('ignores unknown keys', () => {

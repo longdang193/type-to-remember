@@ -1,6 +1,48 @@
-/** A token longer than this (a URL, say) gets its own display line. */
+import type { LineLayout } from '../types';
+
+/** A token longer than this (a URL, say) gets its own line in word-count layout. */
 export const LONG_TOKEN_LENGTH = 24;
 const MAX_LINE_WORDS = 8;
+
+/** One display line and where it starts in the chunk text. */
+export interface LayoutLine {
+	text: string;
+	start: number;
+}
+
+interface Token {
+	text: string;
+	start: number;
+}
+
+/** Width of a character in monospace cells: 2 for East Asian wide characters and emoji, 0 for combining marks. */
+export function cellWidth(ch: string): number {
+	const code = ch.codePointAt(0) ?? 0;
+	if (code >= 0x0300 && code <= 0x036f) return 0;
+	if (
+		(code >= 0x1100 && code <= 0x115f) ||
+		(code >= 0x2e80 && code <= 0x303e) ||
+		(code >= 0x3041 && code <= 0x33ff) ||
+		(code >= 0x3400 && code <= 0x4dbf) ||
+		(code >= 0x4e00 && code <= 0x9fff) ||
+		(code >= 0xa000 && code <= 0xa4cf) ||
+		(code >= 0xac00 && code <= 0xd7a3) ||
+		(code >= 0xf900 && code <= 0xfaff) ||
+		(code >= 0xfe30 && code <= 0xfe6f) ||
+		(code >= 0xff00 && code <= 0xff60) ||
+		(code >= 0xffe0 && code <= 0xffe6) ||
+		(code >= 0x1f300 && code <= 0x1faff)
+	) {
+		return 2;
+	}
+	return 1;
+}
+
+export function textCells(text: string): number {
+	let cells = 0;
+	for (const ch of text) cells += cellWidth(ch);
+	return cells;
+}
 
 /** Spread n words over the fewest lines of at most 8 words, sizes differing by at most one. */
 function evenSizes(count: number): number[] {
@@ -10,33 +52,81 @@ function evenSizes(count: number): number[] {
 	return Array.from({ length: lines }, (_, i) => (i < extra ? base + 1 : base));
 }
 
-/**
- * Break chunk text into display lines of 5 to 8 words (a run of fewer than 5 words, or the single
- * case of 9, can be shorter). Lines depend on word count only, never on pane width. A newline in the
- * text (a typed heading) is a hard break.
- */
-export function splitIntoLines(text: string): string[] {
-	const lines: string[] = [];
+/** The words of each hard-broken segment (a newline, such as after a typed heading, starts a new one). */
+function segments(text: string): Token[][] {
+	const out: Token[][] = [];
+	let offset = 0;
 	for (const segment of text.split('\n')) {
-		const tokens = segment.trim().split(/\s+/).filter((t) => t !== '');
-		let run: string[] = [];
-		const flushRun = (): void => {
-			let at = 0;
-			for (const size of evenSizes(run.length)) {
-				lines.push(run.slice(at, at + size).join(' '));
-				at += size;
-			}
-			run = [];
-		};
-		for (const token of tokens) {
-			if (Array.from(token).length > LONG_TOKEN_LENGTH) {
-				flushRun();
-				lines.push(token);
-			} else {
-				run.push(token);
-			}
-		}
-		flushRun();
+		const tokens: Token[] = [];
+		for (const match of segment.matchAll(/\S+/g)) tokens.push({ text: match[0], start: offset + (match.index ?? 0) });
+		out.push(tokens);
+		offset += segment.length + 1;
 	}
-	return lines.filter((line) => line !== '');
+	return out;
+}
+
+const lineOf = (tokens: Token[]): LayoutLine => ({ text: tokens.map((t) => t.text).join(' '), start: tokens[0]?.start ?? 0 });
+
+function wordLines(tokens: Token[]): LayoutLine[] {
+	const lines: LayoutLine[] = [];
+	let run: Token[] = [];
+	const flush = (): void => {
+		let at = 0;
+		for (const size of evenSizes(run.length)) {
+			lines.push(lineOf(run.slice(at, at + size)));
+			at += size;
+		}
+		run = [];
+	};
+	for (const token of tokens) {
+		if (Array.from(token.text).length > LONG_TOKEN_LENGTH) {
+			flush();
+			lines.push(lineOf([token]));
+		} else {
+			run.push(token);
+		}
+	}
+	flush();
+	return lines;
+}
+
+/** Fill each line with whole words while they fit; a word wider than a line sits on its own. */
+function widthLines(tokens: Token[], maxCells: number): LayoutLine[] {
+	const lines: LayoutLine[] = [];
+	let current: Token[] = [];
+	let cells = 0;
+	for (const token of tokens) {
+		const w = textCells(token.text);
+		if (current.length === 0) {
+			current = [token];
+			cells = w;
+		} else if (cells + 1 + w <= maxCells) {
+			current.push(token);
+			cells += 1 + w;
+		} else {
+			lines.push(lineOf(current));
+			current = [token];
+			cells = w;
+		}
+	}
+	if (current.length > 0) lines.push(lineOf(current));
+	return lines;
+}
+
+/**
+ * Cut chunk text into display lines. In "words" layout a line has 5 to 8 words (a run of fewer than
+ * 5 words, or the single case of 9, can be shorter) and never depends on pane width. In "width"
+ * layout lines are filled up to `maxCells`. A newline (a typed heading) is always a hard break.
+ */
+export function layoutLines(text: string, layout: LineLayout = { kind: 'words' }): LayoutLine[] {
+	const lines: LayoutLine[] = [];
+	for (const tokens of segments(text)) {
+		lines.push(...(layout.kind === 'words' ? wordLines(tokens) : widthLines(tokens, Math.max(1, layout.maxCells))));
+	}
+	return lines;
+}
+
+/** Word-count layout as plain strings. */
+export function splitIntoLines(text: string): string[] {
+	return layoutLines(text).map((line) => line.text);
 }

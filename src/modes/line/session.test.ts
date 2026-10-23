@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
-import type { Chunk, MatchOptions } from '../../core/types';
+import type { Chunk, LineLayout, MatchOptions } from '../../core/types';
 import { createLineSession, presetId } from './session';
 import type { LineSession, LineSessionConfig, LineSessionDeps, Preset } from './session';
 
@@ -36,11 +36,12 @@ interface Setup {
 
 function setup(
 	chunks: Chunk[],
-	over: { preset?: Preset; match?: Partial<MatchOptions> } = {},
+	over: { preset?: Preset; match?: Partial<MatchOptions>; layout?: LineLayout } = {},
 ): Setup {
 	const clock = new FakeClock();
 	const config: LineSessionConfig = {
 		preset: over.preset ?? { kind: 'none' },
+		layout: over.layout ?? { kind: 'words' },
 		match: { ...DEFAULT_MATCH_OPTIONS, ...over.match },
 		thresholds: DEFAULT_THRESHOLDS,
 		dayStartsAt: DEFAULT_DAY_STARTS_AT,
@@ -344,5 +345,218 @@ describe('session summary', () => {
 		session.typed('a');
 		session.finish();
 		expect(session.toSummary()?.dayKey).toBe('2026-10-21');
+	});
+});
+
+const WIDE_20: LineLayout = { kind: 'width', maxCells: 20 };
+
+/** Type whatever the active line says until the session ends, one line at a time. */
+function typeAllLines(session: LineSession, clock: FakeClock): void {
+	let guard = 0;
+	while (session.snapshot().phase !== 'finished' && guard++ < 100) {
+		const snap = session.snapshot();
+		const line = snap.lines[snap.lineIndex];
+		if (line === undefined) break;
+		typeChars(session, line);
+		clock.advance(1);
+	}
+}
+
+describe('line layout and re-flow', () => {
+	it('starts with the layout it is given', () => {
+		const { session } = setup([makeChunk(TEN)], { layout: WIDE_20 });
+		expect(session.snapshot().lines).toEqual(['alpha bravo charlie', 'delta echo foxtrot', 'golf hotel india', 'juliet']);
+	});
+
+	it('re-lays out an untouched active line along with the rest', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		session.setLineLayout(WIDE_20);
+		const snap = session.snapshot();
+		expect(snap.lines[0]).toBe('alpha bravo charlie');
+		expect(snap.lineIndex).toBe(0);
+	});
+
+	it('keeps the line being typed on while it still fits, and re-lays out every line after it', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		session.typed('alp');
+		session.setLineLayout({ kind: 'width', maxCells: 30 });
+		const snap = session.snapshot();
+		expect(snap.lines).toEqual(['alpha bravo charlie delta echo', 'foxtrot golf hotel india', 'juliet']);
+		expect(snap.typed).toBe('alp');
+	});
+
+	it('carries on correctly after the re-flow: the next line is the new one', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		session.typed('a');
+		session.setLineLayout({ kind: 'width', maxCells: 30 });
+		typeChars(session, 'lpha bravo charlie delta echo');
+		const snap = session.snapshot();
+		expect(snap.lineIndex).toBe(1);
+		expect(snap.lines[1]).toBe('foxtrot golf hotel india');
+	});
+
+	it('cuts the line being typed on again when the pane has become too narrow for it, keeping what was typed', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo ch');
+		session.setLineLayout(WIDE_20);
+		const snap = session.snapshot();
+		expect(snap.lines[0]).toBe('alpha bravo charlie');
+		expect(snap.lineIndex).toBe(0);
+		expect(snap.typed).toBe('alpha bravo ch');
+	});
+
+	it('locks the lines the typed text already fills when the line is cut shorter, and carries the rest over', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo charlie de');
+		session.setLineLayout(WIDE_20);
+		const snap = session.snapshot();
+		expect(snap.lineIndex).toBe(1);
+		expect(snap.lines.slice(0, 2)).toEqual(['alpha bravo charlie', 'delta echo foxtrot']);
+		expect(snap.typed).toBe('de');
+		expect(snap.wordsDone).toBe(3);
+		typeChars(session, 'lta echo foxtrot');
+		typeAllLines(session, new FakeClock());
+		const summary = session.toSummary();
+		expect(summary?.chunks[0]?.wordsTyped).toBe(10);
+		expect(summary?.accuracy).toBe(1);
+		expect(summary?.chunks[0]?.errors).toBe(0);
+	});
+
+	it('locks several lines at once when the pane shrinks a lot', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo charlie delta ec');
+		session.setLineLayout({ kind: 'width', maxCells: 12 });
+		const snap = session.snapshot();
+		expect(snap.lines.slice(0, 3)).toEqual(['alpha bravo', 'charlie', 'delta echo']);
+		expect(snap.lineIndex).toBe(2);
+		expect(snap.typed).toBe('delta ec');
+	});
+
+	it('counts mistakes in lines locked by a re-cut the same as before the re-cut', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpxa bravo charlie de');
+		session.setLineLayout(WIDE_20);
+		typeChars(session, 'lta echo foxtrot');
+		typeAllLines(session, new FakeClock());
+		const summary = session.toSummary();
+		expect(summary?.chunks[0]?.errors).toBe(1);
+		expect(summary?.accuracy).toBeCloseTo(1 - 1 / 61);
+		expect(summary?.weakWords).toEqual([{ word: 'alpha', errors: 1 }]);
+	});
+
+	it('leaves the active line alone when "stop on error" is on and the re-cut would lock a mistake', () => {
+		const { session } = setup([makeChunk(TEN)], { match: { stopOnError: true } });
+		typeChars(session, 'alpxa bravo charlie de');
+		session.setLineLayout(WIDE_20);
+		const snap = session.snapshot();
+		expect(snap.lines[0]).toBe('alpha bravo charlie delta echo');
+		expect(snap.lineIndex).toBe(0);
+		expect(snap.typed).toBe('alpxa bravo charlie de');
+	});
+
+	it('may finish a word limit by a re-cut that locks enough words', () => {
+		const { session } = setup([makeChunk(TEN)], { preset: { kind: 'words', count: 3 } });
+		typeChars(session, 'alpha bravo charlie de');
+		expect(session.snapshot().phase).toBe('finished');
+	});
+
+	it('never changes a line that is already locked', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo charlie delta echo');
+		session.setLineLayout(WIDE_20);
+		const snap = session.snapshot();
+		expect(snap.lines[0]).toBe('alpha bravo charlie delta echo');
+		expect(snap.lineIndex).toBe(1);
+		expect(snap.lines.slice(1)).toEqual(['foxtrot golf hotel', 'india juliet']);
+	});
+
+	it('does nothing when the active line is the last one, has been typed on, and still fits', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo charlie delta echo');
+		session.typed('f');
+		session.setLineLayout({ kind: 'width', maxCells: 40 });
+		expect(session.snapshot().lines[1]).toBe('foxtrot golf hotel india juliet');
+		expect(session.snapshot().typed).toBe('f');
+	});
+
+	it('gives the same results whether or not the window was resized mid-session', () => {
+		const plain = setup([makeChunk(TEN)]);
+		typeAllLines(plain.session, plain.clock);
+		const resized = setup([makeChunk(TEN)]);
+		resized.session.typed('a');
+		resized.session.setLineLayout(WIDE_20);
+		resized.session.typed('al');
+		resized.session.setLineLayout({ kind: 'width', maxCells: 40 });
+		const snapLine = resized.session.snapshot().lines[0] ?? '';
+		typeChars(resized.session, snapLine.slice(2));
+		typeAllLines(resized.session, resized.clock);
+		const a = plain.session.toSummary();
+		const b = resized.session.toSummary();
+		expect(b?.chunks).toEqual(a?.chunks);
+		expect(b?.accuracy).toBe(a?.accuracy);
+	});
+
+	it('uses the current layout after a restart and for the next chunk', () => {
+		const { session } = setup([makeChunk(TEN, 0), makeChunk(TEN, 1)]);
+		session.typed('a');
+		session.setLineLayout(WIDE_20);
+		session.restartChunk();
+		expect(session.snapshot().lines[0]).toBe('alpha bravo charlie');
+		typeAllLines(session, new FakeClock());
+		expect(session.snapshot().phase).toBe('finished');
+	});
+
+	it('lays the next chunk out with the layout in force', () => {
+		const { session } = setup([makeChunk(TEN, 0), makeChunk(TEN, 1)]);
+		session.setLineLayout(WIDE_20);
+		typeChars(session, 'alpha bravo charlie');
+		typeChars(session, 'delta echo foxtrot');
+		typeChars(session, 'golf hotel india');
+		typeChars(session, 'juliet');
+		expect(session.snapshot().chunk?.id).toBe('hash1:0');
+		expect(session.snapshot().lines[0]).toBe('alpha bravo charlie');
+	});
+
+	it('keeps a heading on its own line', () => {
+		const { session } = setup([makeChunk('Heading\nalpha bravo charlie delta echo foxtrot golf')], { layout: { kind: 'width', maxCells: 60 } });
+		expect(session.snapshot().lines).toEqual(['Heading', 'alpha bravo charlie delta echo foxtrot golf']);
+	});
+
+	it('ignores a layout change once the session has finished', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		session.finish();
+		expect(() => session.setLineLayout(WIDE_20)).not.toThrow();
+	});
+});
+
+describe('word limit finishes at the exact word', () => {
+	it('stops as soon as the last counted word has been passed, mid-line', () => {
+		const { session } = setup([makeChunk(TEN)], { preset: { kind: 'words', count: 3 } });
+		typeChars(session, 'alpha bravo charlie');
+		expect(session.snapshot().phase).toBe('typing');
+		session.typed('alpha bravo charlie ');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.toSummary()?.chunks[0]?.wordsTyped).toBe(3);
+	});
+
+	it('stops on the last word of a line when the line completes', () => {
+		const { session } = setup([makeChunk(TEN)], { preset: { kind: 'words', count: 5 } });
+		typeChars(session, 'alpha bravo charlie delta echo');
+		expect(session.snapshot().phase).toBe('finished');
+	});
+
+	it('counts words across lines and with a wide layout', () => {
+		const { session } = setup([makeChunk(TEN)], { preset: { kind: 'words', count: 4 }, layout: { kind: 'width', maxCells: 30 } });
+		typeChars(session, 'alpha bravo charlie delta ');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.snapshot().wordsDone).toBe(4);
+	});
+
+	it('does not count a word until its trailing space has been typed', () => {
+		const { session } = setup([makeChunk(TEN)], { preset: { kind: 'words', count: 25 } });
+		typeChars(session, 'alpha bravo');
+		expect(session.snapshot().wordsDone).toBe(1);
+		session.typed('alpha bravo ');
+		expect(session.snapshot().wordsDone).toBe(2);
 	});
 });
