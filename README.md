@@ -1,13 +1,86 @@
 # Type to Remember
 
-Practise recall by typing your own notes. Type to Remember turns a note into short typing exercises (in the style of Monkeytype), so you actively retrieve what you wrote instead of re-reading it. It schedules reviews of what you have typed (spaced repetition), shows your progress on a streak and calendar, draws random notes to practise, keeps a queue of notes to work through, and offers harder levels (Fade and Hint) that hide the text.
+> Learn your own notes by typing them. Pick a note, type it out, and let spaced repetition bring it back just before you would forget it.
 
-Status: early development (not yet released). Desktop only (Obsidian 1.13.4 or later). No network access, accounts or telemetry.
+![Typing a note in the Lines style](docs/images/typing.gif)
 
-## Using it
-1. Open a note and run **Start on current note** from the command palette, or open the note's three-dot menu and choose **Type to remember**.
-2. Choose a length and what to include (headings, lists, quotes, tables, callouts, code) in the bar at the top, then start typing the grey text. The timer starts on your first keystroke.
-3. Esc pauses. Tab restarts the current chunk. When the session ends you see net and raw WPM, accuracy and the words you mistyped.
+**Type to Remember** is an Obsidian plugin that turns your notes into typing practice, in the spirit of Monkeytype, keybr and TypeRacer. Typing a note out, line by line, is active recall: you retrieve and rewrite what you wrote instead of just re-reading it.
+
+- Three typing styles: **Lines**, **Word box** and **Race**
+- **Spaced repetition**, with harder levels that hide the text (**Fade** and **Hint**)
+- A **calendar heatmap**, streaks and weak-key tracking
+- **Random practice** across the folders and tags you choose
+- A **queue** of notes to work through, controlled from a note's properties (frontmatter)
+- Desktop only (Obsidian 1.13.4 or later). No network access, no account, no telemetry. Your notes are never changed unless you ask.
+
+## Install
+
+Until the plugin is in the community directory:
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/jrayas/type-to-remember/releases/latest).
+2. Put them in `<your vault>/.obsidian/plugins/type-to-remember/`.
+3. In Obsidian, open **Settings > Community plugins**, reload, and turn on **Type to Remember**.
+
+Or install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat) using `jrayas/type-to-remember`.
+
+## Quick start
+
+1. Open a note and run **Start on current note** from the command palette (or use the note's three-dot menu and choose **Type to remember**).
+2. Pick a length and what to include (headings, lists, quotes, tables, callouts, code) in the options bar.
+3. Type the grey text. The timer starts on your first keystroke. Spaces are shown as a dot.
+4. **Esc** pauses and **Tab** restarts the current chunk. At the end you see your net and raw WPM, accuracy and the words you mistyped.
+
+![The options bar](docs/images/options.png)
+
+## A tour
+
+**Overview** shows what is due today, your weakest keys, your streak and a calendar of the last 3, 6 or 12 months, by minutes, words, chunks or quality.
+
+![Overview with the calendar heatmap](docs/images/overview.png)
+
+**Practise** lists your opted-in notes with their headings and a strength bar. Click a note or a heading to practise just that, or tick several (even from different folders) for one combined session.
+
+![The Practise tab](docs/images/practise.png)
+
+**Queue** is a to-do list of notes to practise, with a table view you can sort, search and filter.
+
+![The queue as a table](docs/images/queue-table.png)
+
+**Random** draws notes for you from the folders and tags you pick.
+
+![Random practice](docs/images/random.png)
+
+The **note panel** in the right sidebar follows the note you are reading, with a play button for each heading.
+
+![The note panel](docs/images/note-panel.png)
+
+## Frontmatter (note properties)
+
+Everything the plugin reads from a note lives in its properties. Add them in Obsidian's Properties view or in the YAML block at the top of the note.
+
+```yaml
+---
+type-to-remember: true     # opt this note in to the Practise tab and random pools
+queue: 1                   # put the note in the queue (see below)
+queue_repeat: weekly       # bring it back every week
+queue_due: 2026-11-15      # not before this date
+---
+```
+
+| Property | Values | What it does |
+| --- | --- | --- |
+| `type-to-remember` | `true` | Opts the note in, so it shows in the Practise tab and in random pools. You can practise any note without it. The tag `#remember` does the same. |
+| `queue` | `true`, a number, or `[typing, recall]` | Puts the note in the queue. A number is the order (1 comes first). |
+| `queue_repeat` | `never`, `daily`, `weekly`, `monthly`, a number of days, or `auto` | When a finished note comes back. `auto` brings it back on the earliest day any of its chunks is due. |
+| `queue_due` | a date, such as `2026-11-15` | A fixed date: the note waits until then, and counts as overdue after it. |
+| `queue_typing_done` | `true` / `false` | Marks the note finished (`true`) or starts a new round (`false`). Works both ways: finishing a note in the plugin can also write it. |
+| `queue_typing_last`, `queue_typing_next` | dates | Written only if you turn on **Write queue status to notes**. Handy for Bases and Dataview. |
+
+All the property names can be changed in the settings. The queue convention is not specific to typing: another plugin can follow the same `queue` and `queue_repeat` properties and keep its own `queue_<name>_*` results.
+
+The details of how a note is finished, rests and returns are in [Queue](#queue) below.
+
+## Reference
 
 More options are in **Settings > Type to Remember**: where the typing line sits (under the active line or below all lines), matching rules (case, punctuation, backspace, stop on error), what counts towards streaks, and when your day starts.
 
@@ -35,6 +108,10 @@ Defaults: the settings page has a **Default style**, session length, level and w
 Width is one choice for every style: **Fit window** uses the whole pane for the text, and **Narrow** keeps a reading column (and, in the Lines style, lines of a few words). Options that only one style uses, such as the typing line position, are shown only for that style.
 
 All three styles record the same session summary, count towards the calendar, streaks and the schedule, and keep their speed figures apart (WPM is never mixed between styles). The recall levels (Fade, Hint) belong to the Lines style.
+
+![Word box style](docs/images/style-word-box.png)
+
+![Race style](docs/images/style-race.png)
 
 ### Key drill and weak keys
 Every session notes, for each key you needed, how often it was wrong and how fast it came, and keeps the ten weakest (the most often wrong, then clearly slow ones). Only that small summary is saved, never your keystrokes. The **Weak keys** card on the Overview shows a keyboard tinted by how weak each key is, and **Practise weak keys** (or the command **Key drill**) starts a drill: 50 words taken from your own notes that give those keys the most practice, typed in whichever style you have chosen. A drill belongs to no note, so it never moves a review date or a note's practised status; it counts towards the calendar and streaks like any session, and the day panel marks it. After any session, "Keys to watch" lists the keys that went worst.
