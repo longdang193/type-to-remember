@@ -18,6 +18,7 @@ import { labelBy } from './a11y';
 import { renderDayPanel } from './day-panel';
 import { renderHeaderStrip } from './header-strip';
 import { DueSection } from './due-section';
+import { QueueCard } from './queue-card';
 import type { DueServices } from './due-section';
 import { HeatmapGrid } from './heatmap';
 import { KeysSection } from './keys-section';
@@ -77,6 +78,7 @@ export class DashboardView extends ItemView {
 	private keysHost: HTMLElement | null = null;
 	private keysSection: KeysSection | null = null;
 	private dueSection: DueSection | null = null;
+	private queueCard: QueueCard | null = null;
 	private grid: HeatmapGrid | null = null;
 	private tooltip: Tooltip | null = null;
 	private section: HomeSection = 'overview';
@@ -134,6 +136,15 @@ export class DashboardView extends ItemView {
 		this.dueHost = overview.createDiv({ cls: 'ttr-dash-due' });
 		this.dueSection = new DueSection(this.dueHost, this.services.due);
 		void this.dueSection.render();
+		this.queueCard = new QueueCard(overview.createDiv({ cls: 'ttr-dash-queuecard' }), {
+			queue: this.services.queue.queue,
+			practiseNext: () => {
+				const next = this.services.queue.queue.next();
+				if (next) this.services.queue.practise(next.path);
+			},
+			openQueue: () => this.showSection('queue'),
+		});
+		this.queueCard.refresh();
 		this.keysHost = overview.createDiv({ cls: 'ttr-dash-keys' });
 		this.keysSection = new KeysSection(this.keysHost, this.services.keys);
 		void this.keysSection.render();
@@ -147,6 +158,7 @@ export class DashboardView extends ItemView {
 		this.register(() => this.practiseSection?.destroy());
 		this.register(() => this.queueSection?.destroy());
 		this.register(() => this.dueSection?.destroy());
+		this.register(() => this.queueCard?.destroy());
 		this.register(() => this.randomSection?.destroy());
 		this.renderTabs();
 
@@ -175,6 +187,7 @@ export class DashboardView extends ItemView {
 		this.section = section;
 		this.renderTabs();
 		this.overviewEl?.toggleClass('ttr-hidden', section !== 'overview');
+		if (section === 'overview') this.queueCard?.refresh();
 		this.practiseEl?.toggleClass('ttr-hidden', section !== 'practise');
 		this.queueEl?.toggleClass('ttr-hidden', section !== 'queue');
 		this.randomEl?.toggleClass('ttr-hidden', section !== 'random');

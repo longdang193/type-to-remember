@@ -18,6 +18,12 @@
 - Practice view: the options bar is one quiet line while typing ("No limit · Copy") with the "Pause to change options" hint hidden; the typing line has a softer fill and an accent border on focus instead of a ring.
 - Contrast: hints, row labels and footers use `--text-muted` instead of `--text-faint`.
 - Follow-up after seeing the redesign in the owner's own vault: all four home tabs now share one page width (the Practise tab used to be wider, so the tab bar jumped when switching); Practise is rebuilt to the same shape as Queue (top bar with the selection summary and "Practise selected", then one toolbar, then a full-width list; the old side column is gone); the Queue table's columns popover closes on an outside click or Escape; the focused tree row uses a soft tint instead of a heavy outline.
+## Unreleased
+
+### Queue card on the Overview (owner request)
+- The Overview now has a **Queue** card beside "Due today": notes to do, how many are overdue (in the error colour, so a missed `queue_due` stands out), the next note, the next one coming up with its date (a `queue_due` day or a resting note's return day), and **Open queue** and **Practise next** buttons. It is hidden when the queue is empty. It is separate from "Due today", which counts spaced-repetition chunks.
+- Pure summary in `src/core/queue/summary.ts` with tests (582 in all).
+
 ## 0.1.0
 
 First release.

@@ -34,7 +34,7 @@ Or install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat) using `j
 
 ## A tour
 
-**Overview** shows what is due today, your weakest keys, your streak and a calendar of the last 3, 6 or 12 months, by minutes, words, chunks or quality.
+**Overview** shows what is due today, your queue (to do, overdue and coming up), your weakest keys, your streak and a calendar of the last 3, 6 or 12 months, by minutes, words, chunks or quality.
 
 ![Overview with the calendar heatmap](docs/images/overview.png)
 

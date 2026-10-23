@@ -1511,3 +1511,21 @@
 	background: color-mix(in srgb, var(--text-error) 28%, transparent);
 	border-radius: var(--radius-s);
 }
+
+/* The queue card on the Overview sits with the due card, a little apart from it. */
+.ttr-dash-queuecard {
+	margin-bottom: var(--size-4-4);
+}
+
+.ttr-queue-card .ttr-card-label {
+	margin-bottom: var(--size-2-1);
+}
+
+.ttr-queue-card .ttr-hint + .ttr-hint {
+	margin-top: var(--size-2-1);
+}
+
+.ttr-queue-overdue {
+	color: var(--text-error);
+	font-size: var(--font-ui-small);
+}
