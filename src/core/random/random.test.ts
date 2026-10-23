@@ -7,7 +7,7 @@ import { buildPool, folderOf, hasTag, inFolder, matches, poolKey } from './pool'
 import { normaliseOptions, normalisePresets, removeFromPresets, renameInPresets } from './presets';
 import { DEFAULT_FILTER } from './types';
 import type { PoolFilter, PoolNote, RandomPreset, Rng } from './types';
-import { noteHistory, noteWeight } from './weights';
+import { noteHistory, noteWeight, scheduleWeight } from './weights';
 
 /** A small repeatable generator (mulberry32). */
 function seeded(seed: number): Rng {
@@ -290,5 +290,26 @@ describe('presets', () => {
 			{ id: 'a', name: 'One', options: normaliseOptions({}) },
 		]);
 		expect(normalisePresets('nope')).toEqual([]);
+	});
+});
+
+describe('scheduleWeight', () => {
+	it('weights a note never reviewed at 1', () => {
+		expect(scheduleWeight(undefined)).toBe(1);
+	});
+	it('keeps a floor and rises with weakness and with due chunks', () => {
+		const strong = scheduleWeight({ strength: 1, dueChunks: 0, totalChunks: 5 });
+		expect(strong).toBeCloseTo(0.15);
+		expect(scheduleWeight({ strength: 0.4, dueChunks: 0, totalChunks: 5 })).toBeGreaterThan(strong);
+		expect(scheduleWeight({ strength: 1, dueChunks: 5, totalChunks: 5 })).toBeGreaterThan(strong);
+		expect(scheduleWeight({ strength: 0, dueChunks: 5, totalChunks: 5 })).toBeCloseTo(1);
+		expect(scheduleWeight({ strength: 1, dueChunks: 0, totalChunks: 0 })).toBeCloseTo(0.15);
+	});
+	it('is used by weighted picking when given', () => {
+		const rng = seeded(8);
+		const ctx: DrawContext = { history: new Map(), nowMs: NOW, rng, weight: (p) => (p === 'b' ? 1 : 0.05) };
+		let b = 0;
+		for (let i = 0; i < 1000; i++) if (pickNote('weighted', ['a', 'b', 'c'], [], ctx)?.path === 'b') b++;
+		expect(b).toBeGreaterThan(800);
 	});
 });

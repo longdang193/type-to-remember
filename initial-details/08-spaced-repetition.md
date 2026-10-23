@@ -12,6 +12,14 @@ Inputs per review: accuracy, recall level, recall score (if any), time taken. Co
 State per chunk: ease, interval (days), due date, lapses, last review, streak of Good or better.
 Note strength = weighted mean of its chunks' retrievability (due-ness and ease). Show as a bar.
 
+## Phase 6 decisions
+- State is derived by replaying all sessions in time order (`src/core/schedule/replay.ts`); nothing is stored. Only completed chunks count; one update per chunk per day except an Again; every completed chunk counts, even from sessions below the streak thresholds. Unseen chunks are new, not due; edited chunks start fresh.
+- Boundaries: accuracy below 0.80 Again; 0.80 up to 0.92 Hard; 0.92 up to and including 0.98 Good; above 0.98 Easy at level 3 or higher (Good at levels 1 and 2). Recall score below 0.5 is Again.
+- SM-2 style: start ease 2.5, minimum 1.3. Good: 1 day, 3 days, then interval x ease. Hard: interval x 1.2, ease -0.15. Easy: 3 days first, then interval x ease x 1.3, ease +0.15. Again: 1 day, +1 lapse (not for a first review), ease -0.2.
+- Retrievability = 0.9 to the power (days since review / interval). Note strength = mean over the note's current chunks, never-typed chunks counting 0. A chunk is weak when its ease is 1.8 or lower or it has two lapses.
+- Fade (level 2): lines you have finished are hidden and correctly typed letters fade; mistakes stay. Hint (level 3): first letter of each word, the rest underscores, same width; recall score = correct characters over characters in the chunk.
+- Weighted random: weight = 0.15 + 0.5 x (1 - strength) + 0.35 x (due chunks / chunks); never reviewed = 1. Queue `auto` returns a note on its earliest due chunk, never on or before the day it was finished.
+
 ## Level progression
 Suggest moving up a recall level after 2 consecutive Good/Easy reviews at the current level; suggest moving down after an Again. User can override. Never force.
 

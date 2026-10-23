@@ -144,6 +144,11 @@ export class VirtualTree {
 			text: row.label,
 			attr: { id: labelId, title: row.detail ? `${row.path}\n${row.detail}` : row.path },
 		});
+		if (row.strength !== null) {
+			const bar = el.createSpan({ cls: 'ttr-strength', attr: { title: `Strength ${Math.round(row.strength * 100)}%` } });
+			bar.setCssProps({ '--ttr-strength': String(row.strength) });
+			bar.createSpan({ cls: 'ttr-strength-fill' });
+		}
 		for (const badge of row.badges) el.createSpan({ cls: 'ttr-badge', text: badge });
 		if (row.detail) el.createSpan({ cls: 'ttr-tree-detail', text: row.detail });
 	}

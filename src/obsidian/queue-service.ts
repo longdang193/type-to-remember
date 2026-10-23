@@ -13,7 +13,9 @@ import type { AliasLog } from '../storage/alias-log';
 import type { QueueLog } from '../storage/queue-log';
 import type { SessionHistory } from '../storage/session-history';
 import type { SettingsStore } from '../storage/settings-store';
+import { earliestDue } from '../core/schedule/due';
 import type { NoteChunks } from './note-chunks';
+import type { ScheduleService } from './schedule-service';
 
 export interface QueueDeps {
 	now(): number;
@@ -37,6 +39,8 @@ export class QueueService {
 	private again = false;
 	private readonly listeners = new Set<() => void>();
 	private readonly finishListeners = new Set<(finished: QueueNote) => void>();
+	private spaced: ScheduleService | null = null;
+	private autoDue: ((path: string) => string | null) | undefined;
 
 	constructor(
 		private readonly app: App,
@@ -47,6 +51,11 @@ export class QueueService {
 		private readonly settings: SettingsStore,
 		private readonly deps: QueueDeps,
 	) {}
+
+	/** For `queue_repeat: auto`, which follows the spaced-repetition schedule. */
+	useSchedule(schedule: ScheduleService): void {
+		this.spaced = schedule;
+	}
 
 	get queue(): readonly QueueNote[] {
 		return this.notes;
@@ -194,12 +203,15 @@ export class QueueService {
 				const [y, m, d] = day.split('-').map(Number);
 				return new Date(y ?? 1970, (m ?? 1) - 1, d ?? 1, 0, dayStart).getTime();
 			},
+			autoDue: this.autoDue,
 		};
 	}
 
 	private async refreshOnce(): Promise<void> {
 		const settings = this.settings.get();
 		const found = this.scan(settings);
+		const schedule = this.spaced && found.some((f) => f.input.spec.repeat.kind === 'auto') ? await this.spaced.view() : null;
+		this.autoDue = schedule ? (path) => earliestDue([...(schedule.currentIds.get(path) ?? [])], schedule.replay.chunks) : undefined;
 		const resolve = await this.aliases.resolver();
 		const sessions = await this.history.loadAll();
 		let events = await this.log.loadAll();

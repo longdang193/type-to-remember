@@ -8,6 +8,7 @@ import { NoteChunks } from './obsidian/note-chunks';
 import { NoteIndex } from './obsidian/note-index';
 import { QueueService } from './obsidian/queue-service';
 import { RandomService } from './obsidian/random-service';
+import { ScheduleService } from './obsidian/schedule-service';
 import { registerNoteMenu } from './obsidian/note-menu';
 import { addOptIn, isNoteOptedIn } from './obsidian/opt-in';
 import { TypeToRememberSettingTab } from './obsidian/settings-tab';
@@ -54,8 +55,14 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 		this.register(() => queue.stop());
 		const index = new NoteIndex(this.app, noteChunks, () => toExtractOptions(settings.get()));
+		const schedule = new ScheduleService(this.app, noteChunks, history, aliases, settings, {
+			now: () => deps.now(),
+			tzOffsetMinutes: (at) => deps.tzOffsetMinutes(at),
+		});
+		services.suggestLevel = (summary) => schedule.suggestionFor(summary);
+		queue.useSchedule(schedule);
 		const bags = new RandomBagStore(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
-		const random = new RandomService(this.app, noteChunks, index, history, aliases, bags, settings, () => deps.now(), { next: () => Math.random() });
+		const random = new RandomService(this.app, noteChunks, index, history, aliases, bags, settings, () => deps.now(), { next: () => Math.random() }, schedule);
 		const surprise = (): void => void random.surprise((spec) => void this.openPracticeSelection(spec));
 		services.anotherRandom = surprise;
 		let extractKey = JSON.stringify(toExtractOptions(settings.get()));
@@ -87,11 +94,18 @@ export default class TypeToRememberPlugin extends Plugin {
 						noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
 					},
 					random: { app: this.app, random, index, settings, surprise },
+					due: {
+						schedule,
+						practiseDue: () => void this.practiseDue(schedule),
+						practiseNoteDue: (path) => void this.practiseNoteDue(schedule, path),
+						noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
+					},
 					practise: {
 						index,
 						history,
 						aliases,
 						settings,
+						schedule,
 						practise: (spec) => void this.openPracticeSelection(spec),
 					},
 				}),
@@ -210,6 +224,12 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: 'practise-due',
+			name: 'Practise due notes',
+			callback: () => void this.practiseDue(schedule),
+		});
+
+		this.addCommand({
 			id: 'random-practice',
 			name: 'Random practice',
 			callback: () => void this.openDashboard('random'),
@@ -302,6 +322,23 @@ export default class TypeToRememberPlugin extends Plugin {
 			trail.push({ level: h.level, text: h.heading });
 		}
 		return trail.length > 0 ? { path: file.path, heading: trail.map((t) => t.text) } : null;
+	}
+
+	/** The most overdue chunks across all notes, in one session. */
+	private async practiseDue(schedule: ScheduleService): Promise<void> {
+		try {
+			const spec = await schedule.dueSelection();
+			if (!spec) new Notice('Nothing is due. Chunks you type come back on their review day.');
+			else await this.openPracticeSelection(spec);
+		} catch (error) {
+			console.error('[type-to-remember] could not start a due session', error);
+			new Notice('Could not start a due session.');
+		}
+	}
+
+	private async practiseNoteDue(schedule: ScheduleService, path: string): Promise<void> {
+		const spec = await schedule.dueSelectionFor(path);
+		if (spec) await this.openPracticeSelection(spec);
 	}
 
 	private async practiseQueued(path: string): Promise<void> {

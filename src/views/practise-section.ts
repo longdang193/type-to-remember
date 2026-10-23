@@ -11,6 +11,7 @@ import { count, formatMinutes } from '../core/stats/format';
 import type { NoteIndex, RenameEvent } from '../obsidian/note-index';
 import type { AliasLog } from '../storage/alias-log';
 import type { SessionHistory } from '../storage/session-history';
+import type { ScheduleService } from '../obsidian/schedule-service';
 import type { SettingsStore } from '../storage/settings-store';
 import { VirtualTree } from './tree/virtual-tree';
 
@@ -23,6 +24,7 @@ export interface PractiseServices {
 	history: SessionHistory;
 	aliases: AliasLog;
 	settings: SettingsStore;
+	schedule: ScheduleService;
 	/** Open the practice tab for this selection. */
 	practise(spec: SelectionSpec): void;
 }
@@ -31,6 +33,8 @@ const FILTERS: { value: PickerFilter; label: string }[] = [
 	{ value: 'all', label: 'All' },
 	{ value: 'new', label: 'New' },
 	{ value: 'updated', label: 'Updated' },
+	{ value: 'due', label: 'Due' },
+	{ value: 'weak', label: 'Weak' },
 ];
 
 /**
@@ -44,6 +48,7 @@ export class PractiseSection {
 	private query = '';
 	private filter: PickerFilter = 'all';
 	private practised: Map<string, Set<string>> = new Map();
+	private scheduleInfo: RowInput['schedule'] = undefined;
 	private root: FolderNode = buildFolderTree([]);
 	private structureDirty = true;
 	private refreshTimer: number | null = null;
@@ -72,6 +77,7 @@ export class PractiseSection {
 		if (!this.built) this.build();
 		this.services.index.start();
 		void this.loadPractised();
+		void this.loadSchedule();
 		this.scheduleRefresh();
 	}
 
@@ -145,6 +151,7 @@ export class PractiseSection {
 			index.onData(() => this.scheduleRefresh()),
 			index.onRename((event) => this.onRename(event)),
 			this.services.history.onChange(() => void this.loadPractised()),
+			this.services.schedule.onChange(() => void this.loadSchedule()),
 			this.services.aliases.onChange(() => void this.loadPractised()),
 			this.services.settings.subscribe(() => this.scheduleRefresh()),
 		);
@@ -155,6 +162,20 @@ export class PractiseSection {
 	private async loadPractised(): Promise<void> {
 		const [sessions, resolve] = await Promise.all([this.services.history.loadAll(), this.services.aliases.resolver()]);
 		this.practised = practisedChunkIds(sessions, resolve);
+		this.scheduleRefresh();
+	}
+
+	private async loadSchedule(): Promise<void> {
+		const view = await this.services.schedule.view();
+		const due = new Map<string, number>();
+		const weak = new Map<string, number>();
+		for (const note of view.byNote) {
+			if (note.due > 0) due.set(note.path, note.due);
+			if (note.weak > 0) weak.set(note.path, note.weak);
+		}
+		const strength = new Map<string, number>();
+		for (const [path, s] of view.strength) strength.set(path, s.strength);
+		this.scheduleInfo = { due, weak, strength };
 		this.scheduleRefresh();
 	}
 
@@ -204,6 +225,7 @@ export class PractiseSection {
 			selection: this.selection,
 			practised: this.practised,
 			minNoteWords: settings.get().minNoteWords,
+			schedule: this.scheduleInfo,
 		};
 		this.lastInput = input;
 		const rows = buildRows(input);

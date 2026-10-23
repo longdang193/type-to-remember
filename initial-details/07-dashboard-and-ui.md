@@ -19,7 +19,7 @@
 
 ## Dashboard (main tab)
 Top to bottom:
-1. Header strip: current streak (with longest) and minutes this week. The "due today" tile arrives with the scheduler in Phase 6 rather than showing a fake zero.
+1. Header strip: current streak (with longest) and minutes this week. A due card (count, Practise due notes, due and weak list) sits above the header strip (Phase 6).
 2. **Heatmap** (GitHub-style): metric toggle (minutes, words, chunks reviewed, quality), range toggle (3/6/12 months). Quality is minutes multiplied by accuracy.
    Tooltip with date, minutes, words, avg WPM, accuracy, notes practised. Click a day to list sessions; click a session to open the note.
    Colours from `--interactive-accent` with opacity steps. "Day starts at" respected.

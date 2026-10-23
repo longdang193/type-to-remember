@@ -23,6 +23,13 @@ Open it from the ribbon icon or the **Open home page** command. It has three tab
 - **Queue:** the notes you put in your queue, in the order to practise them (see below).
 - **Random:** draws notes for you (see below).
 
+### Spaced repetition and recall levels
+Every chunk you type to the end gets a review date, and chunks come back when they are due. The **Overview** tab shows how many are due today, with a list of notes that have due or weak chunks and a **Practise due notes** button (also a command). The **Practise** tab shows a strength bar for each note and **Due** and **Weak** filters.
+- **How dates are set:** by accuracy (below 80% is *Again*, 80 to 92% *Hard*, 92 to 98% *Good*, above 98% *Easy*). A chunk climbs 1 day, 3 days, then longer; a bad session sends it back to a day. A chunk counts once a day (a bad result always counts). Chunks you have never typed are *new*, not due. Nothing is stored for this: the dates are worked out from your session history, so every device that has synced agrees.
+- **Levels** (a chip in the options bar, or the settings): **Copy** shows the text. **Fade** hides lines you have finished and fades the letters you have typed correctly. **Hint** shows only the first letter of each word, and the session is scored on how much you recalled. Copy and Fade cap a review at Good, because the text is in view.
+- **Suggestions:** after two good sessions on a note you may be offered the next level; after a poor one, the level below. Never forced.
+- Weighted random practice and the queue's `queue_repeat: auto` now follow this schedule.
+
 ### Random practice
 Open the **Random** tab (or run **Random practice**), choose where to draw from, and press **Surprise me**. The **Surprise me** command starts one straight away with your last choices.
 - **Where from:** include folders and exclude folders (exclude wins, with or without subfolders), include and exclude tags (a tag also matches its nested tags), and whether only opted-in notes count. Notes too short to practise are left out. The pool size, an estimate of the typing time and how many notes were left out update as you change things.
@@ -30,7 +37,7 @@ Open the **Random** tab (or run **Random practice**), choose where to draw from,
 - **How much:** one whole note, or 3, 5 or 10 chunks (any number up to 50 in the settings). Several chunks come from several notes where the pool allows.
 - **Presets:** save your folders, tags, mode and count under a name. Presets follow folders that are renamed and drop folders that are deleted.
 - Random sessions count towards the calendar and streaks like any other, and the results screen has **Another one**.
-Until spaced repetition arrives, "weighted" and "neglected first" use your practice history (when you last practised each note and how accurate you were).
+"Weighted" favours weak notes and notes with due chunks (never reviewed notes come up often); "neglected first" uses when you last practised each note.
 
 ### One session at a time
 There is one practice tab. Starting a session anywhere reuses it, and what you had typed so far is saved as a partial session. A running session pauses by itself when its tab or the window is hidden, so the timer only counts time you can see.
@@ -44,7 +51,7 @@ queue_repeat: weekly # never | daily | weekly | monthly | a number of days | aut
 queue_due: 2026-11-15 # optional fixed date: the note waits until then
 ```
 
-A queued note is finished when every chunk of it has been typed in sessions that count, after it entered the queue. Edited chunks must be typed again. A finished note with a repeat rests until its day comes round, then returns; without one it is marked done until you choose **Queue again**. **Practise next in queue** picks the first note waiting, and **Skip** moves one to the back. `queue_repeat: auto` is treated as never until spaced repetition arrives.
+A queued note is finished when every chunk of it has been typed in sessions that count, after it entered the queue. Edited chunks must be typed again. A finished note with a repeat rests until its day comes round, then returns; without one it is marked done until you choose **Queue again**. **Practise next in queue** picks the first note waiting, and **Skip** moves one to the back. `queue_repeat: auto` brings a finished note back on the earliest day any of its chunks is due (never on the day you finished it); a note with no schedule is simply done.
 
 **Fixed dates.** With `queue_due`, a note is *Scheduled* until that day (listed greyed, left out of "Practise next"), then *To do*, and *Overdue* once the day has passed. Only typing from the due day on counts towards finishing it. Without a repeat it is a one-time note: finishing makes it done. With a repeat, the repeat takes over from the day you finish. Setting a later date on a finished note schedules a new round.
 

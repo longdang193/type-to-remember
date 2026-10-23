@@ -22,7 +22,7 @@ export interface FolderNode {
 }
 
 export type CheckState = 'none' | 'some' | 'all';
-export type PickerFilter = 'all' | 'new' | 'updated';
+export type PickerFilter = 'all' | 'new' | 'updated' | 'due' | 'weak';
 export type RowKind = 'folder' | 'note' | 'heading';
 
 /** One visible line of the tree. */
@@ -43,6 +43,8 @@ export interface TreeRow {
 	/** Text badges (never colour alone). */
 	badges: string[];
 	detail: string;
+	/** How well the note is known, 0 to 1, for a strength bar; null when it is not known. */
+	strength: number | null;
 }
 
 export const HEADING_SEPARATOR = '\u0001';

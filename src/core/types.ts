@@ -87,6 +87,8 @@ export interface ChunkResult {
 	errors: number;
 	/** Null at levels 1 and 2 (prompt visible). */
 	recallScore: number | null;
+	/** The whole chunk was typed. Absent in sessions saved before spaced repetition; those count as completed. */
+	completed?: boolean;
 }
 
 /** Output of any typing mode. One per session; never per keystroke. */

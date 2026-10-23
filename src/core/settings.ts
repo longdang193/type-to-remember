@@ -36,6 +36,10 @@ export type HeatmapRange = (typeof HEATMAP_RANGES)[number];
  * Flat so each key binds straight to a settings control. The practice bar and the settings tab
  * edit these same values.
  */
+export const LINE_LEVELS = [1, 2, 3] as const;
+export type LineLevel = (typeof LINE_LEVELS)[number];
+export const LEVEL_LABELS: Record<LineLevel, string> = { 1: 'Copy', 2: 'Fade', 3: 'Hint' };
+
 export interface PluginSettings {
 	preset: PresetId;
 	typeHeadings: boolean;
@@ -78,6 +82,10 @@ export interface PluginSettings {
 	queueDueProperty: string;
 	/** Write queue status (done, last, next) into the note's frontmatter. Off by default. */
 	queueMirror: boolean;
+	/** Recall level in line mode: 1 copy, 2 fade, 3 hint. */
+	level: LineLevel;
+	/** Most chunks in a "practise due" session. */
+	dueSessionChunks: number;
 	/** How random practice picks a note. */
 	randomMode: RandomMode;
 	/** Chunks per random session; 0 means one whole note. */
@@ -118,6 +126,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	queueRepeatProperty: 'queue_repeat',
 	queueDueProperty: 'queue_due',
 	queueMirror: false,
+	level: 1,
+	dueSessionChunks: 20,
 	randomMode: DEFAULT_RANDOM_OPTIONS.mode,
 	randomChunks: DEFAULT_RANDOM_OPTIONS.chunks,
 	randomFilter: DEFAULT_RANDOM_OPTIONS.filter,
@@ -212,6 +222,8 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		queueRepeatProperty: propertyName(source.queueRepeatProperty, d.queueRepeatProperty),
 		queueDueProperty: propertyName(source.queueDueProperty, d.queueDueProperty),
 		queueMirror: bool(source.queueMirror, d.queueMirror),
+		level: LINE_LEVELS.find((l) => l === source.level) ?? d.level,
+		dueSessionChunks: whole(source.dueSessionChunks, 5, 100, d.dueSessionChunks),
 		randomMode: RANDOM_MODES.find((m) => m === source.randomMode) ?? d.randomMode,
 		randomChunks: normaliseChunks(source.randomChunks, d.randomChunks),
 		randomFilter: normaliseFilter(source.randomFilter),

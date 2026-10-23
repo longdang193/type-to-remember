@@ -25,6 +25,10 @@ import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/s
 import type { NoteChunks } from '../obsidian/note-chunks';
 import type { SessionLog } from '../storage/session-log';
 import type { SettingsStore } from '../storage/settings-store';
+import { hintText } from '../core/chunk/hint';
+import type { LevelSuggestion } from '../core/schedule/levels';
+import { LEVEL_LABELS } from '../core/settings';
+import type { LineLevel } from '../core/settings';
 import { labelWithHiddenText } from './a11y';
 import { SessionBar } from './session-bar';
 
@@ -37,6 +41,8 @@ export interface PracticeServices {
 	settings: SettingsStore;
 	/** Draw and start another random session (offered on the results screen of a random one). */
 	anotherRandom?: () => void;
+	/** A level suggestion after a single-note session. */
+	suggestLevel?: (summary: SessionSummary) => Promise<LevelSuggestion | null>;
 }
 
 interface PracticeState {
@@ -64,6 +70,8 @@ export class PracticeView extends ItemView {
 	private saved = false;
 	private composing = false;
 	private startToken = 0;
+	/** The recall level this session runs at; fixed when it starts. */
+	private level: LineLevel = 1;
 	private applyingOwnChange = false;
 	private matchOptions: MatchOptions = DEFAULT_MATCH_OPTIONS;
 	private preset: Preset = { kind: 'none' };
@@ -311,6 +319,7 @@ export class PracticeView extends ItemView {
 		}
 		this.matchOptions = toMatchOptions(settings);
 		this.preset = toPreset(settings.preset);
+		this.level = settings.level;
 		this.session = createLineSession(
 			chunks,
 			{
@@ -320,6 +329,7 @@ export class PracticeView extends ItemView {
 				dayStartsAt: dayStartMinutes(settings),
 				source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
 				layout: { kind: 'words' },
+				level: this.level,
 			},
 			this.services.deps,
 		);
@@ -533,12 +543,15 @@ export class PracticeView extends ItemView {
 		snap.lines.forEach((line, index) => {
 			const distance = index - snap.lineIndex;
 			if (distance < -VISIBLE_BEFORE || distance > VISIBLE_AFTER) return;
+			// Fade: a line you have finished is gone, so you cannot look back at it.
+			if (this.level === 2 && distance < 0) return;
 			const row = linesEl.createDiv({ cls: 'ttr-line' });
 			if (distance < 0) row.addClass('ttr-line-done');
 			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
 			const prompt = row.createDiv({ cls: 'ttr-prompt' });
 			prompt.dataset.cells = String(textCells(line));
-			const chars = Array.from(line);
+			// Hint: only the first letter of each word shows. The hint is exactly as wide as the line.
+			const chars = Array.from(this.level === 3 ? hintText(line) : line);
 			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
 			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
 			if (distance !== 0) return;
@@ -586,6 +599,8 @@ export class PracticeView extends ItemView {
 			span.toggleClass('ttr-correct', state === 'correct');
 			span.toggleClass('ttr-wrong', state === 'wrong');
 			span.toggleClass('ttr-pending', state === 'pending');
+			// Fade: letters you have typed correctly fade away; a mistake stays in view.
+			span.toggleClass('ttr-faded', this.level === 2 && state === 'correct');
 		});
 	}
 
@@ -651,6 +666,25 @@ export class PracticeView extends ItemView {
 			void this.start();
 		});
 		actions.createEl('button', { text: 'Close' }).addEventListener('click', () => this.leaf.detach());
+		if (summary) void this.offerLevelSuggestion(results, summary);
+	}
+
+	/** After the session is saved, suggest a different recall level if the history says so. Never forced. */
+	private async offerLevelSuggestion(results: HTMLElement, summary: SessionSummary): Promise<void> {
+		const suggest = this.services.suggestLevel;
+		if (!suggest) return;
+		await this.finalise();
+		const suggestion = await suggest(summary);
+		if (!suggestion || !results.isConnected) return;
+		const level = suggestion.level as LineLevel;
+		const box = results.createDiv({ cls: 'ttr-suggestion' });
+		box.createSpan({ text: suggestion.reason });
+		const apply = box.createEl('button', { text: `Switch to ${LEVEL_LABELS[level]}` });
+		apply.addEventListener('click', () => {
+			apply.disabled = true;
+			this.services.settings.update({ level }).catch((error: unknown) => console.error('[type-to-remember] could not save the level', error));
+			box.setText(`Next session starts at ${LEVEL_LABELS[level]}.`);
+		});
 	}
 
 	private renderSummary(column: HTMLElement, summary: SessionSummary, snap: LineSnapshot): void {

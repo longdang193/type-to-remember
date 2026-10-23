@@ -46,3 +46,5 @@ Mistake replay, mix mode, zen mode, topic heatmap, stats export, accessibility p
 Plan approved; tests written for pure logic; no console errors; works in light and dark; data files migrate; docs and CHANGELOG updated; summary delivered.
 
 _Phase 5 built; see CHANGELOG. Random lives on the home page as a Random tab._
+
+_Phase 6 built; see CHANGELOG. The schedule is derived from sessions, so there is no chunk-state file._

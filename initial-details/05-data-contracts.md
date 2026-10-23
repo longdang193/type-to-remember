@@ -36,7 +36,7 @@ Fixed interfaces between layers. Implement as TypeScript types in `src/core/type
 ## Storage layout (inside the plugin's own folder)
 - `data.json` — settings, saved presets, small state (index version, last-used options).
 - `sessions/YYYY-MM.<deviceId>.json` — append-only `{ schemaVersion, sessions }` for that month, **one file per device** so a sync service never sees two devices change the same file (decided Phase 1). Loading merges every file for the month by `sessionId`. The device id is kept in local storage, not in synced data. The month comes from `dayKey`.
-- `chunk-state.json` — per chunk or per note schedule state (see 08), keyed by chunk id. Written atomically (write temp, then rename).
+- ~~`chunk-state.json`~~ — dropped in Phase 6 (owner approved): the schedule is derived by replaying the session files (see 08), so there is nothing to merge or lose. `ChunkResult.completed` (optional) marks a chunk typed to the end.
 - `daily-rollup.json` — optional totals per day for sessions older than 12 months, so old months can be archived.
 - Every file has a `schemaVersion` and a migration function.
 

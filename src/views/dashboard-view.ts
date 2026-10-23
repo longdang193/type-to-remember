@@ -17,6 +17,8 @@ import type { SettingsStore } from '../storage/settings-store';
 import { labelBy } from './a11y';
 import { renderDayPanel } from './day-panel';
 import { renderHeaderStrip } from './header-strip';
+import { DueSection } from './due-section';
+import type { DueServices } from './due-section';
 import { HeatmapGrid } from './heatmap';
 import { PractiseSection } from './practise-section';
 import { QueueSection } from './queue-section';
@@ -50,6 +52,7 @@ export interface DashboardServices {
 	practise: PractiseServices;
 	queue: QueueServices;
 	random: RandomServices;
+	due: DueServices;
 }
 
 /**
@@ -67,6 +70,8 @@ export class DashboardView extends ItemView {
 	private controlsHost: HTMLElement | null = null;
 	private heatHost: HTMLElement | null = null;
 	private dayHost: HTMLElement | null = null;
+	private dueHost: HTMLElement | null = null;
+	private dueSection: DueSection | null = null;
 	private grid: HeatmapGrid | null = null;
 	private tooltip: Tooltip | null = null;
 	private section: HomeSection = 'overview';
@@ -121,6 +126,9 @@ export class DashboardView extends ItemView {
 		this.practiseEl = column.createDiv({ cls: 'ttr-dash-practise ttr-hidden' });
 		this.queueEl = column.createDiv({ cls: 'ttr-dash-queue ttr-hidden' });
 		this.randomEl = column.createDiv({ cls: 'ttr-dash-random ttr-hidden' });
+		this.dueHost = overview.createDiv({ cls: 'ttr-dash-due' });
+		this.dueSection = new DueSection(this.dueHost, this.services.due);
+		void this.dueSection.render();
 		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
 		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
 		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
@@ -130,6 +138,7 @@ export class DashboardView extends ItemView {
 		this.register(() => this.tooltip?.destroy());
 		this.register(() => this.practiseSection?.destroy());
 		this.register(() => this.queueSection?.destroy());
+		this.register(() => this.dueSection?.destroy());
 		this.register(() => this.randomSection?.destroy());
 		this.renderTabs();
 

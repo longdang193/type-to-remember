@@ -869,3 +869,71 @@
 	padding: var(--size-4-3) var(--size-4-8);
 	font-size: var(--font-ui-large);
 }
+
+/* Recall levels and level suggestion */
+.ttr-char.ttr-faded {
+	opacity: 0.12;
+}
+
+.ttr-suggestion {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-3);
+	margin-top: var(--size-4-3);
+	padding: var(--size-4-3);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+/* Due card on the Overview */
+.ttr-dash-due {
+	margin-bottom: var(--size-4-4);
+}
+
+.ttr-due-card {
+	padding: var(--size-4-4);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+.ttr-due-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-4);
+}
+
+.ttr-due-count {
+	font-size: var(--font-ui-large);
+	font-weight: var(--font-semibold);
+}
+
+.ttr-due-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ttr-due-row.tree-item-self {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-3);
+}
+
+/* Strength bar under a note's name in the Practise tree */
+.ttr-strength {
+	flex: none;
+	width: 3rem;
+	height: 4px;
+	border-radius: var(--radius-s);
+	background: var(--background-modifier-border);
+	overflow: hidden;
+}
+
+.ttr-strength-fill {
+	display: block;
+	height: 100%;
+	width: calc(var(--ttr-strength, 0) * 100%);
+	background: var(--interactive-accent);
+}

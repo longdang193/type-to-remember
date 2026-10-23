@@ -19,6 +19,12 @@ export interface RowInput {
 	/** Chunk ids typed before, per note path. */
 	practised: ReadonlyMap<string, ReadonlySet<string>>;
 	minNoteWords: number;
+	/** Spaced-repetition facts per note path, when available. */
+	schedule?: {
+		due: ReadonlyMap<string, number>;
+		weak: ReadonlyMap<string, number>;
+		strength: ReadonlyMap<string, number>;
+	};
 }
 
 const headingCache = new WeakMap<readonly Chunk[], HeadingNode[]>();
@@ -42,8 +48,10 @@ function statusOf(note: NoteRecord, input: RowInput): NoteStatusInfo | null {
 	return noteStatus(note.chunks, input.practised.get(note.path));
 }
 
-function passesFilter(info: NoteStatusInfo | null, filter: PickerFilter): boolean {
+function passesFilter(info: NoteStatusInfo | null, filter: PickerFilter, note: NoteRecord, input: RowInput): boolean {
 	if (filter === 'all') return true;
+	if (filter === 'due') return (input.schedule?.due.get(note.path) ?? 0) > 0;
+	if (filter === 'weak') return (input.schedule?.weak.get(note.path) ?? 0) > 0;
 	return info?.status === filter;
 }
 
@@ -64,7 +72,7 @@ export function visibleNotesUnder(folder: FolderNode, input: RowInput): NoteReco
 	const walk = (node: FolderNode): void => {
 		for (const sub of node.folders) walk(sub);
 		for (const note of node.notes) {
-			if (!passesFilter(statusOf(note, input), input.filter)) continue;
+			if (!passesFilter(statusOf(note, input), input.filter, note, input)) continue;
 			if (tokens.length > 0 && !noteMatches(note, tokens)) continue;
 			out.push(note);
 		}
@@ -99,7 +107,7 @@ export function buildRows(input: RowInput): TreeRow[] {
 	const noteRows = (note: NoteRecord, depth: number, emit: boolean): { totals: FolderTotals; shown: boolean } => {
 		const info = statusOf(note, input);
 		const totals: FolderTotals = { notes: 0, eligible: 0, all: 0, some: 0, newNotes: 0 };
-		if (!passesFilter(info, input.filter)) return { totals, shown: false };
+		if (!passesFilter(info, input.filter, note, input)) return { totals, shown: false };
 		const nameMatch = matchesTokens(note.path, tokens);
 		const headings = note.chunks && (emit || searching) ? headingsOf(note.chunks) : [];
 		const matchingHeadings = searching && !nameMatch ? filterHeadings(headings, tokens) : [];
@@ -118,6 +126,8 @@ export function buildRows(input: RowInput): TreeRow[] {
 
 		const id = noteRowId(note.path);
 		const badges: string[] = [];
+		const dueCount = input.schedule?.due.get(note.path) ?? 0;
+		if (dueCount > 0) badges.push(`${dueCount} due`);
 		if (tooShort) badges.push('too short');
 		else if (info?.status === 'new') badges.push('new');
 		else if (info?.status === 'updated') badges.push('updated');
@@ -134,6 +144,7 @@ export function buildRows(input: RowInput): TreeRow[] {
 			checkDisabled: tooShort,
 			badges,
 			detail: note.chunks ? `${count(note.chunks.length, 'chunk')} · ${count(note.words ?? 0, 'word')}` : '',
+			strength: input.schedule?.strength.get(note.path) ?? null,
 		});
 		if (showHeadings) {
 			const shown = matchingHeadings.length > 0 ? matchingHeadings : headings;
@@ -159,6 +170,7 @@ export function buildRows(input: RowInput): TreeRow[] {
 				check: check.state,
 				checkDisabled: check.locked,
 				badges: [],
+				strength: null,
 				detail: count(node.chunkCount, 'chunk'),
 			});
 			if (open) headingRows(note, node.children, depth + 1);
@@ -200,6 +212,7 @@ export function buildRows(input: RowInput): TreeRow[] {
 					check,
 					checkDisabled: totals.eligible === 0,
 					badges: totals.newNotes > 0 ? [`${totals.newNotes} new`] : [],
+					strength: null,
 					detail: count(totals.notes, 'note'),
 				};
 			}

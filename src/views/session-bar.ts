@@ -1,6 +1,6 @@
 import { labelBy } from './a11y';
 import { setIcon } from 'obsidian';
-import { PRESET_IDS, presetLabel } from '../core/settings';
+import { LEVEL_LABELS, LINE_LEVELS, PRESET_IDS, presetLabel } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
 
 type BooleanKey = {
@@ -98,6 +98,15 @@ export class SessionBar {
 					label: presetLabel(id),
 					active: settings.preset === id,
 					onClick: () => this.handlers.onChange({ preset: id }),
+				})),
+			);
+			this.renderChips(
+				bar,
+				'Level',
+				LINE_LEVELS.map((level) => ({
+					label: LEVEL_LABELS[level],
+					active: settings.level === level,
+					onClick: () => this.handlers.onChange({ level }),
 				})),
 			);
 			this.renderChips(

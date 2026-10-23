@@ -1,3 +1,4 @@
+import { addDays } from '../stats/calendar';
 import { nextDueDay } from './repeat';
 import type { QueueEvent, QueueNote, QueueSpec } from './types';
 import type { SessionSummary } from '../types';
@@ -19,6 +20,8 @@ export interface QueueContext {
 	dayOf: (ms: number) => string;
 	/** When a local day begins, in ms. */
 	dayStartMs: (day: string) => number;
+	/** For `queue_repeat: auto`: the earliest day a chunk of the note is due, from the schedule. */
+	autoDue?: (path: string) => string | null;
 }
 
 function latest(events: readonly QueueEvent[], kinds: readonly QueueEvent['kind'][]): number | null {
@@ -37,6 +40,17 @@ export function typedSince(sessions: readonly SessionSummary[], resolve: (path: 
 		for (const chunk of session.chunks) if (resolve(chunk.notePath, ended) === path) out.add(chunk.chunkId);
 	}
 	return out;
+}
+
+/**
+ * The day a finished note comes back. `auto` follows the schedule (the earliest chunk due), but never
+ * on or before the day it was finished, or the note would finish again at once.
+ */
+function nextReturn(input: QueuedInput, ctx: QueueContext, finishedDay: string): string | null {
+	if (input.spec.repeat.kind !== 'auto') return nextDueDay(input.spec.repeat, finishedDay);
+	const due = ctx.autoDue?.(input.path) ?? null;
+	if (due === null) return null;
+	return due > finishedDay ? due : addDays(finishedDay, 1);
 }
 
 /** Where one note stands in the queue. */
@@ -62,7 +76,7 @@ export function queueNote(input: QueuedInput, own: readonly QueueEvent[], ctx: Q
 
 	if (finishedAt !== null) {
 		const marked = own.some((e) => e.kind === 'finished' && e.at === finishedAt && e.manual === true);
-		const next = nextDueDay(input.spec.repeat, ctx.dayOf(finishedAt));
+		const next = nextReturn(input, ctx, ctx.dayOf(finishedAt));
 		if (next === null) return { ...base, marked, state: 'done', dueDay: null, cycleStart, typed: total, complete: false };
 		if (ctx.todayKey < next) return { ...base, marked, state: 'resting', dueDay: next, cycleStart, typed: total, complete: false };
 		cycleStart = Math.max(cycleStart, ctx.dayStartMs(next));

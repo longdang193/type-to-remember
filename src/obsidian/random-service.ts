@@ -6,11 +6,12 @@ import { buildPool, poolKey } from '../core/random/pool';
 import type { Pool } from '../core/random/pool';
 import { removeFromFilter, removeFromPresets, renameInFilter, renameInPresets } from '../core/random/presets';
 import type { PoolNote, RandomOptions } from '../core/random/types';
-import { noteHistory } from '../core/random/weights';
+import { noteHistory, scheduleWeight } from '../core/random/weights';
 import type { SelectionSpec } from '../core/picker/selection';
 import { toExtractOptions } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
 import { count } from '../core/stats/format';
+import type { ScheduleService } from './schedule-service';
 import type { AliasLog } from '../storage/alias-log';
 import type { RandomBagStore } from '../storage/random-bag-store';
 import type { SessionHistory } from '../storage/session-history';
@@ -31,6 +32,7 @@ export class RandomService {
 		private readonly settings: SettingsStore,
 		private readonly now: () => number,
 		private readonly rng: { next(): number },
+		private readonly schedule: ScheduleService,
 	) {}
 
 	/** The options last used, from settings. */
@@ -68,6 +70,8 @@ export class RandomService {
 			return null;
 		}
 		const [sessions, resolve] = await Promise.all([this.history.loadAll(), this.aliases.resolver()]);
+		const view = await this.schedule.view();
+		const dueByPath = new Map(view.byNote.map((n) => [n.path, n.due]));
 		const key = poolKey(options.filter);
 		const extract = toExtractOptions(settings);
 		const result = await drawRandom({
@@ -76,7 +80,16 @@ export class RandomService {
 			paths: pool.notes.map((n) => n.path),
 			seen: options.mode === 'bag' ? await this.bags.get(key) : [],
 			minNoteWords: settings.minNoteWords,
-			ctx: { history: noteHistory(sessions, resolve), nowMs: this.now(), rng: this.rng },
+			ctx: {
+				history: noteHistory(sessions, resolve),
+				nowMs: this.now(),
+				rng: this.rng,
+				// Weighted mode uses the schedule: weak and overdue notes come up more.
+				weight: (path) => {
+					const s = view.strength.get(path);
+					return scheduleWeight(s && s.learned > 0 ? { strength: s.strength, dueChunks: dueByPath.get(path) ?? 0, totalChunks: s.total } : undefined);
+				},
+			},
 			load: async (path) => {
 				const file = this.app.vault.getFileByPath(path);
 				return file ? await this.noteChunks.chunksFor(file, extract) : undefined;

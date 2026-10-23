@@ -22,7 +22,7 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 - Line completes when its character count is reached (and, if "block on error" is set, only when all characters match).
 - A line locks automatically when its length is reached (and every character matches, if "block on error" is on). There is no early skip. Esc pauses. Tab restarts the chunk. Settings control these bindings.
 - Timer: starts on first keystroke. Presets: time (15/30/60/120 s), words (25/50/100), none. When time ends, session ends mid-chunk and records partial progress.
-- At level 2 (Fade) a completed prompt line fades as the next begins; at level 3 (Hint) the prompt line shows only first letters of words while the input line is blank.
+- At level 2 (Fade) finished lines are hidden and letters typed correctly fade (mistakes stay visible); at level 3 (Hint) the prompt shows only the first letter of each word, the rest as underscores of the same width, while the input line is blank (owner approved in Phase 6).
 
 ## Mode 2: Inline (Monkeytype style, later)
 - Prompt text shown as one flowing block; user types over it. Per-character colouring in place. Caret follows.

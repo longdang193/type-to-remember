@@ -36,7 +36,7 @@ interface Setup {
 
 function setup(
 	chunks: Chunk[],
-	over: { preset?: Preset; match?: Partial<MatchOptions>; layout?: LineLayout } = {},
+	over: { preset?: Preset; match?: Partial<MatchOptions>; layout?: LineLayout; level?: 1 | 2 | 3 } = {},
 ): Setup {
 	const clock = new FakeClock();
 	const config: LineSessionConfig = {
@@ -46,6 +46,7 @@ function setup(
 		thresholds: DEFAULT_THRESHOLDS,
 		dayStartsAt: DEFAULT_DAY_STARTS_AT,
 		source: 'note',
+		level: over.level,
 	};
 	return { session: createLineSession(chunks, config, makeDeps(clock)), clock };
 }
@@ -558,5 +559,41 @@ describe('word limit finishes at the exact word', () => {
 		expect(session.snapshot().wordsDone).toBe(1);
 		session.typed('alpha bravo ');
 		expect(session.snapshot().wordsDone).toBe(2);
+	});
+});
+
+describe('completed chunks, level and recall score', () => {
+	const two = [makeChunk(TEN, 0), makeChunk(TEN.toUpperCase(), 1)];
+	it('marks only finished chunks as completed', () => {
+		const { session, clock } = setup(two);
+		clock.advance(1);
+		typeChars(session, TEN.split(' ').slice(0, 5).join(' '));
+		typeChars(session, TEN.split(' ').slice(5).join(' '));
+		typeChars(session, 'ALPHA');
+		const results = session.toSummary()?.chunks ?? [];
+		expect(results.map((r) => r.completed)).toEqual([true, false]);
+	});
+	it('records level 1 and no recall score by default', () => {
+		const { session } = setup(two);
+		typeChars(session, 'alpha');
+		const summary = session.toSummary();
+		expect(summary?.level).toBe(1);
+		expect(summary?.chunks[0]?.recallScore).toBeNull();
+	});
+	it('records the level and a recall score for finished chunks at level 3', () => {
+		const { session } = setup(two, { level: 3 });
+		typeChars(session, 'alpha bravo charlie delta echo');
+		typeChars(session, 'foxtrot golf hotel india jXliet');
+		typeChars(session, 'ALPHA');
+		const summary = session.toSummary();
+		expect(summary?.level).toBe(3);
+		expect(summary?.chunks[0]?.recallScore).toBeCloseTo(1 - 1 / 61, 3);
+		expect(summary?.chunks[1]?.recallScore).toBeNull();
+	});
+	it('keeps the recall score null at level 2', () => {
+		const { session } = setup([makeChunk(TEN)], { level: 2 });
+		typeChars(session, 'alpha bravo charlie delta echo');
+		typeChars(session, 'foxtrot golf hotel india juliet');
+		expect(session.toSummary()?.chunks[0]?.recallScore).toBeNull();
 	});
 });

@@ -188,3 +188,15 @@ describe('queue settings', () => {
 		expect(isPropertyName('queue repeat')).toBe(false);
 	});
 });
+
+describe('level and due-session settings', () => {
+	it('defaults to level 1 and 20 chunks', () => {
+		expect(normaliseSettings({})).toMatchObject({ level: 1, dueSessionChunks: 20 });
+	});
+	it('accepts levels 1 to 3 only and clamps the chunk limit', () => {
+		expect(normaliseSettings({ level: 3 }).level).toBe(3);
+		for (const bad of [0, 4, '2', null]) expect(normaliseSettings({ level: bad }).level).toBe(1);
+		expect(normaliseSettings({ dueSessionChunks: 500 }).dueSessionChunks).toBe(100);
+		expect(normaliseSettings({ dueSessionChunks: 1 }).dueSessionChunks).toBe(5);
+	});
+});

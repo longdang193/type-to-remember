@@ -223,3 +223,21 @@ describe('flagAction', () => {
 		expect(flagAction({ ...base, last: true })).toMatchObject({ logFlag: false, requeue: false });
 	});
 });
+
+describe('queue_repeat: auto', () => {
+	const auto = spec({ repeat: { kind: 'auto' } });
+	const events = [ev('entered', 'a.md', T0), ev('finished', 'a.md', T0 + 5)];
+	it('returns on the day the schedule says', () => {
+		const autoDue = (): string => '2026-10-12';
+		expect(computeQueue([input('a.md', ['1'], auto)], ctx({ events, todayKey: '2026-10-05', autoDue }))[0]).toMatchObject({ state: 'resting', dueDay: '2026-10-12' });
+		expect(computeQueue([input('a.md', ['1'], auto)], ctx({ events, todayKey: '2026-10-12', autoDue }))[0]?.state).toBe('waiting');
+	});
+	it('never returns on or before the day it was finished', () => {
+		const autoDue = (): string => '2026-09-01';
+		expect(computeQueue([input('a.md', ['1'], auto)], ctx({ events, todayKey: '2026-10-01', autoDue }))[0]).toMatchObject({ state: 'resting', dueDay: '2026-10-02' });
+	});
+	it('is done when the schedule knows nothing about the note', () => {
+		expect(computeQueue([input('a.md', ['1'], auto)], ctx({ events, autoDue: () => null }))[0]?.state).toBe('done');
+		expect(computeQueue([input('a.md', ['1'], auto)], ctx({ events }))[0]?.state).toBe('done');
+	});
+});

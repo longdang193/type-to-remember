@@ -7,6 +7,8 @@ export interface DrawContext {
 	history: ReadonlyMap<string, NoteHistory>;
 	nowMs: number;
 	rng: Rng;
+	/** Weight of a note in weighted mode; defaults to the history-based weight. */
+	weight?: (path: string) => number;
 }
 
 /** Take one item at random, weighting by `weight` (all weights must be above zero). */
@@ -45,7 +47,7 @@ export function pickNote(
 		case 'random':
 			return { path: candidates[Math.floor(ctx.rng.next() * candidates.length)] as string, seen: [...seen] };
 		case 'weighted': {
-			const weights = candidates.map((path) => noteWeight(ctx.history.get(path), ctx.nowMs));
+			const weights = candidates.map((path) => ctx.weight?.(path) ?? noteWeight(ctx.history.get(path), ctx.nowMs));
 			return { path: candidates[weightedIndex(weights, ctx.rng)] as string, seen: [...seen] };
 		}
 		case 'neglected': {

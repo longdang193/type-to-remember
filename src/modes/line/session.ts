@@ -7,6 +7,7 @@ import { countWords } from '../../core/text';
 import type {
 	Chunk,
 	ChunkResult,
+	Level,
 	LineLayout,
 	MatchOptions,
 	Preset,
@@ -38,6 +39,8 @@ export interface LineSessionConfig {
 	/** Minutes after midnight at which a new day starts. */
 	dayStartsAt: number;
 	source: Source;
+	/** Recall level: 1 copy, 2 fade, 3 hint. Defaults to 1. */
+	level?: Level;
 }
 
 /** Everything non-deterministic is injected, so sessions replay exactly in tests. */
@@ -352,6 +355,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			.filter((r) => r.keystrokes > 0)
 			.map((r) => {
 				const partial = r === run ? r.typed.join('') : '';
+				const completed = done.includes(r);
+				const level = config.level ?? 1;
 				return {
 					chunkId: r.chunk.id,
 					notePath: r.chunk.notePath,
@@ -359,7 +364,9 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					wordsTyped: r.lockedWords + countWords(partial),
 					accuracy: accuracy(r.correct, r.keystrokes),
 					errors: r.errors,
-					recallScore: null,
+					// With the prompt hidden or cut down (level 3), how much of the chunk came out right in the end.
+					recallScore: level >= 3 && completed && r.lockedChars > 0 ? r.lockedCorrect / r.lockedChars : null,
+					completed,
 				};
 			});
 
@@ -379,7 +386,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			endedAt: toLocalIso(endDate, deps.tzOffsetMinutes(endDate)),
 			dayKey: dayKey(startDate, config.dayStartsAt, deps.tzOffsetMinutes(startDate)),
 			mode: 'line',
-			level: 1,
+			level: config.level ?? 1,
 			preset: presetId(config.preset),
 			activeSeconds: seconds,
 			chunks: chunkResults,

@@ -39,6 +39,7 @@ Toggles exposed in the pre-session bar: headings, lists, quotes, tables, callout
 ## Edits and identity
 - Chunk identity is its content hash plus a duplicate ordinal within the note (path is not part of it). Extraction and chunking are versioned (`PIPELINE_VERSION`); bumping it invalidates caches and ids on purpose.
 - Chunk identity is its content hash. If a chunk text changes, it appears as a new chunk; old state is kept for a grace period (default 30 days), then pruned.
+- Spaced-repetition state is derived from sessions, keyed by chunk id. A chunk whose text changed has no schedule until it is typed again, and chunks never typed are new rather than due, so changing content options does not flood the due list. (The 30-day grace period is moot: nothing is stored to prune.)
 - Show a small "updated" badge on changed notes in the picker (a note whose typed chunks have since changed; see 07, Phase 4).
 
 ## Test list (minimum)

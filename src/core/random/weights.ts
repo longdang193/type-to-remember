@@ -47,3 +47,21 @@ export function noteWeight(history: NoteHistory | undefined, nowMs: number): num
 	const weak = 1 - Math.min(1, Math.max(0, history.lastAccuracy));
 	return FLOOR + AGE_WEIGHT * Math.min(days / AGE_CAP_DAYS, 1) + WEAK_WEIGHT * weak;
 }
+
+export interface NoteSchedule {
+	/** 0 to 1, from the schedule: how well the note is known (chunks never typed count as 0). */
+	strength: number;
+	dueChunks: number;
+	totalChunks: number;
+}
+
+/**
+ * Weighted mode, once there is a schedule: a note never reviewed is 1; otherwise a floor plus how weak the
+ * note is and how many of its chunks are due, so weak and overdue notes come up more but every note can.
+ */
+export function scheduleWeight(info: NoteSchedule | undefined): number {
+	if (!info) return 1;
+	const weak = 1 - Math.min(1, Math.max(0, info.strength));
+	const due = info.totalChunks === 0 ? 0 : Math.min(1, info.dueChunks / info.totalChunks);
+	return FLOOR + AGE_WEIGHT * weak + WEAK_WEIGHT * due;
+}

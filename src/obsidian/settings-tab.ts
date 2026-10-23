@@ -155,6 +155,22 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 			},
 			{
 				type: 'group',
+				heading: 'Recall level',
+				items: [
+					{
+						name: 'Level',
+						desc: 'Copy shows the whole text. Fade hides lines you have finished and fades the letters you have typed past. Hint shows only the first letter of each word, and scores how much you recalled. Copy and Fade cap a review at Good, since the text is in view.',
+						control: { type: 'dropdown', key: 'level', options: { '1': 'Copy', '2': 'Fade', '3': 'Hint' } },
+					},
+					{
+						name: 'Chunks in a due session',
+						desc: 'The most chunks "Practise due notes" puts in one session, most overdue first.',
+						control: { type: 'number', key: 'dueSessionChunks', min: 5, max: 100, step: 5 },
+					},
+				],
+			},
+			{
+				type: 'group',
 				heading: 'Random practice',
 				items: [
 					{
