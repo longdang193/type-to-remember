@@ -175,7 +175,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		resumedAt = null;
 	};
 
-	/** Words finished so far: completed lines, plus words on the active line that have been passed (a space typed after them). */
+	/** Words finished so far: completed lines, plus words on the active line whose last letter has been typed. */
 	const wordsDone = (): number => {
 		let words = done.reduce((sum, r) => sum + r.lockedWords, 0);
 		if (run) {
@@ -183,7 +183,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const line = run.lines[run.lineIndex];
 			if (line !== undefined) {
 				const expected = Array.from(line);
-				for (let i = 0; i < Math.min(run.typed.length, expected.length); i++) if (expected[i] === ' ') words += 1;
+				for (let i = 0; i < expected.length; i++) {
+					const endsWord = expected[i] !== ' ' && (i + 1 === expected.length || expected[i + 1] === ' ');
+					if (endsWord && run.typed.length >= i + 1) words += 1;
+				}
 			}
 		}
 		return words;
@@ -237,7 +240,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	/**
 	 * The pane got narrower than the line being typed on. Cut it again from its start. Lines the
 	 * typed text already fills are locked, and what is left of the typed text carries to the next
-	 * line (the space where the line broke was typed as part of the old line, so it is dropped).
+	 * line (the space where a line broke is part of the line before it, so it locks with it).
 	 * Returns false, leaving everything as it was, if that would lock a line with mistakes while
 	 * "stop on error" is on.
 	 */
@@ -255,7 +258,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const correct = evaluateLine(line.text, typedChars.slice(0, length).join(''), config.match).filter((s) => s === 'correct').length;
 			if (config.match.stopOnError && correct !== length) return false;
 			locks.push({ text: line.text, correct, length });
-			typedChars = typedChars.slice(length + 1);
+			typedChars = typedChars.slice(length);
 			index += 1;
 		}
 		for (const lock of locks) {

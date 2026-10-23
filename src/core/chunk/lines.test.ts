@@ -69,7 +69,7 @@ describe('cell widths', () => {
 
 describe('layoutLines in width layout', () => {
 	const width = (maxCells: number) => ({ kind: 'width' as const, maxCells });
-	const texts = (text: string, cells: number): string[] => layoutLines(text, width(cells)).map((l) => l.text);
+	const texts = (text: string, cells: number): string[] => layoutLines(text, width(cells)).map((l) => l.text.trimEnd());
 
 	it('fills each line with whole words up to the width', () => {
 		expect(texts('alpha bravo charlie delta echo', 20)).toEqual(['alpha bravo charlie', 'delta echo']);
@@ -97,13 +97,13 @@ describe('layoutLines in width layout', () => {
 	it('keeps every word once, in order, and records where each line starts', () => {
 		const text = 'one two three four five six seven eight nine ten';
 		const lines = layoutLines(text, width(14));
-		expect(lines.map((l) => l.text).join(' ')).toBe(text);
+		expect(lines.map((l) => l.text).join('')).toBe(text);
 		for (const line of lines) expect(text.slice(line.start, line.start + line.text.length)).toBe(line.text);
 	});
 	it('never exceeds the width except for a single over-long word', () => {
 		const text = Array.from({ length: 80 }, (_, i) => `w${'x'.repeat(i % 7)}`).join(' ');
 		for (const cells of [10, 17, 33, 80, 200]) {
-			for (const line of layoutLines(text, width(cells))) expect(textCells(line.text)).toBeLessThanOrEqual(cells);
+			for (const line of layoutLines(text, width(cells))) expect(textCells(line.text.trimEnd())).toBeLessThanOrEqual(cells);
 		}
 	});
 	it('is empty for empty text', () => {
@@ -112,7 +112,28 @@ describe('layoutLines in width layout', () => {
 	it('leaves the word-count layout exactly as before, now with positions', () => {
 		const text = 'a b c d e f g h i j k';
 		const lines = layoutLines(text);
-		expect(lines.map((l) => l.text)).toEqual(splitIntoLines(text));
+		expect(lines.map((l) => l.text.trimEnd())).toEqual(splitIntoLines(text));
 		expect(lines[1]?.start).toBe(text.indexOf(lines[1]?.text ?? ''));
+	});
+});
+
+describe('the space where a line breaks', () => {
+	it('belongs to the line before it, so the lines of a paragraph put back together are the text', () => {
+		const text = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet';
+		for (const layout of [{ kind: 'words' as const }, { kind: 'width' as const, maxCells: 20 }]) {
+			const lines = layoutLines(text, layout);
+			expect(lines.length).toBeGreaterThan(1);
+			expect(lines.map((l) => l.text).join('')).toBe(text);
+			for (const line of lines.slice(0, -1)) expect(line.text.endsWith(' ')).toBe(true);
+			expect(lines[lines.length - 1]?.text.endsWith(' ')).toBe(false);
+		}
+	});
+	it('is not added where a newline breaks the text, because a newline is not typed', () => {
+		const lines = layoutLines('Networking\nalpha bravo charlie', { kind: 'width', maxCells: 100 });
+		expect(lines.map((l) => l.text)).toEqual(['Networking', 'alpha bravo charlie']);
+	});
+	it('is also on a line that holds one long word', () => {
+		const lines = layoutLines('see https://example.com/a/long/path now', { kind: 'width', maxCells: 12 });
+		expect(lines.map((l) => l.text)).toEqual(['see ', 'https://example.com/a/long/path ', 'now']);
 	});
 });

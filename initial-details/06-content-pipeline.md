@@ -31,6 +31,7 @@ Toggles exposed in the pre-session bar: headings, lists, quotes, tables, callout
 - Option "Short lines": break by word count (5–8 words) whatever the pane width, as in the first draft.
 - A word wider than a line (a URL, say) is its own line. A newline (a typed heading) is always a hard break.
 - Preserve punctuation attached to words.
+- Every line but the last of a paragraph keeps the space that separated it from the next line (typed, and drawn as a dot).
 
 ## Caching and incremental update
 - Cache extraction per file keyed by mtime and settings hash.

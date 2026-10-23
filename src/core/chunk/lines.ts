@@ -114,19 +114,23 @@ function widthLines(tokens: Token[], maxCells: number): LayoutLine[] {
 }
 
 /**
- * Cut chunk text into display lines. In "words" layout a line has 5 to 8 words (a run of fewer than
+ * Cut chunk text into display lines. Every line but the last of a paragraph ends with the space that
+ * separated it from the next line. In "words" layout a line has 5 to 8 words (a run of fewer than
  * 5 words, or the single case of 9, can be shorter) and never depends on pane width. In "width"
  * layout lines are filled up to `maxCells`. A newline (a typed heading) is always a hard break.
  */
 export function layoutLines(text: string, layout: LineLayout = { kind: 'words' }): LayoutLine[] {
 	const lines: LayoutLine[] = [];
 	for (const tokens of segments(text)) {
-		lines.push(...(layout.kind === 'words' ? wordLines(tokens) : widthLines(tokens, Math.max(1, layout.maxCells))));
+		const cut = layout.kind === 'words' ? wordLines(tokens) : widthLines(tokens, Math.max(1, layout.maxCells));
+		// The space where a line broke is still a space in the text, so it belongs to the line before it
+		// (drawn as a dot, and typed). The last line of a paragraph has none: a newline is not typed.
+		cut.forEach((line, i) => lines.push(i < cut.length - 1 ? { text: `${line.text} `, start: line.start } : line));
 	}
 	return lines;
 }
 
-/** Word-count layout as plain strings. */
+/** Word-count layout as plain strings, without the trailing space each broken line carries. */
 export function splitIntoLines(text: string): string[] {
-	return layoutLines(text).map((line) => line.text);
+	return layoutLines(text).map((line) => line.text.trimEnd());
 }
