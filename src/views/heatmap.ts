@@ -2,6 +2,7 @@ import { addDays } from '../core/stats/calendar';
 import type { WeekStart } from '../core/stats/calendar';
 import { monthName } from '../core/stats/format';
 import type { Heatmap } from '../core/stats/heatmap';
+import { labelWithHiddenText } from './a11y';
 import type { Tooltip } from './tooltip';
 
 const WEEKDAY_LABELS_FROM_MONDAY = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -51,7 +52,8 @@ export class HeatmapGrid {
 			span.setCssProps({ '--ttr-col': String(label.week + 1) });
 		}
 
-		const grid = main.createDiv({ cls: 'ttr-heat-grid', attr: { role: 'group', 'aria-label': 'Practice calendar' } });
+		const grid = main.createDiv({ cls: 'ttr-heat-grid', attr: { role: 'group' } });
+		labelWithHiddenText(grid, 'Practice calendar');
 		grid.setCssProps({ '--ttr-weeks': String(weeks) });
 		if (this.focusDay === null || this.focusDay < map.from || this.focusDay > map.to) {
 			this.focusDay = this.selected && this.selected >= map.from && this.selected <= map.to ? this.selected : map.to;

@@ -10,6 +10,7 @@ import {
 	DEFAULT_SETTINGS,
 	MIN_LINE_CELLS,
 	PRESET_IDS,
+	isPropertyName,
 	lineCapacity,
 	dayStartMinutes,
 	formatDayStart,
@@ -170,5 +171,20 @@ describe('day start', () => {
 	it('falls back to 04:00 minutes', () => {
 		expect(dayStartMinutes({ ...DEFAULT_SETTINGS, dayStartsAt: 'bad' })).toBe(240);
 		expect(dayStartMinutes({ ...DEFAULT_SETTINGS, dayStartsAt: '06:30' })).toBe(390);
+	});
+});
+
+describe('queue settings', () => {
+	it('defaults to the queue and queue_repeat properties with mirroring off', () => {
+		const s = normaliseSettings({});
+		expect(s).toMatchObject({ queueProperty: 'queue', queueRepeatProperty: 'queue_repeat', queueMirror: false });
+	});
+	it('accepts valid property names and ignores bad ones', () => {
+		expect(normaliseSettings({ queueProperty: ' reading-list ' }).queueProperty).toBe('reading-list');
+		for (const bad of ['', '9lives', 'has space', 'a:b', 42]) expect(normaliseSettings({ queueProperty: bad }).queueProperty).toBe('queue');
+	});
+	it('checks property names', () => {
+		expect(isPropertyName('queue_repeat')).toBe(true);
+		expect(isPropertyName('queue repeat')).toBe(false);
 	});
 });

@@ -34,3 +34,6 @@ Suggest moving up a recall level after 2 consecutive Good/Easy reviews at the cu
 - Only sessions with `qualifies = true` count (min accuracy 70%, min length 20 s, both configurable).
 - Day boundary uses "day starts at" (default 04:00).
 - Streak freeze (default on): one missed day is forgiven in any rolling 7 days, and forgiven days must be at least 7 days apart. Two missed days in a row always end a streak, and a forgiven day does not add to the count. A streak is not broken until a whole day passes without practice, so today not yet practised does not reset it.
+
+## Queue (added after Phase 4)
+A note-level to-do list that is separate from the memory model: the queue is what you decide to practise next, the scheduler (this file) is what is due. Properties `queue` and `queue_repeat` are read from the note; finished state lives in the plugin's own per-device `queue.<deviceId>.json` (events: entered, finished, requeued, skipped), merged on read. Finished means every current chunk was typed in a qualifying session since the round began. `queue_repeat: auto` will use the scheduler's interval in Phase 6 and acts as `never` until then. The code in `src/core/queue` takes an activity name, so a recall plugin can reuse the convention; each activity writes its own `queue_<activity>_*` results.

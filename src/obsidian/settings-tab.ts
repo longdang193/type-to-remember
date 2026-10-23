@@ -1,6 +1,6 @@
 import { PluginSettingTab } from 'obsidian';
 import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
-import { PRESET_IDS, parseDayStart, presetLabel } from '../core/settings';
+import { PRESET_IDS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
 import type { SettingsStore } from '../storage/settings-store';
 
@@ -149,6 +149,27 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 							key: 'dayStartsAt',
 							validate: (value: string) => (parseDayStart(value) === null ? 'Use HH:MM, for example 04:00.' : undefined),
 						},
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Queue',
+				items: [
+					{
+						name: 'Queue property',
+						desc: 'Add this property to a note (queue: true, or a number to set the order) to put it in your queue.',
+						control: { type: 'text', key: 'queueProperty', validate: (value: string) => (isPropertyName(value.trim()) ? undefined : 'Use letters, digits, dashes and underscores.') },
+					},
+					{
+						name: 'Repeat property',
+						desc: 'How often a finished note comes back: daily, weekly, monthly, a number of days, or never.',
+						control: { type: 'text', key: 'queueRepeatProperty', validate: (value: string) => (isPropertyName(value.trim()) ? undefined : 'Use letters, digits, dashes and underscores.') },
+					},
+					{
+						name: 'Write queue status to notes',
+						desc: 'When you finish a queued note, add queue_typing_done, queue_typing_last and queue_typing_next to its properties, for use in Bases or Dataview. This changes your notes, so it is off by default. Without it, finished notes are only recorded in the plugin folder.',
+						control: { type: 'toggle', key: 'queueMirror' },
 					},
 				],
 			},

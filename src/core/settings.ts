@@ -67,6 +67,12 @@ export interface PluginSettings {
 	/** Forgive one missed day per rolling week when counting streaks. */
 	streakFreeze: boolean;
 	weekStartsOn: WeekStart;
+	/** Frontmatter property that puts a note in the queue. */
+	queueProperty: string;
+	/** Frontmatter property that says how often a finished note returns. */
+	queueRepeatProperty: string;
+	/** Write queue status (done, last, next) into the note's frontmatter. Off by default. */
+	queueMirror: boolean;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -96,6 +102,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	heatmapRangeMonths: 12,
 	streakFreeze: true,
 	weekStartsOn: 'monday',
+	queueProperty: 'queue',
+	queueRepeatProperty: 'queue_repeat',
+	queueMirror: false,
 };
 
 /** Shape of data.json. */
@@ -126,6 +135,16 @@ export function formatDayStart(totalMinutes: number): string {
 
 function bool(value: unknown, fallback: boolean): boolean {
 	return typeof value === 'boolean' ? value : fallback;
+}
+
+/** A frontmatter property name: letters, digits, dashes and underscores, starting with a letter. */
+export function isPropertyName(value: string): boolean {
+	return /^[A-Za-z][\w-]{0,63}$/.test(value);
+}
+
+function propertyName(value: unknown, fallback: string): string {
+	const text = typeof value === 'string' ? value.trim() : '';
+	return isPropertyName(text) ? text : fallback;
 }
 
 function whole(value: unknown, min: number, max: number, fallback: number): number {
@@ -172,6 +191,9 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		heatmapRangeMonths: HEATMAP_RANGES.find((r) => r === source.heatmapRangeMonths) ?? d.heatmapRangeMonths,
 		streakFreeze: bool(source.streakFreeze, d.streakFreeze),
 		weekStartsOn: source.weekStartsOn === 'sunday' ? 'sunday' : d.weekStartsOn,
+		queueProperty: propertyName(source.queueProperty, d.queueProperty),
+		queueRepeatProperty: propertyName(source.queueRepeatProperty, d.queueRepeatProperty),
+		queueMirror: bool(source.queueMirror, d.queueMirror),
 	};
 }
 

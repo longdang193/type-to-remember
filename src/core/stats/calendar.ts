@@ -89,3 +89,8 @@ export function monthsBetween(fromMonth: string, toMonth: string): string[] {
 	}
 	return out;
 }
+
+/** Move a day key forward by whole months, clamping the day (31 January plus one month is 28 or 29 February). */
+export function addMonths(key: string, months: number): string {
+	return subtractMonths(key, -months);
+}

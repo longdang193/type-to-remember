@@ -9,7 +9,14 @@
 - Rows use Obsidian's explorer classes (size, hover and colours follow the theme); names use hidden text instead of aria-label, so the stray hover tooltip is gone.
 - A running session pauses by itself when its tab or the window is hidden, so the timer only counts visible time.
 - New command "Start on current heading" (the section under the cursor, with its parents); starting over a running session shows a notice that the unfinished one was saved.
-- Still to do from the agreed plan: queue (`queue`, `queue_repeat`, activity-specific `queue_<activity>_done`), spec updates (07, 10).
+
+### Queue (owner request)
+- Notes with `queue: true` (or a number for order, or `[typing, recall]`) and optional `queue_repeat` (never, daily, weekly, monthly, N days, auto) form a queue. New "Queue" tab on the home page, commands to add, remove, skip and practise next, and note-panel buttons. A finish notice offers "Practise next".
+- Finished state is kept in the plugin's own per-device log, not in your notes. Optional setting "Write queue status to notes" (off by default) writes `queue_typing_done`, `queue_typing_last` and `queue_typing_next`. Property names are configurable.
+- Pure `src/core/queue` takes an activity name so another plugin can follow the same convention.
+- Hover tooltips from aria-labels on the typing input, chip groups and calendar grid are gone (named with hidden text instead).
+- Deviation from the plan: the "next in queue" prompt is a notice with a button, not part of the results screen.
+- Not done: spaced-repetition `auto` (Phase 6), a daily cap, heading-level queue.
 
 ### Wide, self-resizing prompt lines (owner request)
 - Prompt lines now fill the pane (default "Fit window") and are cut again when the window, a sidebar, zoom or font size changes. The typing line stays exactly as wide as the active prompt line, in both positions.

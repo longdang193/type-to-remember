@@ -19,8 +19,8 @@ Three-dot menu item and commands, pre-session bar with presets and toggles, sett
 Dashboard view, header strip, heatmap with metric and range toggles, tooltip, day drill-down, streak logic with day-start and qualifying rules.
 **Accept:** heatmap matches logged sessions across month boundaries; qualifying and day-start rules tested; no hard-coded colours.
 
-## Phase 4 — Sidebar picker
-Tree of opted-in notes and headings, search, multi-select, filters, badges.
+## Phase 4 — Picker (redesigned: home Practise tab, right note panel, queue)
+Tree of opted-in notes and headings, search, multi-select, filters, badges. Redesigned after owner feedback: no left sidebar; Practise tab on the home page, right-sidebar note panel for the current note, one practice tab, auto-pause when hidden, and a note-level queue driven by `queue` and `queue_repeat` properties.
 **Accept:** multi-select launches a combined session; renames and deletions handled; handles 5,000-note vault responsively.
 
 ## Phase 5 — Random practice

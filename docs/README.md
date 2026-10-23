@@ -28,8 +28,8 @@ Notes are never written to.
 ## Decisions that differ from the first draft of the specs
 See `../CHANGELOG.md`. In short: chunk ids are content hash plus ordinal; session files are per device; `recallScore` is null at levels 1–2; atomic writes avoid `adapter.rename` because it cannot overwrite.
 
-## Picker data flow
-`NoteIndex` finds opted-in notes through the metadata cache (only after the picker is first opened) and keeps them current from vault events. Their chunks load in the background in short slices (`runSliced`), visible rows first. `buildRows` turns the folder tree, the expanded set, search, filter, selection and the practised map into the flat list of rows; `VirtualTree` draws only the rows in view. Status (new or updated) compares chunk ids against the ids typed in qualifying sessions, following renames through the `AliasLog`. The practice view resolves a `SelectionSpec` back into chunks with `resolveSelection`.
+## Practise tab data flow
+`NoteIndex` finds opted-in notes through the metadata cache (only after the Practise tab is first shown) and keeps them current from vault events. Their chunks load in the background in short slices (`runSliced`), visible rows first. `buildRows` turns the folder tree, the expanded set, search, filter, selection and the practised map into the flat list of rows; `VirtualTree` draws only the rows in view. Status (new or updated) compares chunk ids against the ids typed in qualifying sessions, following renames through the `AliasLog`. The practice view resolves a `SelectionSpec` back into chunks with `resolveSelection`.
 
 `node scripts/vault-synthetic.mjs [notes]` builds a large throwaway vault in `dev/synthetic`; `npm run debug:launch -- --synthetic` opens it.
 
@@ -37,3 +37,6 @@ See `../CHANGELOG.md`. In short: chunk ids are content hash plus ordinal; sessio
 Sessions are written by `SessionLog` (one file per device per month). `SessionHistory` reads every month lazily and caches it; it is invalidated when this device saves a session and by the refresh button or tab focus. `dailyTotals` turns qualifying sessions into per-day totals, `buildHeatmap` lays them out in weeks, and the streak functions work on the set of practised days. All of this is pure and tested; the dashboard view only renders it.
 
 `node scripts/seed-sessions.mjs <expected.json> [--heavy]` writes a deterministic history into the scratch vault and the values to compare against, computed independently of the plugin code.
+
+## Queue data flow
+`QueueService` scans the frontmatter of every note (`parseQueue`), reads the plugin's `QueueLog` events and the session history, and asks `computeQueue` for each note's state (waiting, resting or done) and the order. Notes it has not seen queued get an `entered` event, and notes whose every chunk was typed get a `finished` event (and, if enabled, the status properties). Add, remove, skip and queue-again are explicit actions. Everything that decides state is pure and tested in `src/core/queue`.

@@ -1,3 +1,4 @@
+import { labelBy } from './a11y';
 import { setIcon } from 'obsidian';
 import { PRESET_IDS, presetLabel } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
@@ -161,8 +162,9 @@ export class SessionBar {
 		alwaysEnabled = false,
 	): void {
 		const row = parent.createDiv({ cls: 'ttr-chip-row' });
-		row.createSpan({ cls: 'ttr-chip-label', text: label });
-		const group = row.createDiv({ cls: 'ttr-chips', attr: { role: 'group', 'aria-label': label } });
+		const name = row.createSpan({ cls: 'ttr-chip-label', text: label });
+		const group = row.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
+		labelBy(group, name);
 		for (const chip of chips) {
 			const button = group.createEl('button', {
 				cls: chip.active ? 'ttr-chip is-active' : 'ttr-chip',

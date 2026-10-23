@@ -25,6 +25,7 @@ import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/s
 import type { NoteChunks } from '../obsidian/note-chunks';
 import type { SessionLog } from '../storage/session-log';
 import type { SettingsStore } from '../storage/settings-store';
+import { labelWithHiddenText } from './a11y';
 import { SessionBar } from './session-bar';
 
 export const PRACTICE_VIEW_TYPE = 'type-to-remember-practice';
@@ -560,9 +561,9 @@ export class PracticeView extends ItemView {
 					spellcheck: 'false',
 					autocomplete: 'off',
 					autocapitalize: 'off',
-					'aria-label': 'Type the active line',
 				},
 			});
+			labelWithHiddenText(this.input, 'Type the active line');
 			this.input.value = snap.typed;
 			this.input.disabled = snap.phase === 'paused';
 		}

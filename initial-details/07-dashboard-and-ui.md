@@ -29,7 +29,10 @@ Top to bottom:
 5. Per-note strength bars and WPM trend (collapsible; WPM trends are per mode).
 6. Later: topic heatmap (folders or tags by week).
 
-## Sidebar picker (left)
+## Home page, note panel and queue (replaces the left sidebar picker, owner decision)
+The left-sidebar picker was dropped. The dashboard became the home page with three tabs: Overview, Practise (the picker below, with more room) and Queue. A right-sidebar note panel follows the current note (headings with checkboxes, status, queue and opt-in buttons). One practice tab only, and a running session pauses when hidden. Queue rules: see 08 and the README. The picker notes below still describe the tree and its rules.
+
+## Practise tab (was: sidebar picker)
 - Tree: folders > notes > headings of opted-in notes, with a search box.
 - Click a note or heading to start; checkboxes for multi-select and a "Practise selected" button.
 - Filters: All, New and Updated now; Due and Weak join with the scheduler in Phase 6. Badges are text: "new", "updated", "too short" and chunk and word counts (in the tooltip when the sidebar is narrow). Strength bars arrive in Phase 6.

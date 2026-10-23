@@ -14,19 +14,23 @@ import type { PathResolver } from '../core/stats/aliases';
 import type { SessionSummary } from '../core/types';
 import type { SessionHistory } from '../storage/session-history';
 import type { SettingsStore } from '../storage/settings-store';
+import { labelBy } from './a11y';
 import { renderDayPanel } from './day-panel';
 import { renderHeaderStrip } from './header-strip';
 import { HeatmapGrid } from './heatmap';
 import { PractiseSection } from './practise-section';
+import { QueueSection } from './queue-section';
+import type { QueueServices } from './queue-section';
 import type { PractiseServices } from './practise-section';
 import { Tooltip } from './tooltip';
 
 export const DASHBOARD_VIEW_TYPE = 'type-to-remember-dashboard';
 
-export type HomeSection = 'overview' | 'practise';
+export type HomeSection = 'overview' | 'practise' | 'queue';
 const SECTIONS: { value: HomeSection; label: string }[] = [
 	{ value: 'overview', label: 'Overview' },
 	{ value: 'practise', label: 'Practise' },
+	{ value: 'queue', label: 'Queue' },
 ];
 
 export interface DashboardServices {
@@ -41,6 +45,7 @@ export interface DashboardServices {
 	aliases: { resolver(): Promise<PathResolver>; refresh(): void; onChange(listener: () => void): () => void };
 	/** What the Practise section needs. */
 	practise: PractiseServices;
+	queue: QueueServices;
 }
 
 /**
@@ -66,6 +71,8 @@ export class DashboardView extends ItemView {
 	private overviewEl: HTMLElement | null = null;
 	private practiseEl: HTMLElement | null = null;
 	private practiseSection: PractiseSection | null = null;
+	private queueEl: HTMLElement | null = null;
+	private queueSection: QueueSection | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -88,7 +95,7 @@ export class DashboardView extends ItemView {
 
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
 		const wanted = (state as { section?: unknown } | null)?.section;
-		if (wanted === 'overview' || wanted === 'practise') this.showSection(wanted);
+		if (wanted === 'overview' || wanted === 'practise' || wanted === 'queue') this.showSection(wanted);
 		await super.setState(state, result);
 	}
 
@@ -106,6 +113,7 @@ export class DashboardView extends ItemView {
 		const overview = column.createDiv({ cls: 'ttr-dash-overview' });
 		this.overviewEl = overview;
 		this.practiseEl = column.createDiv({ cls: 'ttr-dash-practise ttr-hidden' });
+		this.queueEl = column.createDiv({ cls: 'ttr-dash-queue ttr-hidden' });
 		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
 		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
 		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
@@ -114,6 +122,7 @@ export class DashboardView extends ItemView {
 		this.grid = new HeatmapGrid(this.heatHost);
 		this.register(() => this.tooltip?.destroy());
 		this.register(() => this.practiseSection?.destroy());
+		this.register(() => this.queueSection?.destroy());
 		this.renderTabs();
 
 		this.addAction('refresh-cw', 'Refresh', () => {
@@ -141,7 +150,12 @@ export class DashboardView extends ItemView {
 		this.renderTabs();
 		this.overviewEl?.toggleClass('ttr-hidden', section !== 'overview');
 		this.practiseEl?.toggleClass('ttr-hidden', section !== 'practise');
+		this.queueEl?.toggleClass('ttr-hidden', section !== 'queue');
 		this.column?.toggleClass('ttr-dash-wide', section === 'practise');
+		if (section === 'queue' && this.queueEl) {
+			this.queueSection ??= new QueueSection(this.queueEl, this.services.queue);
+			this.queueSection.show();
+		}
 		if (section === 'practise' && this.practiseEl) {
 			this.practiseSection ??= new PractiseSection(this.practiseEl, this.services.practise);
 			this.practiseSection.show();
@@ -250,8 +264,9 @@ export class DashboardView extends ItemView {
 		host.empty();
 		const row = (label: string, chips: { text: string; active: boolean; onClick: () => void }[]): void => {
 			const line = host.createDiv({ cls: 'ttr-chip-row' });
-			line.createSpan({ cls: 'ttr-chip-label', text: label });
-			const group = line.createDiv({ cls: 'ttr-chips', attr: { role: 'group', 'aria-label': label } });
+			const name = line.createSpan({ cls: 'ttr-chip-label', text: label });
+			const group = line.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
+			labelBy(group, name);
 			for (const chip of chips) {
 				const button = group.createEl('button', {
 					cls: chip.active ? 'ttr-chip is-active' : 'ttr-chip',

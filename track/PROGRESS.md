@@ -74,3 +74,6 @@
 
 ## Redesign (after Phase 4)
 - Left picker removed; right-sidebar note panel and home-page Practise section added; one practice tab enforced (verified: two starts, one tab). 367 tests, lint and build clean. Not yet done: auto-pause when hidden, Start on current heading, queue, spec/doc updates, Windows/Linux checks.
+
+## Queue
+- Core, log, service, home tab, commands, panel buttons and optional mirror built. 389 tests. Real app: queue order, a queued-for-recall note excluded, finish recorded after a qualifying session, resting until the next week, notice with Practise next, notes untouched with mirroring off and status properties written with it on. Not verified: sync merge across two real devices, light/dark theme, Windows/Linux.

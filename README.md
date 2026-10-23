@@ -13,18 +13,39 @@ More options are in **Settings > Type to Remember**: where the typing line sits 
 
 Typing the text with the prompt in view builds fluency; it is not a test of recall.
 
-### Note picker
-Open it with the **Open note picker** command. It lists your opted-in notes in a tree, with their headings. Click a note or heading to practise just that; tick several (even in different folders) and choose **Practise selected** for one combined session. Search finds notes and headings; the **New** and **Updated** filters show what you have not practised yet and what you have edited since. It follows renames, moves and deletions.
+### Note panel (right sidebar)
+Open it with the **Open note panel** command. It follows the note you are reading: its headings with a checkbox and a play button each, the note's status, and buttons to add it to the queue or opt it in. Tick several headings and choose **Practise selected**.
 
-### Dashboard
-Open it from the ribbon icon or the **Open dashboard** command. It shows your current and longest streak, minutes this week, and a calendar of the last 3, 6 or 12 months by minutes, words, chunks or quality (minutes multiplied by accuracy). Choose a day to see its sessions and jump to the notes. Only sessions that meet the accuracy and length thresholds count towards the calendar and streaks.
+### Home page
+Open it from the ribbon icon or the **Open home page** command. It has three tabs.
+- **Overview:** your current and longest streak, minutes this week, and a calendar of the last 3, 6 or 12 months by minutes, words, chunks or quality (minutes multiplied by accuracy). Choose a day to see its sessions and jump to the notes. Only sessions that meet the accuracy and length thresholds count.
+- **Practise:** your opted-in notes in a tree with their headings. Click a note or heading to practise just that; tick several (even in different folders) and choose **Practise selected** for one combined session. Search finds notes and headings; **New** and **Updated** show what you have not practised yet and what you have edited since. It follows renames, moves and deletions.
+- **Queue:** the notes you put in your queue, in the order to practise them (see below).
+
+### One session at a time
+There is one practice tab. Starting a session anywhere reuses it, and what you had typed so far is saved as a partial session. A running session pauses by itself when its tab or the window is hidden, so the timer only counts time you can see.
+
+### Queue
+Put a note in the queue with a property (or the **Add current note to queue** command):
+
+```yaml
+queue: true          # or a number to set the order (1 comes first), or [typing, recall]
+queue_repeat: weekly # never | daily | weekly | monthly | a number of days | auto
+```
+
+A queued note is finished when every chunk of it has been typed in sessions that count, after it entered the queue. Edited chunks must be typed again. A finished note with a repeat rests until its day comes round, then returns; without one it is marked done until you choose **Queue again**. **Practise next in queue** picks the first note waiting, and **Skip** moves one to the back. `queue_repeat: auto` is treated as never until spaced repetition arrives.
+
+Finished notes are recorded in the plugin's own folder, not in your notes. If you want the status in your notes (for Bases or Dataview), turn on **Write queue status to notes** in the settings (off by default). A finished note then gets `queue_typing_done`, `queue_typing_last` and `queue_typing_next`. The property names are `typing`-specific so another plugin can follow the same `queue` and `queue_repeat` convention and keep its own `queue_<name>_*` results.
+
+### Hotkeys
+The plugin does not set any default hotkeys. Bind your own in **Settings > Hotkeys** by searching for "Type to remember". Useful commands: **Start on current note**, **Start on current heading** (the section under your cursor), **Practise next in queue**, **Open note panel**, **Open home page**.
 
 ### Opting notes in
 Notes you want in future pickers and random pools can be opted in three ways: the frontmatter property `type-to-remember: true`, the tag `#remember`, or the three-dot menu item **Add to type to remember** (or the command **Opt in current note**), which adds the property. You can practise any note without opting it in.
 
 ## Privacy and what it touches
 - No network requests, accounts, payments, ads or telemetry.
-- Practice reads your notes and never changes them. The one exception is the opt-in action above, which adds a single frontmatter property, and only when you choose it.
+- Practice reads your notes and never changes them. The exceptions are actions you choose: the opt-in property, adding or removing the queue property, and, only if you turn it on, the queue status properties described above.
 - It stores settings and one summary per session (no keystrokes) in its own plugin folder inside your vault's configuration folder. Nothing is written outside the vault.
 
 ## Development

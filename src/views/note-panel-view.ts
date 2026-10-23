@@ -9,6 +9,7 @@ import { toExtractOptions } from '../core/settings';
 import { count, formatMinutes } from '../core/stats/format';
 import type { Chunk } from '../core/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
+import type { QueueService } from '../obsidian/queue-service';
 import { isNoteOptedIn } from '../obsidian/opt-in';
 import type { AliasLog } from '../storage/alias-log';
 import type { SessionHistory } from '../storage/session-history';
@@ -29,6 +30,7 @@ export interface NotePanelServices {
 	practise(spec: SelectionSpec): void;
 	/** Add the opt-in property to a note (an explicit user action). */
 	optIn(file: TFile): Promise<void>;
+	queue: QueueService;
 }
 
 /**
@@ -82,6 +84,7 @@ export class NotePanelView extends ItemView {
 			}),
 		);
 		this.registerEvent(vault.on('rename', (file) => file.path === this.file?.path && this.render()));
+		this.register(this.services.queue.onChange(() => this.render()));
 		this.register(this.services.history.onChange(() => void this.loadPractised()));
 		this.register(this.services.aliases.onChange(() => void this.loadPractised()));
 		this.register(this.services.settings.subscribe(() => this.scheduleReload()));
@@ -163,6 +166,8 @@ export class NotePanelView extends ItemView {
 			add.addEventListener('click', () => void this.services.optIn(file));
 		}
 
+		this.renderQueueRow(body, file);
+
 		const words = this.chunks.reduce((sum, chunk) => sum + chunk.wordCount, 0);
 		const minWords = this.services.settings.get().minNoteWords;
 		if (this.chunks.length === 0 || words < minWords) {
@@ -187,6 +192,26 @@ export class NotePanelView extends ItemView {
 		const practise = footer.createEl('button', { cls: 'mod-cta', text: 'Practise selected' });
 		practise.disabled = spec.entries.length === 0;
 		practise.addEventListener('click', () => this.services.practise(spec));
+	}
+
+	private renderQueueRow(body: HTMLElement, file: TFile): void {
+		const { queue } = this.services;
+		const note = queue.get(file.path);
+		const row = body.createDiv({ cls: 'ttr-panel-optin' });
+		if (!note) {
+			row.createSpan({ cls: 'ttr-hint', text: 'Not in your queue.' });
+			const add = row.createEl('button', { text: 'Add to queue' });
+			add.addEventListener('click', () => void queue.add(file));
+			return;
+		}
+		const text = note.state === 'waiting' ? 'In your queue.' : note.state === 'resting' ? `Finished. Back ${note.dueDay ?? 'later'}.` : 'Finished.';
+		row.createSpan({ cls: 'ttr-hint', text });
+		if (note.state !== 'waiting') {
+			const again = row.createEl('button', { text: 'Queue again' });
+			again.addEventListener('click', () => void queue.queueAgain(file.path));
+		}
+		const remove = row.createEl('button', { text: 'Remove' });
+		remove.addEventListener('click', () => void queue.remove(file));
 	}
 
 	private renderWholeNote(list: HTMLElement, words: number): void {

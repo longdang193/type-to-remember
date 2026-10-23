@@ -6,11 +6,13 @@ import type { LineSessionDeps } from './modes/line/session';
 import { getDeviceId } from './obsidian/device-id';
 import { NoteChunks } from './obsidian/note-chunks';
 import { NoteIndex } from './obsidian/note-index';
+import { QueueService } from './obsidian/queue-service';
 import { registerNoteMenu } from './obsidian/note-menu';
 import { addOptIn, isNoteOptedIn } from './obsidian/opt-in';
 import { TypeToRememberSettingTab } from './obsidian/settings-tab';
 import { toFileAdapter } from './obsidian/vault-adapter';
 import { AliasLog } from './storage/alias-log';
+import { QueueLog } from './storage/queue-log';
 import { SessionLog } from './storage/session-log';
 import { SettingsStore } from './storage/settings-store';
 import { SessionHistory } from './storage/session-history';
@@ -43,6 +45,12 @@ export default class TypeToRememberPlugin extends Plugin {
 		const services: PracticeServices = { noteChunks, log, deps, settings };
 		const history = new SessionHistory(log);
 		const aliases = new AliasLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
+		const queueLog = new QueueLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
+		const queue = new QueueService(this.app, noteChunks, history, aliases, queueLog, settings, {
+			now: () => deps.now(),
+			tzOffsetMinutes: (at) => deps.tzOffsetMinutes(at),
+		});
+		this.register(() => queue.stop());
 		const index = new NoteIndex(this.app, noteChunks, () => toExtractOptions(settings.get()));
 		let extractKey = JSON.stringify(toExtractOptions(settings.get()));
 		this.register(
@@ -67,6 +75,11 @@ export default class TypeToRememberPlugin extends Plugin {
 					openNote: (path) => this.openNote(path),
 					noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
 					aliases,
+					queue: {
+						queue,
+						practise: (path) => void this.practiseQueued(path),
+						noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
+					},
 					practise: {
 						index,
 						history,
@@ -86,6 +99,7 @@ export default class TypeToRememberPlugin extends Plugin {
 					settings,
 					practise: (spec) => void this.openPracticeSelection(spec),
 					optIn: (file) => this.optIn(file),
+					queue,
 				}),
 		);
 		this.addRibbonIcon('keyboard', 'Open type to remember', () => void this.openDashboard('overview'));
@@ -110,7 +124,32 @@ export default class TypeToRememberPlugin extends Plugin {
 				}
 			}),
 		);
-		this.registerEvent(this.app.metadataCache.on('changed', (file) => index.handleChanged(file)));
+		this.registerEvent(
+			this.app.metadataCache.on('changed', (file) => {
+				index.handleChanged(file);
+				queue.schedule();
+			}),
+		);
+		this.registerEvent(this.app.metadataCache.on('deleted', () => queue.schedule()));
+		this.register(history.onChange(() => queue.schedule()));
+		this.register(aliases.onChange(() => queue.schedule()));
+		this.register(settings.subscribe(() => queue.schedule()));
+		this.register(
+			queue.onFinish((note) => {
+				const next = queue.next(note.path);
+				const fragment = createFragment();
+				fragment.createSpan({ text: `Finished ${baseName(note.path)}. ` });
+				if (next) {
+					fragment.createSpan({ text: `Next in queue: ${baseName(next.path)} ` });
+					const go = fragment.createEl('button', { text: 'Practise next' });
+					go.addEventListener('click', () => void this.practiseQueued(next.path));
+				} else {
+					fragment.createSpan({ text: 'Nothing else is waiting.' });
+				}
+				new Notice(fragment, 10000);
+			}),
+		);
+		this.app.workspace.onLayoutReady(() => queue.schedule(0));
 		this.register(() => index.stop());
 
 		registerNoteMenu(this, this.app, {
@@ -136,6 +175,27 @@ export default class TypeToRememberPlugin extends Plugin {
 				const target = this.currentHeading();
 				if (!target) return false;
 				if (!checking) void this.showPractice({ selection: { entries: [{ path: target.path, headings: [target.heading] }] } });
+				return true;
+			},
+		});
+
+		const withQueueFile = (run: (file: TFile) => Promise<void>, wanted: 'queued' | 'unqueued') => (checking: boolean): boolean => {
+			const file = this.app.workspace.getActiveFile();
+			if (!file || file.extension !== 'md') return false;
+			if ((queue.get(file.path) !== undefined) !== (wanted === 'queued')) return false;
+			if (!checking) void run(file).catch((error: unknown) => this.queueFailed(error));
+			return true;
+		};
+		this.addCommand({ id: 'queue-add-current-note', name: 'Add current note to queue', checkCallback: withQueueFile((f) => queue.add(f), 'unqueued') });
+		this.addCommand({ id: 'queue-remove-current-note', name: 'Remove current note from queue', checkCallback: withQueueFile((f) => queue.remove(f), 'queued') });
+		this.addCommand({ id: 'queue-skip-current-note', name: 'Skip current note in queue', checkCallback: withQueueFile((f) => queue.skip(f.path), 'queued') });
+		this.addCommand({
+			id: 'queue-practise-next',
+			name: 'Practise next in queue',
+			checkCallback: (checking) => {
+				const next = queue.next();
+				if (!next) return false;
+				if (!checking) void this.practiseQueued(next.path);
 				return true;
 			},
 		});
@@ -223,6 +283,17 @@ export default class TypeToRememberPlugin extends Plugin {
 		return trail.length > 0 ? { path: file.path, heading: trail.map((t) => t.text) } : null;
 	}
 
+	private async practiseQueued(path: string): Promise<void> {
+		const file = this.app.vault.getFileByPath(path);
+		if (file) await this.openPractice(file);
+		else new Notice('That note no longer exists.');
+	}
+
+	private queueFailed(error: unknown): void {
+		console.error('[type-to-remember] queue action failed', error);
+		new Notice('Could not change the queue.');
+	}
+
 	/** Show the note panel in the right sidebar, reusing it if it is already open. */
 	private async openNotePanel(): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(NOTE_PANEL_VIEW_TYPE)[0];
@@ -257,3 +328,5 @@ export default class TypeToRememberPlugin extends Plugin {
 		}
 	}
 }
+
+const baseName = (path: string): string => (path.split('/').pop() ?? path).replace(/\.md$/, '');

@@ -20,11 +20,12 @@ Only layer 2 varies per mode. Everything else works from chunks in and summaries
 | src/modes/* | Mode state machines (line-by-line first) | No (DOM in views only) |
 | src/obsidian | Vault reading, metadata cache, events, settings tab, commands, menu hook | Yes |
 | src/storage | Settings, monthly session logs, note index, migrations | Yes (adapter) |
-| src/views | Practice view, dashboard view, sidebar picker, components (incl. a virtualised tree) | Yes |
+| src/views | Practice view, home page (Overview, Practise, Queue), right-sidebar note panel, components (incl. a virtualised tree) | Yes |
+| src/core/queue | Parsing `queue`/`queue_repeat`, repeat dates, queue state and ordering (activity-agnostic) | No |
 | src/core/picker | Tree, headings, selection, status, search, rename remapping and time slicing for the picker | No |
 
 ## Obsidian integration points
-- `ItemView` subclasses registered with `registerView` for Practice and Dashboard; picker as a left-sidebar view.
+- `ItemView` subclasses registered with `registerView` for Practice and Dashboard; note panel as a right-sidebar view; Practise and Queue are tabs of the home page.
 - Ribbon icon and commands for: start on current note, open dashboard, random practice.
 - Three-dot menu: `workspace.on('file-menu')`, add item when `source === 'more-options'`.
 - Opt-in detection via `metadataCache` (frontmatter, tags). Listen to `metadataCache.on('changed')`, `vault.on('rename'|'delete')`.
