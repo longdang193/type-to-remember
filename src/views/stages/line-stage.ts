@@ -82,6 +82,10 @@ export class LineStage implements Stage {
 		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunksDone}:${snap.lineIndex}`;
 	}
 
+	tick(): void {
+		// Nothing in this style moves with the clock.
+	}
+
 	syncIfStale(): void {
 		const snap = this.line()?.snapshot();
 		if (snap && this.snapshotKey(snap) !== this.renderedKey && snap.phase !== 'finished') this.render();

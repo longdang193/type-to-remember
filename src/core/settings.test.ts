@@ -216,8 +216,19 @@ describe('typing style settings', () => {
 	});
 	it('accepts a known style and clamps the number of lines', () => {
 		expect(normaliseSettings({ typingStyle: 'words' }).typingStyle).toBe('words');
-		for (const bad of ['race', 3, null, undefined]) expect(normaliseSettings({ typingStyle: bad }).typingStyle).toBe('lines');
+		expect(normaliseSettings({ typingStyle: 'race' }).typingStyle).toBe('race');
+		for (const bad of ['sprint', 3, null, undefined]) expect(normaliseSettings({ typingStyle: bad }).typingStyle).toBe('lines');
 		expect(normaliseSettings({ wordBoxLines: 99 }).wordBoxLines).toBe(5);
 		expect(normaliseSettings({ wordBoxLines: 0 }).wordBoxLines).toBe(2);
+	});
+});
+
+describe('race pace setting', () => {
+	it('defaults to your own average (0) and clamps to 0 to 300', () => {
+		expect(normaliseSettings({}).racePaceWpm).toBe(0);
+		expect(normaliseSettings({ racePaceWpm: 80 }).racePaceWpm).toBe(80);
+		expect(normaliseSettings({ racePaceWpm: 999 }).racePaceWpm).toBe(300);
+		expect(normaliseSettings({ racePaceWpm: -5 }).racePaceWpm).toBe(0);
+		expect(normaliseSettings({ racePaceWpm: 'fast' }).racePaceWpm).toBe(0);
 	});
 });

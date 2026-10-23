@@ -34,6 +34,8 @@ export interface PracticeServices {
 	anotherRandom?: () => void;
 	/** A level suggestion after a single-note session. */
 	suggestLevel?: (summary: SessionSummary) => Promise<LevelSuggestion | null>;
+	/** Speed of the race's pace marker: your setting, or your average from earlier races. */
+	racePace?: () => Promise<number>;
 }
 
 interface PracticeState {
@@ -63,6 +65,7 @@ export class PracticeView extends ItemView {
 	private applyingOwnChange = false;
 	private matchOptions: MatchOptions = DEFAULT_MATCH_OPTIONS;
 	private preset: Preset = { kind: 'none' };
+	private paceWpm = 40;
 
 	private bar: SessionBar | null = null;
 	private body: HTMLElement | null = null;
@@ -80,6 +83,7 @@ export class PracticeView extends ItemView {
 		level: () => this.level,
 		matchOptions: () => this.matchOptions,
 		column: () => this.column,
+		pace: () => this.paceWpm,
 		renderChunkOrigin: (host, chunk) => this.renderChunkOrigin(host, chunk),
 		afterRender: () => {
 			const snap = this.session?.snapshot();
@@ -308,6 +312,10 @@ export class PracticeView extends ItemView {
 		this.preset = toPreset(settings.preset);
 		this.level = settings.level;
 		const style: TypingStyle = settings.typingStyle;
+		if (style === 'race') {
+			this.paceWpm = settings.racePaceWpm > 0 ? settings.racePaceWpm : ((await this.services.racePace?.()) ?? 40);
+			if (token !== this.startToken) return;
+		}
 		this.session = createTypingSession(
 			style,
 			chunks,
@@ -398,7 +406,10 @@ export class PracticeView extends ItemView {
 		}
 		session.tick();
 		if (session.snapshot().phase === 'finished') this.showResults();
-		else this.updateStats();
+		else {
+			this.updateStats();
+			this.stage?.tick();
+		}
 	}
 
 	// ---- rendering ---------------------------------------------------------------------------
@@ -564,6 +575,14 @@ export class PracticeView extends ItemView {
 		stat('Time', formatTime(summary.activeSeconds));
 		stat('Chunks', `${snap.chunksDone} of ${snap.chunkCount}`);
 		stat('Mistakes', String(summary.chunks.reduce((sum, c) => sum + c.errors, 0)));
+
+		if (summary.mode === 'race') {
+			const diff = Math.round(summary.netWpm - this.paceWpm);
+			column.createEl('p', {
+				cls: 'ttr-note',
+				text: diff === 0 ? `You matched the pace marker (${this.paceWpm} wpm).` : `You were ${Math.abs(diff)} wpm ${diff > 0 ? 'faster' : 'slower'} than the pace marker (${this.paceWpm} wpm).`,
+			});
+		}
 
 		if (this.coversSeveralNotes()) this.renderSources(column, summary);
 

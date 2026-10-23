@@ -285,3 +285,111 @@ describe('word session', () => {
 		expect(session.snapshot().words).toEqual([]);
 	});
 });
+
+describe('race rules (strict)', () => {
+	function strict(chunks: Chunk[], over: { match?: Partial<MatchOptions>; preset?: Preset } = {}): { session: WordSession; clock: FakeClock } {
+		const clock = new FakeClock();
+		const session = createWordSession(
+			chunks,
+			{
+				preset: over.preset ?? { kind: 'none' },
+				match: { ...DEFAULT_MATCH_OPTIONS, ...over.match },
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				strict: true,
+				mode: 'race',
+			},
+			makeDeps(clock),
+		);
+		return { session, clock };
+	}
+
+	it('does not move on from a word that is not right, and counts the space as a mistake', () => {
+		const { session } = strict([makeChunk(FOUR)]);
+		typeChars(session, 'alpxa');
+		session.typed('alpxa ');
+		const snap = session.snapshot();
+		expect(snap.wordIndex).toBe(0);
+		expect(snap.typed).toBe('alpxa');
+		expect(snap.states[0]).toBe('pending');
+		expect(session.toSummary()?.chunks[0]?.errors).toBe(2);
+	});
+
+	it('moves on once the word has been fixed', () => {
+		const { session } = strict([makeChunk(FOUR)]);
+		typeChars(session, 'alpxa');
+		session.typed('alpx');
+		session.typed('alp');
+		typeChars(session, 'ha ');
+		expect(session.snapshot().wordIndex).toBe(1);
+		expect(session.snapshot().states[0]).toBe('correct');
+	});
+
+	it('lets you backspace even when backspace is turned off, so a mistake can always be fixed', () => {
+		const { session } = strict([makeChunk(FOUR)], { match: { backspace: false } });
+		session.typed('a');
+		session.typed('ax');
+		session.typed('a');
+		expect(session.snapshot().typed).toBe('a');
+	});
+
+	it('only finishes the last word when it is exactly right', () => {
+		const { session } = strict([makeChunk('alpha bravo')]);
+		typeChars(session, 'alpha ');
+		typeChars(session, 'bravx');
+		expect(session.snapshot().phase).toBe('typing');
+		session.typed('brav');
+		typeChars(session, 'o');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.toSummary()?.chunks[0]?.completed).toBe(true);
+	});
+
+	it('never marks a word wrong, because only right words are committed', () => {
+		const { session } = strict([makeChunk(FOUR)]);
+		typeChars(session, 'alpxa');
+		session.typed('alpx');
+		session.typed('alp');
+		typeChars(session, 'ha bravo charlie delta');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.toSummary()?.chunks[0]?.errors).toBe(1);
+	});
+
+	it('names the mode race in the session and the summary', () => {
+		const { session } = strict([makeChunk(FOUR)]);
+		typeChars(session, 'alpha bravo charlie delta');
+		expect(session.style).toBe('race');
+		expect(session.toSummary()?.mode).toBe('race');
+	});
+});
+
+describe('progress through a chunk', () => {
+	it('reports the size of the chunk, the time on it and how far you are', () => {
+		const { session, clock } = setup([makeChunk(FOUR)]);
+		expect(session.snapshot()).toMatchObject({ chunkChars: 25, progressChars: 0, chunkSeconds: 0 });
+		typeChars(session, 'alpha ');
+		clock.advance(4);
+		typeChars(session, 'bra');
+		const snap = session.snapshot();
+		expect(snap.chunkChars).toBe('alpha bravo charlie delta'.length);
+		expect(snap.progressChars).toBe(6 + 3);
+		expect(snap.chunkSeconds).toBe(4);
+	});
+
+	it('counts only the right letters of the current word, up to the first mistake', () => {
+		const { session } = setup([makeChunk(FOUR)]);
+		typeChars(session, 'alpxa');
+		expect(session.snapshot().progressChars).toBe(3);
+	});
+
+	it('starts the next chunk from nothing', () => {
+		const { session, clock } = setup([makeChunk('alpha bravo', 0), makeChunk('charlie delta', 1)]);
+		typeChars(session, 'alpha ');
+		clock.advance(5);
+		typeChars(session, 'bravo');
+		const snap = session.snapshot();
+		expect(snap.chunk?.id).toBe('hash1:0');
+		expect(snap.progressChars).toBe(0);
+		expect(snap.chunkSeconds).toBe(0);
+	});
+});

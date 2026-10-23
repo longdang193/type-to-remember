@@ -96,3 +96,6 @@
 
 ## Phase 7a (typing styles: frame and stage, Word box)
 - 531 tests (word session: commit, backspace, accuracy, WPM, presets, restart, weak words, summary contract; settings). Real app: Word box wraps, current word tinted, typed word in the input, a full 51-word session with one wrong word saved as mode words (99.7%, weak word noted) and shown on the results; the Lines style after the refactor (Fade, dotted typing line, line-end space, focus) unchanged. Not verified: Word box in dark, IME in the Word box, narrow widths, Windows/Linux.
+
+## Phase 7b (Race)
+- 549 tests (strict word rules, chunk progress, pace maths, settings). Real app: lane, pace marker, blocked space with red input, fix and finish, saved as race, automatic pace from earlier races, results note. Not verified: dark, narrow widths, IME, Windows/Linux.

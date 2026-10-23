@@ -9,6 +9,8 @@ export function createStage(style: TypingStyle, host: StageHost): Stage {
 		case 'lines':
 			return new LineStage(host);
 		case 'words':
-			return new WordStage(host);
+			return new WordStage(host, 'box');
+		case 'race':
+			return new WordStage(host, 'race');
 	}
 }

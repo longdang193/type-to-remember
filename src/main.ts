@@ -1,6 +1,7 @@
 import { MarkdownView, Notice, Plugin, TFile, TFolder } from 'obsidian';
 import type { WorkspaceLeaf } from 'obsidian';
 import type { SelectionSpec } from './core/picker/selection';
+import { resolvePace } from './core/race/pace';
 import { toExtractOptions } from './core/settings';
 import type { LineSessionDeps } from './modes/line/session';
 import { getDeviceId } from './obsidian/device-id';
@@ -60,6 +61,7 @@ export default class TypeToRememberPlugin extends Plugin {
 			tzOffsetMinutes: (at) => deps.tzOffsetMinutes(at),
 		});
 		services.suggestLevel = (summary) => schedule.suggestionFor(summary);
+		services.racePace = async () => resolvePace(settings.get().racePaceWpm, await history.loadAll());
 		queue.useSchedule(schedule);
 		const bags = new RandomBagStore(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
 		const random = new RandomService(this.app, noteChunks, index, history, aliases, bags, settings, () => deps.now(), { next: () => Math.random() }, schedule);

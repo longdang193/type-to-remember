@@ -38,9 +38,9 @@ export type HeatmapRange = (typeof HEATMAP_RANGES)[number];
  * Flat so each key binds straight to a settings control. The practice bar and the settings tab
  * edit these same values.
  */
-export const TYPING_STYLES = ['lines', 'words'] as const;
+export const TYPING_STYLES = ['lines', 'words', 'race'] as const;
 export type TypingStyle = (typeof TYPING_STYLES)[number];
-export const STYLE_LABELS: Record<TypingStyle, string> = { lines: 'Lines', words: 'Word box' };
+export const STYLE_LABELS: Record<TypingStyle, string> = { lines: 'Lines', words: 'Word box', race: 'Race' };
 
 export const LINE_LEVELS = [1, 2, 3] as const;
 export type LineLevel = (typeof LINE_LEVELS)[number];
@@ -92,6 +92,8 @@ export interface PluginSettings {
 	typingStyle: TypingStyle;
 	/** Lines of words the word box shows. */
 	wordBoxLines: number;
+	/** Speed of the race's pace marker in words per minute; 0 uses your average from earlier races. */
+	racePaceWpm: number;
 	/** Recall level in line mode: 1 copy, 2 fade, 3 hint. */
 	level: LineLevel;
 	/** Most chunks in a "practise due" session. */
@@ -140,6 +142,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	queueMirror: false,
 	typingStyle: 'lines',
 	wordBoxLines: 3,
+	racePaceWpm: 0,
 	level: 1,
 	dueSessionChunks: 20,
 	queueView: DEFAULT_QUEUE_VIEW,
@@ -239,6 +242,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		queueMirror: bool(source.queueMirror, d.queueMirror),
 		typingStyle: TYPING_STYLES.find((t) => t === source.typingStyle) ?? d.typingStyle,
 		wordBoxLines: whole(source.wordBoxLines, 2, 5, d.wordBoxLines),
+		racePaceWpm: whole(source.racePaceWpm, 0, 300, d.racePaceWpm),
 		level: LINE_LEVELS.find((l) => l === source.level) ?? d.level,
 		dueSessionChunks: whole(source.dueSessionChunks, 5, 100, d.dueSessionChunks),
 		queueView: normaliseView(source.queueView),

@@ -159,8 +159,13 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: 'Style',
-						desc: 'Lines shows a few lines at a time. Word box shows a block of words and commits each word when you press space.',
+						desc: 'Lines shows a few lines at a time. Word box shows a block of words and commits each word when you press space. Race shows a paragraph and a lane with a pace marker, and a word must be right before the space moves you on.',
 						control: { type: 'dropdown', key: 'typingStyle', options: STYLE_LABELS },
+					},
+					{
+						name: 'Race pace marker',
+						desc: 'The speed, in words per minute, of the marker you race against in the Race style. 0 uses your average from earlier races (40 until you have some).',
+						control: { type: 'number', key: 'racePaceWpm', min: 0, max: 300, step: 5 },
 					},
 					{
 						name: 'Lines in the word box',

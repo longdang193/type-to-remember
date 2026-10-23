@@ -1,6 +1,6 @@
 /** Fixed contracts between layers (see initial-details/05-data-contracts.md). */
 
-export type Mode = 'line' | 'words' | 'inline' | 'chat';
+export type Mode = 'line' | 'words' | 'race' | 'inline' | 'chat';
 export type Level = 1 | 2 | 3 | 4 | 5;
 export type WpmKind = 'live' | 'estimated';
 export type Source = 'note' | 'multi' | 'random';

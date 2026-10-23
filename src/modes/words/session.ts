@@ -15,6 +15,13 @@ export interface WordSessionConfig {
 	/** Minutes after midnight at which a new day starts. */
 	dayStartsAt: number;
 	source: Source;
+	/**
+	 * Race rules: a space commits a word only when it is exactly right, so a mistake has to be fixed before
+	 * you move on. Backspace always works.
+	 */
+	strict?: boolean;
+	/** What the summary calls this mode. Defaults to the word box. */
+	mode?: 'words' | 'race';
 }
 
 export interface WordSnapshot extends TypingSnapshot {
@@ -26,6 +33,12 @@ export interface WordSnapshot extends TypingSnapshot {
 	typed: string;
 	/** How each word of the chunk went so far. */
 	states: WordState[];
+	/** Seconds spent on this chunk so far (active time). */
+	chunkSeconds: number;
+	/** Characters in the chunk's text, words and the spaces between them. */
+	chunkChars: number;
+	/** How far through those characters you are: finished words and their spaces, plus the right letters of the current word. */
+	progressChars: number;
 }
 
 export type WordSession = TypingSession<WordSnapshot>;
@@ -69,6 +82,18 @@ function newRun(chunk: Chunk, activeAtStart: number): WordRun {
 		mistakes: new Map<string, number>(),
 		activeAtStart,
 	};
+}
+
+/** Characters of the chunk that are done: finished words with their spaces, plus the right letters typed of the current word. */
+function progressOf(r: WordRun): number {
+	let chars = 0;
+	for (let i = 0; i < r.index; i++) chars += Array.from(r.words[i] ?? '').length + 1;
+	const expected = Array.from(r.words[r.index] ?? '');
+	for (let i = 0; i < r.typed.length && i < expected.length; i++) {
+		if (r.typed[i] !== expected[i]) break;
+		chars += 1;
+	}
+	return chars;
 }
 
 const plain = (word: string): string => word.toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
@@ -129,10 +154,16 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 		return { chars, correctChars, keystrokes, correct };
 	};
 
+	const isRight = (expected: string, typedWord: string): boolean => {
+		const e = Array.from(expected);
+		const t = Array.from(typedWord);
+		return e.length === t.length && e.every((ch, i) => charsMatch(ch, t[i] ?? '', config.match));
+	};
+
 	/** Settle the word being typed: it is right or wrong, and the next word is up. */
 	const commit = (r: WordRun, typedWord: string): void => {
 		const expected = r.words[r.index] ?? '';
-		const right = Array.from(expected).length === Array.from(typedWord).length && Array.from(expected).every((ch, i) => charsMatch(ch, Array.from(typedWord)[i] ?? '', config.match));
+		const right = isRight(expected, typedWord);
 		r.states[r.index] = right ? 'correct' : 'wrong';
 		if (right) r.correctChars += Array.from(expected).length + (r.index < r.words.length - 1 ? 1 : 0);
 		if (r.wordErrors > 0 || !right) {
@@ -175,7 +206,7 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 		const isExtension = next.length > prev.length && prev.every((ch, i) => ch === next[i]);
 		const isTruncation = next.length < prev.length && next.every((ch, i) => ch === prev[i]);
 		if (isTruncation) {
-			if (config.match.backspace) r.typed = next;
+			if (config.match.backspace || config.strict) r.typed = next;
 			return;
 		}
 		const unchanged = next.length === prev.length && prev.every((ch, i) => ch === next[i]);
@@ -192,13 +223,20 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 		}
 		r.typed = next;
 
+		const word = r.words[r.index] ?? '';
 		if (space > 0) {
+			if (config.strict && !isRight(word, next.join(''))) {
+				// Race rules: the word is not right yet, so the space is a mistake and nothing moves on.
+				r.keystrokes += 1;
+				r.errors += 1;
+				return;
+			}
 			// The space itself is a keystroke, and a right one.
 			r.keystrokes += 1;
 			r.correct += 1;
 			commit(r, next.join(''));
 		} else if (r.index === r.words.length - 1 && next.length >= expected.length) {
-			commit(r, next.join(''));
+			if (!config.strict || isRight(word, next.join(''))) commit(r, next.join(''));
 		}
 		checkLimits();
 	};
@@ -224,6 +262,9 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 			wordIndex: current?.index ?? 0,
 			typed: current?.typed.join('') ?? '',
 			states: current?.states.slice() ?? [],
+			chunkSeconds: current ? Math.max(0, activeMs - current.activeAtStart) / 1000 : 0,
+			chunkChars: current ? current.words.join(' ').length : 0,
+			progressChars: current ? progressOf(current) : 0,
 		};
 	};
 
@@ -261,7 +302,7 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 			startedAt: toLocalIso(startDate, deps.tzOffsetMinutes(startDate)),
 			endedAt: toLocalIso(endDate, deps.tzOffsetMinutes(endDate)),
 			dayKey: dayKey(startDate, config.dayStartsAt, deps.tzOffsetMinutes(startDate)),
-			mode: 'words',
+			mode: config.mode ?? 'words',
 			level: 1,
 			preset: presetName(config.preset),
 			activeSeconds: seconds,
@@ -279,7 +320,7 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 	};
 
 	return {
-		style: 'words',
+		style: config.mode ?? 'words',
 		snapshot,
 		typed,
 		pause(): void {

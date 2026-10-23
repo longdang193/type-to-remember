@@ -1381,3 +1381,57 @@
 .ttr-practice .ttr-input.ttr-word-input:focus {
 	border-color: var(--interactive-accent);
 }
+
+/* Race style: a lane with you and the pace marker, and a flowing paragraph */
+.ttr-race-lane {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-2-2);
+	margin-bottom: var(--size-4-2);
+}
+
+.ttr-race-track {
+	position: relative;
+	height: 6px;
+	background: var(--background-modifier-border);
+	border-radius: 999px;
+}
+
+.ttr-race-marker {
+	position: absolute;
+	top: 50%;
+	left: var(--ttr-race-at, 0%);
+	width: 12px;
+	height: 12px;
+	border-radius: 50%;
+	transform: translate(-50%, -50%);
+	transition: left 200ms linear;
+}
+
+.ttr-race-you {
+	z-index: 1;
+	background: var(--interactive-accent);
+}
+
+.ttr-race-pace {
+	background: var(--text-muted);
+	opacity: 0.6;
+}
+
+.ttr-race-labels {
+	display: flex;
+	justify-content: space-between;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+/* The paragraph is not boxed: it reads as text. */
+.ttr-racetext {
+	background: transparent;
+	border-color: transparent;
+	padding: 0;
+}
+
+.ttr-practice .ttr-input.ttr-word-input.is-blocked {
+	border-color: var(--text-error);
+}

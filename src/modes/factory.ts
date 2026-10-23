@@ -24,5 +24,8 @@ export function createTypingSession(style: TypingStyle, chunks: Chunk[], base: S
 			return createLineSession(chunks, { ...base, layout: { kind: 'words' } }, deps);
 		case 'words':
 			return createWordSession(chunks, { preset: base.preset, match: base.match, thresholds: base.thresholds, dayStartsAt: base.dayStartsAt, source: base.source }, deps);
+		case 'race':
+			// Race rules: a word has to be right before the space moves you on.
+			return createWordSession(chunks, { preset: base.preset, match: base.match, thresholds: base.thresholds, dayStartsAt: base.dayStartsAt, source: base.source, strict: true, mode: 'race' }, deps);
 	}
 }

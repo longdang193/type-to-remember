@@ -1,34 +1,50 @@
 import { evaluateLine } from '../../core/match/match';
+import { paceProgress } from '../../core/race/pace';
 import type { PluginSettings } from '../../core/settings';
 import type { WordSession, WordSnapshot } from '../../modes/words/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
 import type { Stage, StageHost } from './stage';
 
+export type WordVariant = 'box' | 'race';
+
+/** Lines of text the race shows; it is a paragraph, so it gets more room than the word box. */
+const RACE_LINES = 6;
+
 function isWordSession(session: TypingSession | null): session is WordSession {
-	return session !== null && session.style === 'words';
+	return session !== null && (session.style === 'words' || session.style === 'race');
 }
 
 /**
- * The word box (10FastFingers style): a block of words with the current one highlighted, and one
- * input beneath it. A space commits a word, right or wrong. The box shows a few lines and scrolls so
- * the line you are on is always the first.
+ * Two styles that share one way of typing: the chunk's words, one input, a space commits a word.
+ * "box" is the word box (10FastFingers style): a boxed block of words, a wrong word is committed and
+ * marked. "race" (TypeRacer style) shows a flowing paragraph with a lane above it, you against a pace
+ * marker, and a word must be right before the space moves you on.
  */
 export class WordStage implements Stage {
-	readonly layoutKeys: readonly (keyof PluginSettings)[] = ['wordBoxLines'];
+	readonly layoutKeys: readonly (keyof PluginSettings)[];
 
 	private root: HTMLElement | null = null;
 	private boxEl: HTMLElement | null = null;
 	private wordEls: HTMLElement[] = [];
 	private input: HTMLInputElement | null = null;
+	private youEl: HTMLElement | null = null;
+	private paceEl: HTMLElement | null = null;
+	private youLabel: HTMLElement | null = null;
 	private renderedKey = '';
 	private renderedLines = 0;
+	private lastIndex = -1;
 
-	constructor(private readonly host: StageHost) {}
+	constructor(
+		private readonly host: StageHost,
+		private readonly variant: WordVariant,
+	) {
+		this.layoutKeys = variant === 'box' ? ['wordBoxLines'] : [];
+	}
 
 	mount(host: HTMLElement): void {
-		this.root = host.createDiv({ cls: 'ttr-wordstage' });
-		// This style reads in a fixed column, not the full pane.
+		this.root = host.createDiv({ cls: this.variant === 'race' ? 'ttr-wordstage ttr-race' : 'ttr-wordstage' });
+		// These styles read in a fixed column, not the full pane.
 		this.host.column()?.removeClass('ttr-fit');
 	}
 
@@ -43,6 +59,10 @@ export class WordStage implements Stage {
 
 	private key(snap: WordSnapshot): string {
 		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunksDone}`;
+	}
+
+	private lines(): number {
+		return this.variant === 'race' ? RACE_LINES : this.host.settings().wordBoxLines;
 	}
 
 	ownsInput(target: EventTarget | null): boolean {
@@ -68,9 +88,15 @@ export class WordStage implements Stage {
 			this.render();
 			return;
 		}
-		// A committed word empties the input; a rejected edit puts the old text back.
+		// A committed word empties the input; a rejected edit or space puts the old text back.
 		if (this.input && this.input.value !== snap.typed) this.input.value = snap.typed;
 		this.update(snap);
+	}
+
+	/** The clock moved: the pace marker is the only thing that changes by itself. */
+	tick(): void {
+		const snap = this.words()?.snapshot();
+		if (snap && this.variant === 'race') this.updateLane(snap);
 	}
 
 	syncIfStale(): void {
@@ -79,7 +105,7 @@ export class WordStage implements Stage {
 	}
 
 	relayout(settingsChanged: boolean): boolean {
-		if (settingsChanged && this.host.settings().wordBoxLines !== this.renderedLines) {
+		if (settingsChanged && this.variant === 'box' && this.host.settings().wordBoxLines !== this.renderedLines) {
 			this.render();
 			return true;
 		}
@@ -103,15 +129,17 @@ export class WordStage implements Stage {
 		const root = this.root;
 		if (!session || !root) return;
 		const snap = session.snapshot();
-		const lines = this.host.settings().wordBoxLines;
+		const lines = this.lines();
 		this.renderedKey = this.key(snap);
 		this.renderedLines = lines;
 		root.empty();
 		this.wordEls = [];
+		this.lastIndex = -1;
 
+		if (this.variant === 'race') this.renderLane(root);
 		if (snap.chunk) this.host.renderChunkOrigin(root, snap.chunk);
 
-		const box = root.createDiv({ cls: 'ttr-wordbox' });
+		const box = root.createDiv({ cls: this.variant === 'race' ? 'ttr-wordbox ttr-racetext' : 'ttr-wordbox' });
 		box.setCssProps({ '--ttr-word-lines': String(lines) });
 		this.boxEl = box;
 		snap.words.forEach((word, i) => {
@@ -138,9 +166,32 @@ export class WordStage implements Stage {
 		this.scrollToCurrent(snap.wordIndex);
 	}
 
+	/** The lane: a track with you and the pace marker on it. */
+	private renderLane(root: HTMLElement): void {
+		const lane = root.createDiv({ cls: 'ttr-race-lane' });
+		const track = lane.createDiv({ cls: 'ttr-race-track' });
+		this.paceEl = track.createDiv({ cls: 'ttr-race-marker ttr-race-pace' });
+		this.youEl = track.createDiv({ cls: 'ttr-race-marker ttr-race-you' });
+		const labels = lane.createDiv({ cls: 'ttr-race-labels' });
+		this.youLabel = labels.createSpan({ text: 'You' });
+		labels.createSpan({ cls: 'ttr-race-pace-label', text: `Pace marker ${Math.round(this.host.pace())} wpm` });
+	}
+
+	private updateLane(snap: WordSnapshot): void {
+		const you = snap.chunkChars > 0 ? Math.min(1, snap.progressChars / snap.chunkChars) : 0;
+		const pace = paceProgress(this.host.pace(), snap.chunkSeconds, snap.chunkChars);
+		this.youEl?.setCssProps({ '--ttr-race-at': `${(you * 100).toFixed(2)}%` });
+		this.paceEl?.setCssProps({ '--ttr-race-at': `${(pace * 100).toFixed(2)}%` });
+		if (this.youLabel) {
+			const gap = you - pace;
+			this.youLabel.setText(snap.phase === 'ready' ? 'You' : gap >= 0 ? 'You, ahead' : 'You, behind');
+		}
+	}
+
 	/** Colour every word by how it went, and the current word letter by letter. */
 	private update(snap: WordSnapshot): void {
 		const match = this.host.matchOptions();
+		let blocked = false;
 		this.wordEls.forEach((el, i) => {
 			const state = snap.states[i] ?? 'pending';
 			el.toggleClass('is-correct', state === 'correct');
@@ -152,6 +203,7 @@ export class WordStage implements Stage {
 			if (current) {
 				const word = snap.words[i] ?? '';
 				const states = evaluateLine(word, snap.typed, match);
+				blocked = Array.from(snap.typed).length > 0 && (states.slice(0, Array.from(snap.typed).length).includes('wrong') || Array.from(snap.typed).length > Array.from(word).length);
 				text.empty();
 				Array.from(word).forEach((ch, k) => {
 					const s = states[k] ?? 'pending';
@@ -165,13 +217,14 @@ export class WordStage implements Stage {
 				text.setText(snap.words[i] ?? '');
 			}
 		});
+		// In a race a mistake blocks the space, so the input says so.
+		this.input?.toggleClass('is-blocked', this.variant === 'race' && blocked);
+		if (this.variant === 'race') this.updateLane(snap);
 		if (snap.wordIndex !== this.lastIndex) {
 			this.lastIndex = snap.wordIndex;
 			this.scrollToCurrent(snap.wordIndex);
 		}
 	}
-
-	private lastIndex = -1;
 
 	/** Scroll the box so the line of the current word comes first. */
 	private scrollToCurrent(index: number): void {

@@ -11,6 +11,8 @@ export interface StageHost {
 	column(): HTMLElement | null;
 	/** Draws where a chunk comes from (the note and section), in sessions over several notes. */
 	renderChunkOrigin(host: HTMLElement, chunk: Chunk): void;
+	/** Speed of the race's pace marker, in words per minute. */
+	pace(): number;
 	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */
 	afterRender(): void;
 }
@@ -31,6 +33,8 @@ export interface Stage {
 	typed(value: string): void;
 	/** Draw again if the session moved on without a keystroke here (a time limit, a restart). */
 	syncIfStale(): void;
+	/** The clock moved (about four times a second): update anything that changes with time. */
+	tick(): void;
 	focus(): void;
 	ownsInput(target: EventTarget | null): boolean;
 	setComposing(on: boolean): void;
