@@ -1,3 +1,5 @@
+import { DEFAULT_QUEUE_VIEW, normaliseView } from './queue/table';
+import type { QueueView } from './queue/table';
 import { normaliseChunks, normaliseFilter, normalisePresets } from './random/presets';
 import { DEFAULT_RANDOM_OPTIONS, RANDOM_MODES } from './random/types';
 import type { PoolFilter, RandomMode, RandomPreset } from './random/types';
@@ -86,6 +88,8 @@ export interface PluginSettings {
 	level: LineLevel;
 	/** Most chunks in a "practise due" session. */
 	dueSessionChunks: number;
+	/** How the Queue tab looks: list or table, sort, filters and columns. */
+	queueView: QueueView;
 	/** How random practice picks a note. */
 	randomMode: RandomMode;
 	/** Chunks per random session; 0 means one whole note. */
@@ -128,6 +132,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	queueMirror: false,
 	level: 1,
 	dueSessionChunks: 20,
+	queueView: DEFAULT_QUEUE_VIEW,
 	randomMode: DEFAULT_RANDOM_OPTIONS.mode,
 	randomChunks: DEFAULT_RANDOM_OPTIONS.chunks,
 	randomFilter: DEFAULT_RANDOM_OPTIONS.filter,
@@ -224,6 +229,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		queueMirror: bool(source.queueMirror, d.queueMirror),
 		level: LINE_LEVELS.find((l) => l === source.level) ?? d.level,
 		dueSessionChunks: whole(source.dueSessionChunks, 5, 100, d.dueSessionChunks),
+		queueView: normaliseView(source.queueView),
 		randomMode: RANDOM_MODES.find((m) => m === source.randomMode) ?? d.randomMode,
 		randomChunks: normaliseChunks(source.randomChunks, d.randomChunks),
 		randomFilter: normaliseFilter(source.randomFilter),

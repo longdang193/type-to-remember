@@ -84,3 +84,6 @@
 
 ## Phase 6 (spaced repetition, Fade and Hint)
 - 477 tests (grading boundaries, SM-2 ladder, replay order independence and 50,000-chunk speed, strength, due lists, level suggestions, hint text, session completed/level/recall, schedule weights, queue auto). Real app: a session moved to 5 days ago gave due 1, 4 days overdue, strength 59% (0.9^5); Practise due notes selects the chunk; Hint prompt shows first letters at full width; Fade fades typed letters and keeps mistakes; a Hint session saved level 3 with recall 0.993; a partial Fade session saved completed false and is ignored; strength bar and filters on the Practise tab. Not verified: queue auto and schedule-weighted random in the app, two devices, light/dark, Windows/Linux.
+
+## Queue table
+- 497 tests (rows, sorting, filtering, shift-sort, CSV, saved view). Real app with 40 queued notes: sorting both ways with aria-sort, shift-sort ranks, search, state filters (Scheduled 5 of 40, Overdue found the one overdue note), columns, bulk skip, bulk remove (property removed from the note, tags kept), view persisted across reload, search no longer lost to a refresh. Not verified: clipboard copy, themes, very large queues.

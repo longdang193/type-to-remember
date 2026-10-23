@@ -92,6 +92,9 @@ export default class TypeToRememberPlugin extends Plugin {
 						queue,
 						practise: (path) => void this.practiseQueued(path),
 						noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
+						app: this.app,
+						settings,
+						openNote: (path) => this.openNote(path),
 					},
 					random: { app: this.app, random, index, settings, surprise },
 					due: {

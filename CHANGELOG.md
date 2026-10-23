@@ -10,6 +10,12 @@
 - A running session pauses by itself when its tab or the window is hidden, so the timer only counts visible time.
 - New command "Start on current heading" (the section under the cursor, with its parents); starting over a running session shows a notice that the unfinished one was saved.
 
+### Queue table (owner request)
+- The Queue tab has a List/Table toggle. The table sorts by clicking headers (Shift adds a second sort; empty values always last; numbers inside names sort naturally), searches name, folder and tags, filters by state, shows or hides twelve columns, and acts on selected rows (Skip, Queue again, Remove from queue, the last being the explicit write to the note). "Copy as CSV" copies the rows shown. Sort, filters, search and columns are saved in `data.json` (`queueView`) and sync. First 500 rows, then "Show more".
+- Read only: no inline editing of `queue`, `queue_repeat` or `queue_due` from cells yet (possible follow-up).
+- Bug found in the real app and fixed: every settings save refreshed the queue, which rebuilt the table and dropped a search typed a moment earlier. The table now refreshes only its rows and keeps its controls, search, filters, sort and selection.
+- Not verified: clipboard copy in the app (the CSV text is unit tested), keyboard use of the headers, light and dark themes, a queue of thousands of notes.
+
 ### Phase 6: spaced repetition and recall levels
 - Schedule per chunk, derived by replaying the session history (no state file, nothing to merge across devices; replaces `chunk-state.json` in spec 05). SM-2 style scheduler behind a `Scheduler` interface; grading table from spec 08 (80, 92, 98 per cent; levels 1 and 2 cap at Good; recall score below 0.5 is Again). Ladder: Good 1 day, 3 days, then interval x ease; Hard x1.2 and ease -0.15; Easy x ease x1.3 and ease +0.15; Again back to 1 day, a lapse and ease -0.2 (minimum 1.3). One update per chunk per day, except an Again. Chunks never typed are new, not due.
 - `completed` flag on chunk results (only finished chunks are graded; sessions saved earlier count as completed). Sessions now record their real level, and a recall score at level 3.

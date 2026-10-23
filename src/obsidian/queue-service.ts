@@ -1,4 +1,6 @@
+import { getAllTags } from 'obsidian';
 import type { App, TFile } from 'obsidian';
+import type { QueueDetail } from '../core/queue/table';
 import { parseQueue } from '../core/queue/parse';
 import { flagAction } from '../core/queue/flags';
 import { computeQueue } from '../core/queue/state';
@@ -64,6 +66,35 @@ export class QueueService {
 	/** The note to practise next, if any. */
 	next(after?: string): QueueNote | null {
 		return this.notes.find((n) => n.state === 'waiting' && n.path !== after) ?? null;
+	}
+
+	/** What the table shows beyond the queue itself: tags, when and how often a note was finished, and its schedule. */
+	async details(): Promise<Map<string, QueueDetail>> {
+		const [events, resolve] = await Promise.all([this.log.loadAll(), this.aliases.resolver()]);
+		const view = this.spaced ? await this.spaced.view() : null;
+		const finished = new Map<string, number[]>();
+		for (const e of events) {
+			if (e.activity !== TYPING_ACTIVITY || e.kind !== 'finished') continue;
+			const path = resolve(e.path, e.at);
+			const list = finished.get(path) ?? [];
+			list.push(e.at);
+			finished.set(path, list);
+		}
+		const out = new Map<string, QueueDetail>();
+		for (const note of this.notes) {
+			const file = this.app.vault.getFileByPath(note.path);
+			const cache = file ? this.app.metadataCache.getFileCache(file) : null;
+			const times = finished.get(note.path) ?? [];
+			const strength = view?.strength.get(note.path);
+			out.set(note.path, {
+				tags: (cache ? (getAllTags(cache) ?? []) : []).map((tag) => tag.replace(/^#/, '')),
+				lastFinished: times.length > 0 ? Math.max(...times) : null,
+				timesFinished: times.length,
+				strength: strength && strength.learned > 0 ? strength.strength : null,
+				dueChunks: view ? view.due.filter((d) => d.notePath === note.path).length : null,
+			});
+		}
+		return out;
 	}
 
 	get(path: string): QueueNote | undefined {

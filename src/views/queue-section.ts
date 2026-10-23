@@ -2,13 +2,20 @@ import { setIcon } from 'obsidian';
 import type { QueueNote } from '../core/queue/types';
 import { count } from '../core/stats/format';
 import type { QueueService } from '../obsidian/queue-service';
+import type { SettingsStore } from '../storage/settings-store';
+import type { App } from 'obsidian';
+import { labelBy } from './a11y';
+import { QueueTable } from './queue-table';
+import type { QueueView } from '../core/queue/table';
 
 export interface QueueServices {
 	queue: QueueService;
 	/** Practise a whole note. */
 	practise(path: string): void;
-	/** Open the note's file. */
 	noteExists(path: string): boolean;
+	app: App;
+	settings: SettingsStore;
+	openNote(path: string): boolean;
 }
 
 const STATE_LABEL: Record<QueueNote['state'], string> = { waiting: 'To do', scheduled: 'Scheduled', resting: 'Resting', done: 'Done' };
@@ -18,6 +25,11 @@ export class QueueSection {
 	private readonly disposers: (() => void)[] = [];
 	private built = false;
 	private body: HTMLElement | null = null;
+	private table: QueueTable | null = null;
+	private tableHost: HTMLElement | null = null;
+	/** The view settings as last drawn, so the table's own saves do not redraw it. */
+	private shownView = '';
+	private token = 0;
 
 	constructor(
 		private readonly host: HTMLElement,
@@ -28,23 +40,64 @@ export class QueueSection {
 		if (!this.built) {
 			this.built = true;
 			this.body = this.host.createDiv({ cls: 'ttr-queue' });
-			this.disposers.push(this.services.queue.onChange(() => this.render()));
+			this.disposers.push(
+				this.services.queue.onChange(() => this.render(false)),
+				this.services.settings.subscribe((s) => {
+					if (JSON.stringify(s.queueView) !== this.shownView) this.render(true);
+				}),
+			);
 		}
 		this.services.queue.schedule(0);
-		this.render();
+		this.render(true);
 	}
 
 	destroy(): void {
 		for (const dispose of this.disposers) dispose();
 		this.disposers.length = 0;
+		this.table?.destroy();
 	}
 
-	private render(): void {
+	private saveView(view: QueueView): void {
+		this.shownView = JSON.stringify(view);
+		this.services.settings.update({ queueView: view }).catch((error: unknown) => console.error('[type-to-remember] could not save the queue view', error));
+	}
+
+	/** `rebuild` draws everything again; otherwise a table already on screen just gets fresh rows. */
+	private render(rebuild = true): void {
 		const body = this.body;
 		if (!body) return;
+		const wanted = this.services.settings.get().queueView;
+		if (!rebuild && wanted.mode === 'table' && this.table && this.tableHost?.isConnected && this.services.queue.queue.length > 0) {
+			const table = this.table;
+			const token = ++this.token;
+			void this.services.queue.details().then((details) => {
+				if (token === this.token) table.refresh(this.services.queue.queue, details);
+			});
+			return;
+		}
+		this.table?.destroy();
+		this.table = null;
+		this.tableHost = null;
 		body.empty();
 		const { queue } = this.services;
 		const notes = queue.queue;
+		const view = this.services.settings.get().queueView;
+		this.shownView = JSON.stringify(view);
+		if (notes.length > 0) this.renderModeToggle(body, view);
+		if (notes.length > 0 && view.mode === 'table') {
+			const host = body.createDiv({ cls: 'ttr-queue-table' });
+			this.tableHost = host;
+			const token = ++this.token;
+			void queue.details().then((details) => {
+				if (token !== this.token || !host.isConnected) return;
+				this.table = new QueueTable(
+					{ app: this.services.app, queue, practise: (path) => this.services.practise(path), openNote: (path) => this.services.openNote(path), saveView: (v) => this.saveView(v) },
+					view,
+				);
+				this.table.render(host, queue.queue, details, view);
+			});
+			return;
+		}
 		if (notes.length === 0) {
 			const box = body.createDiv({ cls: 'ttr-message' });
 			box.createEl('h4', { text: 'Your queue is empty' });
@@ -64,6 +117,21 @@ export class QueueSection {
 
 		const list = body.createDiv({ cls: 'ttr-queue-list' });
 		for (const note of notes) this.renderRow(list, note);
+	}
+
+	private renderModeToggle(body: HTMLElement, view: QueueView): void {
+		const row = body.createDiv({ cls: 'ttr-chip-row' });
+		const name = row.createSpan({ cls: 'ttr-chip-label', text: 'View' });
+		const group = row.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
+		labelBy(group, name);
+		for (const mode of ['list', 'table'] as const) {
+			const on = view.mode === mode;
+			const chip = group.createEl('button', { cls: on ? 'ttr-chip is-active' : 'ttr-chip', text: mode === 'list' ? 'List' : 'Table', attr: { 'aria-pressed': String(on) } });
+			chip.addEventListener('click', () => {
+				this.saveView({ ...view, mode });
+				this.render(true);
+			});
+		}
 	}
 
 	private renderRow(list: HTMLElement, note: QueueNote): void {

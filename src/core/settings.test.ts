@@ -200,3 +200,12 @@ describe('level and due-session settings', () => {
 		expect(normaliseSettings({ dueSessionChunks: 1 }).dueSessionChunks).toBe(5);
 	});
 });
+
+describe('queue view setting', () => {
+	it('defaults to the list and repairs bad saved data', () => {
+		expect(normaliseSettings({}).queueView.mode).toBe('list');
+		const view = normaliseSettings({ queueView: { mode: 'table', sort: [{ column: 'order', dir: 'asc' }], states: ['done', 'bogus'], search: 'x', hidden: ['tags'] } }).queueView;
+		expect(view).toEqual({ mode: 'table', sort: [{ column: 'order', dir: 'asc' }], states: ['done'], search: 'x', hidden: ['tags'] });
+		expect(normaliseSettings({ queueView: 'nope' }).queueView.mode).toBe('list');
+	});
+});
