@@ -69,6 +69,8 @@ export class PracticeView extends ItemView {
 	private session: LineSession | null = null;
 	private saved = false;
 	private composing = false;
+	/** The typed text drawn over the real input, so a typed space shows as a dot like the prompt's. */
+	private typedEl: HTMLElement | null = null;
 	private startToken = 0;
 	/** The recall level this session runs at; fixed when it starts. */
 	private level: LineLevel = 1;
@@ -168,9 +170,12 @@ export class PracticeView extends ItemView {
 		this.registerDomEvent(this.contentEl, 'keydown', (ev) => this.onKeydown(ev));
 		this.registerDomEvent(this.contentEl, 'compositionstart', () => {
 			this.composing = true;
+			// While an input method is composing, show the input's own text: the drawn copy only knows finished characters.
+			this.input?.addClass('ttr-composing');
 		});
 		this.registerDomEvent(this.contentEl, 'compositionend', (ev) => {
 			this.composing = false;
+			this.input?.removeClass('ttr-composing');
 			this.onInput(ev);
 		});
 		this.registerDomEvent(this.contentEl, 'click', (ev) => {
@@ -533,6 +538,7 @@ export class PracticeView extends ItemView {
 		linesEl.empty();
 		this.promptSpans = [];
 		this.input = null;
+		this.typedEl = null;
 		let activeChars = 0;
 		let activeRow: HTMLElement | null = null;
 
@@ -569,7 +575,8 @@ export class PracticeView extends ItemView {
 		const host = position === 'below' ? linesEl.createDiv({ cls: 'ttr-input-dock' }) : activeRow;
 		if (host) {
 			host.setCssProps({ '--ttr-line-chars': String(activeChars) });
-			this.input = host.createEl('input', {
+			const wrap = host.createDiv({ cls: 'ttr-input-wrap' });
+			this.input = wrap.createEl('input', {
 				cls: 'ttr-input',
 				attr: {
 					type: 'text',
@@ -578,6 +585,7 @@ export class PracticeView extends ItemView {
 					autocapitalize: 'off',
 				},
 			});
+			this.typedEl = wrap.createDiv({ cls: 'ttr-typed', attr: { 'aria-hidden': 'true' } });
 			labelWithHiddenText(this.input, 'Type the active line');
 			this.input.value = snap.typed;
 			this.input.disabled = snap.phase === 'paused';
@@ -601,6 +609,19 @@ export class PracticeView extends ItemView {
 			span.toggleClass('ttr-pending', state === 'pending');
 			// Fade: letters you have typed correctly fade away; a mistake stays in view.
 			span.toggleClass('ttr-faded', this.level === 2 && state === 'correct');
+		});
+		this.renderTyped(snap.typed, states);
+	}
+
+	/** Draw what has been typed over the input: a space is a dot, and a mistake is in the error colour. */
+	private renderTyped(typed: string, states: readonly string[]): void {
+		const el = this.typedEl;
+		if (!el) return;
+		el.empty();
+		Array.from(typed).forEach((ch, i) => {
+			const cls = ['ttr-char', states[i] === 'wrong' ? 'ttr-wrong' : 'ttr-correct'];
+			if (ch === ' ') cls.push('ttr-space');
+			el.createSpan({ cls: cls.join(' '), text: ch });
 		});
 	}
 

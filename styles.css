@@ -212,22 +212,52 @@
 }
 
 /* Two classes, so Obsidian's own text-input styling (font, padding, height) does not win. */
-.ttr-practice .ttr-input {
-	/* As wide as the prompt line: its characters, plus the same padding and border as the prompt. */
+/* The input is invisible text over a drawn copy (.ttr-typed), which can draw a typed space as a dot. */
+.ttr-input-wrap {
+	position: relative;
 	width: calc(var(--ttr-line-chars, 1) * 1ch + 2 * var(--size-4-2) + 2px);
 	max-width: 100%;
-	box-sizing: border-box;
 	margin-top: var(--size-4-1);
+}
+
+.ttr-practice .ttr-input {
+	/* As wide as the prompt line: its characters, plus the same padding and border as the prompt. */
+	width: 100%;
+	box-sizing: border-box;
+	margin: 0;
 	height: auto;
 	padding: 0 var(--size-4-2);
 	font-family: var(--font-monospace);
 	font-size: var(--font-text-size);
 	line-height: var(--line-height-normal);
-	color: var(--text-normal);
+	color: transparent;
 	caret-color: var(--text-accent);
 	background-color: var(--background-secondary);
 	border: 1px solid transparent;
 	border-radius: var(--radius-s);
+}
+
+.ttr-typed {
+	position: absolute;
+	inset: 0;
+	box-sizing: border-box;
+	padding: 0 var(--size-4-2);
+	border: 1px solid transparent;
+	overflow: hidden;
+	font-family: var(--font-monospace);
+	font-size: var(--font-text-size);
+	line-height: var(--line-height-normal);
+	white-space: pre;
+	pointer-events: none;
+}
+
+/* While an input method is composing, the input shows its own text and the copy steps aside. */
+.ttr-practice .ttr-input.ttr-composing {
+	color: var(--text-normal);
+}
+
+.ttr-input.ttr-composing + .ttr-typed {
+	visibility: hidden;
 }
 
 .ttr-practice .ttr-input:focus {
