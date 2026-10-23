@@ -117,7 +117,7 @@ export class QueueSection {
 		const parts = [`${waiting} to do`];
 		const later = notes.filter((n) => n.state === 'scheduled' || n.state === 'resting').length;
 		if (later > 0) parts.push(`${later} later`);
-		if (view.mode === 'list' && next) parts.push(`next: ${baseName(next.path)}`);
+		if (next) parts.push(`next: ${baseName(next.path)}`);
 		bar.createDiv({ cls: 'ttr-topbar-summary', text: parts.join(' \u00b7 ') });
 
 		const right = bar.createDiv({ cls: 'ttr-topbar-right' });
@@ -131,11 +131,10 @@ export class QueueSection {
 				this.render(true);
 			});
 		}
-		if (view.mode === 'list') {
-			const start = right.createEl('button', { cls: 'mod-cta', text: 'Practise next' });
-			start.disabled = !next;
-			start.addEventListener('click', () => next && this.services.practise(next.path));
-		}
+		// The main action sits in front of both views.
+		const start = right.createEl('button', { cls: 'mod-cta', text: 'Practise next' });
+		start.disabled = !next;
+		start.addEventListener('click', () => next && this.services.practise(next.path));
 	}
 
 	private renderRow(list: HTMLElement, note: QueueNote): void {

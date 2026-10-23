@@ -18,6 +18,12 @@
 - Practice view: the options bar is one quiet line while typing ("No limit · Copy") with the "Pause to change options" hint hidden; the typing line has a softer fill and an accent border on focus instead of a ring.
 - Contrast: hints, row labels and footers use `--text-muted` instead of `--text-faint`.
 - Follow-up after seeing the redesign in the owner's own vault: all four home tabs now share one page width (the Practise tab used to be wider, so the tab bar jumped when switching); Practise is rebuilt to the same shape as Queue (top bar with the selection summary and "Practise selected", then one toolbar, then a full-width list; the old side column is gone); the Queue table's columns popover closes on an outside click or Escape; the focused tree row uses a soft tint instead of a heavy outline.
+- Queue page audit (owner report: the table showed an always-on list and hid content). Found with computed styles at three window widths, and fixed:
+  1. The columns popover was always visible: its `display: flex` came later in the stylesheet than `.ttr-hidden`, so the hidden class had no effect (my earlier test only checked the class). `.ttr-hidden` now wins everywhere.
+  2. "Practise next" only existed in list mode; it is now in front of both List and Table, and the summary names the next note in both.
+  3. The hidden "Select ..." labels sat directly inside table rows, which the browser turns into an extra invisible column: about 98 px of gap before the note names, and broken sticky columns. They are inside their cells now.
+  4. On a narrow pane the table was wider than its area with no cue; the checkbox, note name and play button now stay in view while it scrolls sideways.
+  5. A "12 notes" line repeated the summary; it now only appears when a filter hides some notes ("Showing 5 of 12 notes"). Empty cells show a quiet dash.
 - Not done yet: a formal accessibility review of the new styles, documenting the tokens, narrow-width (phone-style) checks, and the heatmap and results screens, which were left as they were.
 
 ### Queue table (owner request)

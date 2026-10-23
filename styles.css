@@ -249,8 +249,9 @@
 	background-color: var(--background-secondary);
 }
 
+/* Wins over any later display rule, so a hidden element is never left showing. */
 .ttr-hidden {
-	display: none;
+	display: none !important;
 }
 
 .ttr-actions {
@@ -1155,12 +1156,42 @@
 }
 
 .ttr-table-check {
-	width: 1%;
+	width: 2.25rem;
+	min-width: 2.25rem;
 }
 
 .ttr-table-actions {
 	width: 1%;
 	text-align: right;
+}
+
+/* On a narrow pane the table scrolls sideways, but the checkbox, the note's name and the play button stay put. */
+.ttr-table th.ttr-table-check,
+.ttr-table td.ttr-table-check,
+.ttr-table tr > :nth-child(2),
+.ttr-table th.ttr-table-actions,
+.ttr-table td.ttr-table-actions {
+	position: sticky;
+	z-index: 1;
+	background: var(--background-primary);
+}
+
+.ttr-table th.ttr-table-check,
+.ttr-table td.ttr-table-check {
+	left: 0;
+}
+
+.ttr-table tr > :nth-child(2) {
+	left: 2.25rem;
+}
+
+.ttr-table th.ttr-table-actions,
+.ttr-table td.ttr-table-actions {
+	right: 0;
+}
+
+.ttr-table tr.is-selected td {
+	background: var(--background-modifier-hover);
 }
 
 .ttr-ui .ttr-table button.ttr-table-sort,
@@ -1207,4 +1238,8 @@
 	max-width: 18rem;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+.ttr-cell-empty {
+	color: var(--text-faint);
 }

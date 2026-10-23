@@ -184,7 +184,8 @@ export class QueueTable {
 		if (!host) return;
 		host.empty();
 		const rows = this.visibleRows();
-		this.countEl?.setText(rows.length === this.rows.length ? count(rows.length, 'note') : `${rows.length} of ${count(this.rows.length, 'note')}`);
+		// The summary above already says how many notes are queued; only say more when a filter hides some.
+		this.countEl?.setText(rows.length === this.rows.length ? '' : `Showing ${rows.length} of ${count(this.rows.length, 'note')}`);
 		this.renderBulk();
 		if (rows.length === 0) {
 			host.createDiv({ cls: 'ttr-message', text: this.rows.length === 0 ? 'Nothing is queued.' : 'No notes match. Change the search or the filters.' });
@@ -194,10 +195,12 @@ export class QueueTable {
 		const columns = visibleColumns(this.view);
 		const table = host.createEl('table', { cls: 'ttr-table' });
 		const head = table.createEl('thead').createEl('tr');
-		const all = head.createEl('th', { cls: 'ttr-table-check' }).createEl('input', { attr: { type: 'checkbox' } });
+		const allCell = head.createEl('th', { cls: 'ttr-table-check' });
+		const all = allCell.createEl('input', { attr: { type: 'checkbox' } });
 		const shown = rows.slice(0, this.limit);
 		all.checked = shown.length > 0 && shown.every((r) => this.selected.has(r.path));
-		labelBy(all, head.createSpan({ cls: 'ttr-sr-only', text: 'Select all shown' }));
+		// The hidden label goes inside the cell: a stray element directly in a row becomes an extra, invisible column.
+		labelBy(all, allCell.createSpan({ cls: 'ttr-sr-only', text: 'Select all shown' }));
 		all.addEventListener('change', () => {
 			for (const r of shown) {
 				if (all.checked) this.selected.add(r.path);
@@ -236,9 +239,10 @@ export class QueueTable {
 
 	private renderRow(body: HTMLElement, row: TableRow, columns: readonly ColumnId[]): void {
 		const tr = body.createEl('tr', { cls: this.selected.has(row.path) ? 'is-selected' : '' });
-		const box = tr.createEl('td', { cls: 'ttr-table-check' }).createEl('input', { attr: { type: 'checkbox' } });
+		const checkCell = tr.createEl('td', { cls: 'ttr-table-check' });
+		const box = checkCell.createEl('input', { attr: { type: 'checkbox' } });
 		box.checked = this.selected.has(row.path);
-		labelBy(box, tr.createSpan({ cls: 'ttr-sr-only', text: `Select ${row.name}` }));
+		labelBy(box, checkCell.createSpan({ cls: 'ttr-sr-only', text: `Select ${row.name}` }));
 		box.addEventListener('change', () => {
 			if (box.checked) this.selected.add(row.path);
 			else this.selected.delete(row.path);
@@ -255,6 +259,9 @@ export class QueueTable {
 				});
 			} else if (column === 'state') {
 				td.createSpan({ cls: 'ttr-badge', text });
+			} else if (text === '') {
+				// An empty cell shows a quiet dash, so a blank reads as "nothing here" and not as missing content.
+				td.createSpan({ cls: 'ttr-cell-empty', text: '\u2013', attr: { 'aria-hidden': 'true' } });
 			} else {
 				td.setText(text);
 			}
