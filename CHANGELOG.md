@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Room at the bottom of the home page (owner report)
+- The last card (Weak keys) ran to the edge of the pane, under Obsidian's status bar, and could not be scrolled clear. The home page column is now as tall as its content, with extra padding below it, so the end of the page scrolls into view on every tab. Measured in the real app: about 20 px between the last card and the status bar at the end of the scroll.
+
 ### Overview order (owner request)
 - The calendar now leads the Overview: streak cards, the heatmap and its day panel, then Due today, Queue and Weak keys.
 

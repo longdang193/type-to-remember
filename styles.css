@@ -470,7 +470,10 @@
 .ttr-dashboard {
 	display: flex;
 	justify-content: center;
-	padding: var(--size-4-8) var(--size-4-4);
+	/* The column is as tall as its content, so the padding below it is part of what scrolls. */
+	align-items: flex-start;
+	/* Extra room at the bottom, so the last card clears Obsidian's status bar when scrolled to the end. */
+	padding: var(--size-4-8) var(--size-4-4) calc(var(--size-4-8) + 4rem);
 }
 
 .ttr-dash-column {
