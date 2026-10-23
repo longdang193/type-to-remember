@@ -173,7 +173,6 @@ export class DashboardView extends ItemView {
 			this.randomSection ??= new RandomSection(this.randomEl, this.services.random);
 			this.randomSection.show();
 		}
-		this.column?.toggleClass('ttr-dash-wide', section === 'practise');
 		if (section === 'queue' && this.queueEl) {
 			this.queueSection ??= new QueueSection(this.queueEl, this.services.queue);
 			this.queueSection.show();

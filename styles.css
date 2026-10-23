@@ -424,7 +424,7 @@
 
 .ttr-dash-column {
 	width: 100%;
-	max-width: 56rem;
+	max-width: 60rem;
 }
 
 .ttr-strip {
@@ -654,69 +654,29 @@
 }
 
 /* Practise section of the home page */
-.ttr-dash-column.ttr-dash-wide {
-	max-width: 64rem;
-}
-
 .ttr-practise {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 16rem;
-	gap: var(--size-4-6);
-	height: calc(100vh - 12rem);
-	min-height: 20rem;
-}
-
-.ttr-practise-browse {
-	display: flex;
-	flex-direction: column;
-	gap: var(--size-4-2);
-	min-height: 0;
-}
-
-.ttr-practise-filters {
-	display: flex;
-	gap: var(--size-4-1);
-}
-
-.ttr-practise-hint {
-	margin: 0;
-	min-height: var(--font-ui-smaller);
-}
-
-.ttr-practise-tree {
-	position: relative;
-	flex: 1 1 auto;
-	min-height: 0;
-}
-
-.ttr-practise-side {
 	display: flex;
 	flex-direction: column;
 	gap: var(--size-4-3);
 }
 
-.ttr-practise-side h4 {
-	margin: 0;
-	font-size: var(--font-ui-medium);
-	font-weight: var(--font-medium);
-	color: var(--text-muted);
+/* One toolbar style for the list tabs: the search, then the filter chips. */
+.ttr-toolbar {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-3);
 }
 
-.ttr-practise-stats {
-	display: grid;
-	grid-template-columns: repeat(3, 1fr);
-	gap: var(--size-4-2);
+.ttr-practise-filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1);
 }
 
-@media (max-width: 40rem) {
-	.ttr-practise {
-		grid-template-columns: minmax(0, 1fr);
-		height: auto;
-	}
-
-	.ttr-practise-tree {
-		height: 24rem;
-	}
+.ttr-practise-tree {
+	position: relative;
+	height: calc(100vh - 18rem);
+	min-height: 16rem;
 }
 
 .ttr-tree {
@@ -757,9 +717,10 @@
 	white-space: nowrap;
 }
 
+/* The focused row is shown with a soft tint, not a heavy outline. */
 .ttr-tree-row:focus-visible {
-	outline: 2px solid var(--interactive-accent);
-	outline-offset: -2px;
+	outline: none;
+	background: var(--ttr-tint);
 }
 
 .ttr-tree-twisty {
@@ -898,7 +859,7 @@
 }
 
 /* Queue section of the home page */
-.ttr-queue-bar {
+.ttr-topbar {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -906,7 +867,7 @@
 	margin-bottom: var(--size-4-4);
 }
 
-.ttr-queue-summary {
+.ttr-topbar-summary {
 	min-width: 0;
 	overflow: hidden;
 	color: var(--text-muted);
@@ -915,7 +876,7 @@
 	white-space: nowrap;
 }
 
-.ttr-queue-bar-right {
+.ttr-topbar-right {
 	display: flex;
 	flex: none;
 	align-items: center;

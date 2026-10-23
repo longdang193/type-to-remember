@@ -36,6 +36,7 @@ export class QueueTable {
 	private tableHost: HTMLElement | null = null;
 	private bulkHost: HTMLElement | null = null;
 	private countEl: HTMLElement | null = null;
+	private closePopover: (() => void) | null = null;
 
 	constructor(
 		private readonly services: QueueTableServices,
@@ -46,6 +47,7 @@ export class QueueTable {
 
 	/** Stop, keeping a search typed a moment ago. */
 	destroy(): void {
+		this.closePopover?.();
 		if (this.searchTimer !== null) {
 			window.clearTimeout(this.searchTimer);
 			this.searchTimer = null;
@@ -103,7 +105,33 @@ export class QueueTable {
 		copy.addEventListener('click', () => void this.copyCsv());
 
 		const panel = tools.createDiv({ cls: 'ttr-popover ttr-table-columns ttr-hidden' });
-		columns.addEventListener('click', () => panel.toggleClass('ttr-hidden', !panel.hasClass('ttr-hidden')));
+		// The columns panel closes when you click anywhere else or press Escape.
+		const outside = (ev: Event): void => {
+			if (ev.target instanceof Node && (panel.contains(ev.target) || columns.contains(ev.target))) return;
+			close();
+		};
+		const onKey = (ev: KeyboardEvent): void => {
+			if (ev.key === 'Escape') close();
+		};
+		const close = (): void => {
+			panel.addClass('ttr-hidden');
+			columns.setAttribute('aria-expanded', 'false');
+			document.removeEventListener('mousedown', outside, true);
+			document.removeEventListener('keydown', onKey, true);
+			this.closePopover = null;
+		};
+		columns.setAttribute('aria-expanded', 'false');
+		columns.addEventListener('click', () => {
+			if (!panel.hasClass('ttr-hidden')) {
+				close();
+				return;
+			}
+			panel.removeClass('ttr-hidden');
+			columns.setAttribute('aria-expanded', 'true');
+			document.addEventListener('mousedown', outside, true);
+			document.addEventListener('keydown', onKey, true);
+			this.closePopover = close;
+		});
 		for (const id of COLUMN_IDS) {
 			const label = panel.createEl('label', { cls: 'ttr-toggle' });
 			const box = label.createEl('input', { attr: { type: 'checkbox' } });

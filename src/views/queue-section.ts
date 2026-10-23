@@ -112,15 +112,15 @@ export class QueueSection {
 
 	/** The top bar: a one-line summary on the left; the List/Table switch and the main action on the right. */
 	private renderBar(body: HTMLElement, view: QueueView, notes: readonly QueueNote[], next: QueueNote | null): void {
-		const bar = body.createDiv({ cls: 'ttr-queue-bar' });
+		const bar = body.createDiv({ cls: 'ttr-topbar' });
 		const waiting = notes.filter((n) => n.state === 'waiting').length;
 		const parts = [`${waiting} to do`];
 		const later = notes.filter((n) => n.state === 'scheduled' || n.state === 'resting').length;
 		if (later > 0) parts.push(`${later} later`);
 		if (view.mode === 'list' && next) parts.push(`next: ${baseName(next.path)}`);
-		bar.createDiv({ cls: 'ttr-queue-summary', text: parts.join(' \u00b7 ') });
+		bar.createDiv({ cls: 'ttr-topbar-summary', text: parts.join(' \u00b7 ') });
 
-		const right = bar.createDiv({ cls: 'ttr-queue-bar-right' });
+		const right = bar.createDiv({ cls: 'ttr-topbar-right' });
 		const switcher = right.createDiv({ cls: 'ttr-segmented', attr: { role: 'group' } });
 		labelBy(switcher, switcher.createSpan({ cls: 'ttr-sr-only', text: 'View' }));
 		for (const mode of ['list', 'table'] as const) {

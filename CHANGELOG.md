@@ -17,6 +17,7 @@
 - Random reads as a form (fixed label column, content up to 44rem). Home page content is narrower (56rem, 64rem for Practise).
 - Practice view: the options bar is one quiet line while typing ("No limit · Copy") with the "Pause to change options" hint hidden; the typing line has a softer fill and an accent border on focus instead of a ring.
 - Contrast: hints, row labels and footers use `--text-muted` instead of `--text-faint`.
+- Follow-up after seeing the redesign in the owner's own vault: all four home tabs now share one page width (the Practise tab used to be wider, so the tab bar jumped when switching); Practise is rebuilt to the same shape as Queue (top bar with the selection summary and "Practise selected", then one toolbar, then a full-width list; the old side column is gone); the Queue table's columns popover closes on an outside click or Escape; the focused tree row uses a soft tint instead of a heavy outline.
 - Not done yet: a formal accessibility review of the new styles, documenting the tokens, narrow-width (phone-style) checks, and the heatmap and results screens, which were left as they were.
 
 ### Queue table (owner request)

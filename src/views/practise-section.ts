@@ -57,13 +57,11 @@ export class PractiseSection {
 	private built = false;
 
 	private tree: VirtualTree | null = null;
-	private hintEl: HTMLElement | null = null;
+	private summaryEl: HTMLElement | null = null;
+	private loadingText = '';
 	private messageEl: HTMLElement | null = null;
 	private treeHost: HTMLElement | null = null;
 	private chipsEl: HTMLElement | null = null;
-	private notesStat: HTMLElement | null = null;
-	private chunksStat: HTMLElement | null = null;
-	private timeStat: HTMLElement | null = null;
 	private practiseBtn: HTMLButtonElement | null = null;
 	private clearBtn: HTMLButtonElement | null = null;
 
@@ -94,9 +92,21 @@ export class PractiseSection {
 	private build(): void {
 		this.built = true;
 		const wrap = this.host.createDiv({ cls: 'ttr-practise' });
-		const browse = wrap.createDiv({ cls: 'ttr-practise-browse' });
 
-		const search = browse.createDiv({ cls: 'search-input-container ttr-practise-search' });
+		// Same shape as the other tabs: a top bar (summary left, actions right), a toolbar, then the list.
+		const bar = wrap.createDiv({ cls: 'ttr-topbar' });
+		this.summaryEl = bar.createDiv({ cls: 'ttr-topbar-summary' });
+		const right = bar.createDiv({ cls: 'ttr-topbar-right' });
+		this.clearBtn = right.createEl('button', { text: 'Clear' });
+		this.practiseBtn = right.createEl('button', { cls: 'mod-cta', text: 'Practise selected' });
+		this.practiseBtn.addEventListener('click', () => this.practiseSelected());
+		this.clearBtn.addEventListener('click', () => {
+			this.selection.clear();
+			this.scheduleRefresh();
+		});
+
+		const toolbar = wrap.createDiv({ cls: 'ttr-toolbar' });
+		const search = toolbar.createDiv({ cls: 'search-input-container ttr-practise-search' });
 		const input = search.createEl('input', { attr: { type: 'search', placeholder: 'Search notes and headings', spellcheck: 'false' } });
 		input.addEventListener('input', () => {
 			if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
@@ -105,12 +115,11 @@ export class PractiseSection {
 				this.scheduleRefresh();
 			}, SEARCH_DEBOUNCE_MS);
 		});
+		toolbar.createSpan({ cls: 'ttr-sr-only', text: 'Filter notes', attr: { id: 'ttr-practise-filter-name' } });
+		this.chipsEl = toolbar.createDiv({ cls: 'ttr-practise-filters', attr: { role: 'group', 'aria-labelledby': 'ttr-practise-filter-name' } });
 
-		browse.createSpan({ cls: 'ttr-sr-only', text: 'Filter notes', attr: { id: 'ttr-practise-filter-name' } });
-		this.chipsEl = browse.createDiv({ cls: 'ttr-practise-filters', attr: { role: 'group', 'aria-labelledby': 'ttr-practise-filter-name' } });
-		this.hintEl = browse.createDiv({ cls: 'ttr-hint ttr-practise-hint' });
-		this.treeHost = browse.createDiv({ cls: 'ttr-practise-tree' });
-		this.messageEl = browse.createDiv({ cls: 'ttr-message ttr-hidden' });
+		this.treeHost = wrap.createDiv({ cls: 'ttr-practise-tree' });
+		this.messageEl = wrap.createDiv({ cls: 'ttr-message ttr-hidden' });
 		this.tree = new VirtualTree(
 			this.treeHost,
 			{
@@ -121,28 +130,6 @@ export class PractiseSection {
 			},
 			'Opted-in notes',
 		);
-
-		const side = wrap.createDiv({ cls: 'ttr-practise-side' });
-		side.createEl('h4', { text: 'Your selection' });
-		side.createDiv({ cls: 'ttr-hint', text: 'Tick notes or headings, or click one to practise it straight away.' });
-		const stats = side.createDiv({ cls: 'ttr-practise-stats' });
-		const stat = (label: string): HTMLElement => {
-			const cell = stats.createDiv({ cls: 'ttr-cell' });
-			const value = cell.createDiv({ cls: 'ttr-cell-value', text: '0' });
-			cell.createDiv({ cls: 'ttr-cell-label', text: label });
-			return value;
-		};
-		this.notesStat = stat('Notes');
-		this.chunksStat = stat('Chunks');
-		this.timeStat = stat('About');
-		const actions = side.createDiv({ cls: 'ttr-actions' });
-		this.practiseBtn = actions.createEl('button', { cls: 'mod-cta', text: 'Practise selected' });
-		this.clearBtn = actions.createEl('button', { text: 'Clear' });
-		this.practiseBtn.addEventListener('click', () => this.practiseSelected());
-		this.clearBtn.addEventListener('click', () => {
-			this.selection.clear();
-			this.scheduleRefresh();
-		});
 		this.renderChips();
 
 		const { index } = this.services;
@@ -232,7 +219,7 @@ export class PractiseSection {
 		this.tree?.setRows(rows);
 
 		const loading = index.loaded < index.total;
-		this.hintEl?.setText(loading ? `Loading ${index.loaded} of ${count(index.total, 'note')}…` : '');
+		this.loadingText = loading ? `Loading ${index.loaded} of ${count(index.total, 'note')}…` : '';
 		this.showMessage(rows.length === 0 ? this.emptyMessage(index.total) : null);
 		this.updateSummary();
 	}
@@ -296,14 +283,16 @@ export class PractiseSection {
 			words += picked.reduce((sum, c) => sum + c.wordCount, 0);
 		}
 		const n = spec.entries.length;
-		this.notesStat?.setText(String(n));
-		this.chunksStat?.setText(unknown > 0 ? `${chunks}+` : String(chunks));
-		this.timeStat?.setText(formatMinutes(words / ESTIMATE_WPM));
+		const parts =
+			n === 0
+				? [count(index.total, 'opted-in note'), 'tick notes or headings to practise several at once']
+				: [count(n, 'note'), `${unknown > 0 ? `${chunks}+` : chunks} ${chunks === 1 && unknown === 0 ? 'chunk' : 'chunks'}`, `about ${formatMinutes(words / ESTIMATE_WPM)}`];
+		this.summaryEl?.setText(this.loadingText !== '' ? `${this.loadingText} ${parts[0] ?? ''}` : parts.join(' \u00b7 '));
 		if (this.practiseBtn) {
 			this.practiseBtn.disabled = n === 0;
 			this.practiseBtn.setText(n === 0 ? 'Practise selected' : `Practise ${count(n, 'note')}`);
 		}
-		if (this.clearBtn) this.clearBtn.disabled = n === 0;
+		if (this.clearBtn) this.clearBtn.toggleClass('ttr-hidden', n === 0);
 	}
 
 	// ---- actions -----------------------------------------------------------------------------
