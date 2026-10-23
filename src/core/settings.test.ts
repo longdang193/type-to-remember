@@ -209,3 +209,15 @@ describe('queue view setting', () => {
 		expect(normaliseSettings({ queueView: 'nope' }).queueView.mode).toBe('list');
 	});
 });
+
+describe('typing style settings', () => {
+	it('defaults to the line style and three lines of words', () => {
+		expect(normaliseSettings({})).toMatchObject({ typingStyle: 'lines', wordBoxLines: 3 });
+	});
+	it('accepts a known style and clamps the number of lines', () => {
+		expect(normaliseSettings({ typingStyle: 'words' }).typingStyle).toBe('words');
+		for (const bad of ['race', 3, null, undefined]) expect(normaliseSettings({ typingStyle: bad }).typingStyle).toBe('lines');
+		expect(normaliseSettings({ wordBoxLines: 99 }).wordBoxLines).toBe(5);
+		expect(normaliseSettings({ wordBoxLines: 0 }).wordBoxLines).toBe(2);
+	});
+});

@@ -1,36 +1,27 @@
 import { ItemView, Notice } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
-import { textCells } from '../core/chunk/lines';
 import { renamedPath } from '../core/picker/rename';
 import { isSelectionSpec, resolveSelection } from '../core/picker/selection';
 import type { SelectionSpec } from '../core/picker/selection';
 import { count, noteName } from '../core/stats/format';
 import { DEFAULT_MATCH_OPTIONS } from '../core/defaults';
-import { evaluateLine } from '../core/match/match';
-import {
-	MIN_LINE_CELLS,
-	dayStartMinutes,
-	lineCapacity,
-	toExtractOptions,
-	toMatchOptions,
-	toPreset,
-	toThresholds,
-} from '../core/settings';
-import type { InputPosition, PluginSettings } from '../core/settings';
-import type { Chunk, LineLayout, MatchOptions, Preset, SessionSummary } from '../core/types';
-import { createLineSession } from '../modes/line/session';
+import { dayStartMinutes, toExtractOptions, toMatchOptions, toPreset, toThresholds } from '../core/settings';
+import type { PluginSettings, TypingStyle } from '../core/settings';
+import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
+import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
-import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/session';
+import type { LineSessionDeps } from '../modes/line/session';
+import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
 import type { SessionLog } from '../storage/session-log';
 import type { SettingsStore } from '../storage/settings-store';
-import { hintText } from '../core/chunk/hint';
 import type { LevelSuggestion } from '../core/schedule/levels';
 import { LEVEL_LABELS } from '../core/settings';
 import type { LineLevel } from '../core/settings';
-import { labelWithHiddenText } from './a11y';
 import { SessionBar } from './session-bar';
+import { createStage } from './stages';
+import type { Stage, StageHost } from './stages/stage';
 
 export const PRACTICE_VIEW_TYPE = 'type-to-remember-practice';
 
@@ -56,21 +47,16 @@ interface PracticeState {
 /** Larger selections are not saved in the tab, so the workspace file stays small. */
 const MAX_SAVED_NOTES = 100;
 
-const VISIBLE_BEFORE = 1;
-const VISIBLE_AFTER = 4;
 const MIN_LIVE_WPM_SECONDS = 2;
-const PROBE_CHARS = 64;
-const MAX_LAYOUT_PENALTY = 3;
 
-/** Practice tab for line-by-line mode. Read-only: it never writes to a note. */
+/** Practice tab. The frame (options bar, stats, pause, results, saving) is shared; the stage draws the prompt and reads input in the chosen typing style. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
 	private path: string | null = null;
 	private selection: SelectionSpec | null = null;
-	private session: LineSession | null = null;
+	private session: TypingSession | null = null;
+	private stage: Stage | null = null;
 	private saved = false;
 	private composing = false;
-	/** The typed text drawn over the real input, so a typed space shows as a dot like the prompt's. */
-	private typedEl: HTMLElement | null = null;
 	private startToken = 0;
 	/** The recall level this session runs at; fixed when it starts. */
 	private level: LineLevel = 1;
@@ -80,26 +66,27 @@ export class PracticeView extends ItemView {
 
 	private bar: SessionBar | null = null;
 	private body: HTMLElement | null = null;
-	private linesEl: HTMLElement | null = null;
 	private overlayEl: HTMLElement | null = null;
 	private timeEl: HTMLElement | null = null;
 	private wpmEl: HTMLElement | null = null;
 	private accEl: HTMLElement | null = null;
 	private progressEl: HTMLElement | null = null;
-	private promptSpans: HTMLElement[] = [];
-	private input: HTMLInputElement | null = null;
-	private renderedKey = '';
-	private renderedInputPosition: InputPosition = 'under';
 	private column: HTMLElement | null = null;
-	private probe: HTMLElement | null = null;
-	private probeChar: HTMLElement | null = null;
-	/** Identifies the layout the session currently has, so an unchanged one is not applied again. */
-	private layoutKey = '';
-	private layoutCapacity = 0;
-	private lastCells = 0;
-	/** Characters taken off the width when a line was still found to wrap (a fallback font, say). */
-	private layoutPenalty = 0;
-	private relayoutPending = false;
+
+	/** What a stage may ask of this view. */
+	private readonly stageHost: StageHost = {
+		settings: () => this.services.settings.get(),
+		session: () => this.session,
+		level: () => this.level,
+		matchOptions: () => this.matchOptions,
+		column: () => this.column,
+		renderChunkOrigin: (host, chunk) => this.renderChunkOrigin(host, chunk),
+		afterRender: () => {
+			const snap = this.session?.snapshot();
+			if (snap) this.renderOverlay(snap);
+			this.refreshBar();
+		},
+	};
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -170,23 +157,22 @@ export class PracticeView extends ItemView {
 		this.registerDomEvent(this.contentEl, 'keydown', (ev) => this.onKeydown(ev));
 		this.registerDomEvent(this.contentEl, 'compositionstart', () => {
 			this.composing = true;
-			// While an input method is composing, show the input's own text: the drawn copy only knows finished characters.
-			this.input?.addClass('ttr-composing');
+			this.stage?.setComposing(true);
 		});
 		this.registerDomEvent(this.contentEl, 'compositionend', (ev) => {
 			this.composing = false;
-			this.input?.removeClass('ttr-composing');
+			this.stage?.setComposing(false);
 			this.onInput(ev);
 		});
 		this.registerDomEvent(this.contentEl, 'click', (ev) => {
-			if (!(ev.target instanceof HTMLButtonElement)) this.focusInput();
+			if (!(ev.target instanceof HTMLButtonElement)) this.stage?.focus();
 		});
-		// Lines are cut to the width of the pane, so cut them again when it changes (window, sidebars, zoom, font).
-		const observer = new ResizeObserver(() => this.scheduleRelayout());
+		// A stage may need to lay out again when the pane changes (window, sidebars, zoom, font).
+		const observer = new ResizeObserver(() => this.stage?.scheduleRelayout());
 		observer.observe(this.contentEl);
 		observer.observe(column);
 		this.register(() => observer.disconnect());
-		this.registerEvent(this.app.workspace.on('css-change', () => this.scheduleRelayout()));
+		this.registerEvent(this.app.workspace.on('css-change', () => this.stage?.scheduleRelayout()));
 		this.registerInterval(window.setInterval(() => this.onTick(), 250));
 		return Promise.resolve();
 	}
@@ -201,6 +187,7 @@ export class PracticeView extends ItemView {
 		// A session left open when the tab closes still counts what was typed.
 		this.startToken++;
 		await this.finalise();
+		this.stage?.destroy();
 	}
 
 	// ---- settings and the bar ----------------------------------------------------------------
@@ -212,15 +199,14 @@ export class PracticeView extends ItemView {
 
 	/** A bar change applies to a fresh session: whatever was typed is saved first. */
 	private async applyBarChange(patch: Partial<PluginSettings>): Promise<void> {
-		// A layout change keeps the running session: just cut and draw the lines again.
-		if (Object.keys(patch).every((key) => key === 'inputPosition' || key === 'lineLayout')) {
+		// A layout change keeps the running session: the stage just lays out and draws again.
+		const stage = this.stage;
+		if (stage && Object.keys(patch).every((key) => stage.layoutKeys.some((k) => k === key))) {
 			this.applyingOwnChange = true;
 			const layoutSaved = this.services.settings.update(patch);
 			this.applyingOwnChange = false;
 			layoutSaved.catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
-			this.layoutPenalty = 0;
-			this.applyLayout();
-			this.renderLines();
+			if (!stage.relayout(true)) stage.render();
 			return;
 		}
 		await this.finalise();
@@ -236,12 +222,7 @@ export class PracticeView extends ItemView {
 		if (this.applyingOwnChange) return;
 		const phase = this.session?.snapshot().phase;
 		if (!this.session || phase === 'ready') void this.start();
-		else {
-			this.layoutPenalty = 0;
-			const recut = this.applyLayout();
-			if (recut || this.services.settings.get().inputPosition !== this.renderedInputPosition) this.renderLines();
-			else this.refreshBar();
-		}
+		else if (!this.stage?.relayout(true)) this.refreshBar();
 	}
 
 	private followRename(from: string, to: string): void {
@@ -291,8 +272,9 @@ export class PracticeView extends ItemView {
 		await this.finalise();
 		if (token !== this.startToken) return;
 		this.session = null;
+		this.stage?.destroy();
+		this.stage = null;
 		this.saved = false;
-		this.renderedKey = '';
 		this.bar?.expand();
 		this.refreshBar();
 
@@ -325,7 +307,9 @@ export class PracticeView extends ItemView {
 		this.matchOptions = toMatchOptions(settings);
 		this.preset = toPreset(settings.preset);
 		this.level = settings.level;
-		this.session = createLineSession(
+		const style: TypingStyle = settings.typingStyle;
+		this.session = createTypingSession(
+			style,
 			chunks,
 			{
 				preset: this.preset,
@@ -333,16 +317,15 @@ export class PracticeView extends ItemView {
 				thresholds: toThresholds(settings),
 				dayStartsAt: dayStartMinutes(settings),
 				source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
-				layout: { kind: 'words' },
 				level: this.level,
 			},
 			this.services.deps,
 		);
-		this.renderShell();
-		this.layoutKey = '';
-		this.layoutPenalty = 0;
-		this.applyLayout();
-		this.renderLines();
+		const stage = createStage(style, this.stageHost);
+		this.stage = stage;
+		const stageEl = this.renderShell();
+		stage.mount(stageEl);
+		if (!stage.relayout(true)) stage.render();
 		this.updateStats();
 	}
 
@@ -366,30 +349,25 @@ export class PracticeView extends ItemView {
 
 	private onInput(ev: Event): void {
 		const session = this.session;
+		const stage = this.stage;
 		const target = ev.target;
-		if (!session || !(target instanceof HTMLInputElement) || target !== this.input) return;
+		if (!session || !stage || !(target instanceof HTMLInputElement) || !stage.ownsInput(target)) return;
 		if (this.composing || (ev as InputEvent).isComposing) return;
-		const before = this.snapshotKey(session.snapshot());
-		session.typed(target.value);
+		const before = session.snapshot().phase;
+		stage.typed(target.value);
 		const snap = session.snapshot();
 		if (snap.phase === 'finished') {
 			this.showResults();
 			return;
 		}
-		if (snap.phase === 'typing' && !before.startsWith('typing')) this.bar?.collapse();
-		if (this.snapshotKey(snap) !== before) {
-			this.renderLines();
-		} else {
-			if (target.value !== snap.typed) target.value = snap.typed;
-			this.updateActiveLine(snap);
-		}
+		if (snap.phase === 'typing' && before !== 'typing') this.bar?.collapse();
 		this.updateStats();
 	}
 
 	private onKeydown(ev: KeyboardEvent): void {
 		const session = this.session;
 		if (!session) return;
-		if (ev.target !== this.input && !(ev.target instanceof HTMLButtonElement)) return;
+		if (!this.stage?.ownsInput(ev.target) && !(ev.target instanceof HTMLButtonElement)) return;
 		if (ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
 		const snap = session.snapshot();
 		if (snap.phase === 'finished') return;
@@ -399,13 +377,13 @@ export class PracticeView extends ItemView {
 			ev.stopPropagation();
 			if (snap.phase === 'paused') session.resume();
 			else session.pause();
-			this.renderLines();
+			this.stage?.render();
 			this.updateStats();
-		} else if (ev.key === 'Tab' && ev.target === this.input) {
+		} else if (ev.key === 'Tab' && this.stage?.ownsInput(ev.target)) {
 			ev.preventDefault();
 			ev.stopPropagation();
 			session.restartChunk();
-			this.renderLines();
+			this.stage.render();
 			this.updateStats();
 		}
 	}
@@ -416,7 +394,7 @@ export class PracticeView extends ItemView {
 		// The timer only counts time you can see: a hidden tab or window pauses a running session.
 		if (session.snapshot().phase === 'typing' && (document.hidden || !this.contentEl.isShown())) {
 			session.pause();
-			this.renderLines();
+			this.stage?.render();
 		}
 		session.tick();
 		if (session.snapshot().phase === 'finished') this.showResults();
@@ -434,204 +412,35 @@ export class PracticeView extends ItemView {
 		box.createEl('p', { text: detail });
 	}
 
-	private renderShell(): void {
-		if (!this.body) return;
-		this.body.empty();
-		const stats = this.body.createDiv({ cls: 'ttr-stats' });
+	/** Builds the stats row, a place for the stage, the pause overlay and the footer. Returns the stage's place. */
+	private renderShell(): HTMLElement {
+		const body = this.body;
+		if (!body) throw new Error('The practice view has no body yet.');
+		body.empty();
+		const stats = body.createDiv({ cls: 'ttr-stats' });
 		this.timeEl = stats.createSpan({ cls: 'ttr-stat' });
 		this.wpmEl = stats.createSpan({ cls: 'ttr-stat' });
 		this.accEl = stats.createSpan({ cls: 'ttr-stat' });
 		this.progressEl = stats.createSpan({ cls: 'ttr-stat ttr-stat-progress' });
-		this.linesEl = this.body.createDiv({ cls: 'ttr-lines' });
-		// An invisible prompt-styled line, used only to measure the width of a character and the room for lines.
-		this.probe = this.body.createDiv({ cls: 'ttr-prompt ttr-probe', attr: { 'aria-hidden': 'true' } });
-		this.probeChar = this.probe.createSpan({ text: 'x'.repeat(PROBE_CHARS) });
-		this.overlayEl = this.body.createDiv({ cls: 'ttr-overlay ttr-hidden' });
-		this.body.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
+		const stageEl = body.createDiv({ cls: 'ttr-stage' });
+		this.overlayEl = body.createDiv({ cls: 'ttr-overlay ttr-hidden' });
+		body.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
+		return stageEl;
 	}
 
-	// ---- line layout -------------------------------------------------------------------------
-
-	/** Monospace cells that fit across a prompt line right now, or null if the pane is not measurable. */
-	private measureCells(): number | null {
-		const probe = this.probe;
-		const char = this.probeChar;
-		if (!probe || !char || !probe.isConnected) return null;
-		const charWidth = char.getBoundingClientRect().width / PROBE_CHARS;
-		const style = window.getComputedStyle(probe);
-		const room = probe.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-		if (!(charWidth > 0) || !(room > 0)) return null;
-		return Math.floor(room / charWidth);
-	}
-
-	private desiredLayout(): LineLayout | null {
-		const settings = this.services.settings.get();
-		// The full-width column must be in place before the room is measured.
-		this.column?.toggleClass('ttr-fit', settings.lineLayout === 'fit' && this.session !== null);
-		if (settings.lineLayout === 'words') return { kind: 'words' };
-		const cells = this.measureCells();
-		if (cells === null) return null;
-		if (cells !== this.lastCells) {
-			this.lastCells = cells;
-			this.layoutPenalty = 0;
+	/** Where a chunk comes from: the note (a link to it) and its folder, then the section. Shown in sessions over several notes, or under a heading. */
+	private renderChunkOrigin(host: HTMLElement, chunk: Chunk): void {
+		const several = this.coversSeveralNotes();
+		if (!several && chunk.headingPath.length === 0) return;
+		const where = host.createDiv({ cls: 'ttr-path' });
+		if (several) {
+			this.renderNoteLink(where, chunk.notePath);
+			if (chunk.headingPath.length > 0) where.createSpan({ cls: 'ttr-path-sep', text: '\u203a' });
 		}
-		const capacity = Math.max(MIN_LINE_CELLS, lineCapacity(cells, settings) - this.layoutPenalty);
-		this.layoutCapacity = capacity;
-		return { kind: 'width', maxCells: capacity };
+		if (chunk.headingPath.length > 0) where.createSpan({ text: chunk.headingPath.join(' > ') });
 	}
 
-	/** Give the session the layout the pane calls for. True if the lines changed. */
-	private applyLayout(): boolean {
-		const session = this.session;
-		if (!session) return false;
-		const layout = this.desiredLayout();
-		if (!layout) return false;
-		const key = JSON.stringify(layout);
-		if (key === this.layoutKey) return false;
-		this.layoutKey = key;
-		session.setLineLayout(layout);
-		return true;
-	}
-
-	private scheduleRelayout(): void {
-		if (this.relayoutPending || !this.session) return;
-		this.relayoutPending = true;
-		window.requestAnimationFrame(() => {
-			this.relayoutPending = false;
-			if (this.session && this.session.snapshot().phase !== 'finished' && this.applyLayout()) this.renderLines();
-		});
-	}
-
-	/**
-	 * If a line that should fit still wraps (a fallback font, an emoji), take a character off the
-	 * width and cut again, up to three times, so text never spills past the right end.
-	 */
-	private guardOverflow(): void {
-		const probe = this.probe;
-		if (!probe || this.layoutKey === '' || this.layoutKey.includes('"words"') || this.layoutPenalty >= MAX_LAYOUT_PENALTY) return;
-		const single = probe.getBoundingClientRect().height;
-		if (!(single > 0)) return;
-		const rows: HTMLElement[] = this.linesEl ? Array.from(this.linesEl.querySelectorAll<HTMLElement>('.ttr-prompt')) : [];
-		const wrapped = rows.some(
-			(row) => Number(row.dataset.cells) <= this.layoutCapacity && row.getBoundingClientRect().height > single * 1.5,
-		);
-		if (!wrapped) return;
-		this.layoutPenalty += 1;
-		this.layoutKey = '';
-		if (this.applyLayout()) this.renderLines();
-	}
-
-	/** Identifies which line is active, so a change means the line rows must be rebuilt. */
-	private snapshotKey(snap: LineSnapshot): string {
-		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunksDone}:${snap.lineIndex}`;
-	}
-
-	private renderLines(): void {
-		const session = this.session;
-		const linesEl = this.linesEl;
-		if (!session || !linesEl) return;
-		const snap = session.snapshot();
-		this.renderedKey = this.snapshotKey(snap);
-		const position = this.services.settings.get().inputPosition;
-		this.renderedInputPosition = position;
-		this.column?.toggleClass('ttr-fit', this.services.settings.get().lineLayout === 'fit');
-		linesEl.empty();
-		this.promptSpans = [];
-		this.input = null;
-		this.typedEl = null;
-		let activeChars = 0;
-		let activeRow: HTMLElement | null = null;
-
-		if (snap.chunk && (this.coversSeveralNotes() || snap.chunk.headingPath.length > 0)) {
-			// Where the chunk comes from: the note (a link to it) and its folder, then the section.
-			const where = linesEl.createDiv({ cls: 'ttr-path' });
-			if (this.coversSeveralNotes()) {
-				this.renderNoteLink(where, snap.chunk.notePath);
-				if (snap.chunk.headingPath.length > 0) where.createSpan({ cls: 'ttr-path-sep', text: '\u203a' });
-			}
-			if (snap.chunk.headingPath.length > 0) where.createSpan({ text: snap.chunk.headingPath.join(' > ') });
-		}
-
-		snap.lines.forEach((line, index) => {
-			const distance = index - snap.lineIndex;
-			if (distance < -VISIBLE_BEFORE || distance > VISIBLE_AFTER) return;
-			// Fade: a line you have finished is gone, so you cannot look back at it.
-			if (this.level === 2 && distance < 0) return;
-			const row = linesEl.createDiv({ cls: 'ttr-line' });
-			if (distance < 0) row.addClass('ttr-line-done');
-			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
-			const prompt = row.createDiv({ cls: 'ttr-prompt' });
-			prompt.dataset.cells = String(textCells(line));
-			// Hint: only the first letter of each word shows. The hint is exactly as wide as the line.
-			const chars = Array.from(this.level === 3 ? hintText(line) : line);
-			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
-			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
-			if (distance !== 0) return;
-			row.addClass('ttr-line-active');
-			activeChars = textCells(line);
-			activeRow = row;
-			for (const span of spans) {
-				span.addClass('ttr-pending');
-				this.promptSpans.push(span);
-			}
-		});
-
-		// The typing line goes under the active prompt line, or in a dock below all the lines.
-		// Either way it is exactly as wide as the active prompt line, in characters.
-		const host = position === 'below' ? linesEl.createDiv({ cls: 'ttr-input-dock' }) : activeRow;
-		if (host) {
-			host.setCssProps({ '--ttr-line-chars': String(activeChars) });
-			const wrap = host.createDiv({ cls: 'ttr-input-wrap' });
-			this.input = wrap.createEl('input', {
-				cls: 'ttr-input',
-				attr: {
-					type: 'text',
-					spellcheck: 'false',
-					autocomplete: 'off',
-					autocapitalize: 'off',
-				},
-			});
-			this.typedEl = wrap.createDiv({ cls: 'ttr-typed', attr: { 'aria-hidden': 'true' } });
-			labelWithHiddenText(this.input, 'Type the active line');
-			this.input.value = snap.typed;
-			this.input.disabled = snap.phase === 'paused';
-		}
-
-		this.updateActiveLine(snap);
-		this.renderOverlay(snap);
-		this.refreshBar();
-		if (snap.phase !== 'paused') this.focusInput();
-		this.guardOverflow();
-	}
-
-	private updateActiveLine(snap: LineSnapshot): void {
-		const line = snap.lines[snap.lineIndex];
-		if (line === undefined) return;
-		const states = evaluateLine(line, snap.typed, this.matchOptions);
-		this.promptSpans.forEach((span, i) => {
-			const state = states[i] ?? 'pending';
-			span.toggleClass('ttr-correct', state === 'correct');
-			span.toggleClass('ttr-wrong', state === 'wrong');
-			span.toggleClass('ttr-pending', state === 'pending');
-			// Fade: letters you have typed correctly fade away; a mistake stays in view.
-			span.toggleClass('ttr-faded', this.level === 2 && state === 'correct');
-		});
-		this.renderTyped(snap.typed, states);
-	}
-
-	/** Draw what has been typed over the input: a space is a dot, and a mistake is in the error colour. */
-	private renderTyped(typed: string, states: readonly string[]): void {
-		const el = this.typedEl;
-		if (!el) return;
-		el.empty();
-		Array.from(typed).forEach((ch, i) => {
-			const cls = ['ttr-char', states[i] === 'wrong' ? 'ttr-wrong' : 'ttr-correct'];
-			if (ch === ' ') cls.push('ttr-space');
-			el.createSpan({ cls: cls.join(' '), text: ch });
-		});
-	}
-
-	private renderOverlay(snap: LineSnapshot): void {
+	private renderOverlay(snap: TypingSnapshot): void {
 		const overlay = this.overlayEl;
 		if (!overlay) return;
 		overlay.empty();
@@ -641,7 +450,7 @@ export class PracticeView extends ItemView {
 		const actions = overlay.createDiv({ cls: 'ttr-actions' });
 		actions.createEl('button', { text: 'Resume', cls: 'mod-cta' }).addEventListener('click', () => {
 			this.session?.resume();
-			this.renderLines();
+			this.stage?.render();
 		});
 		actions.createEl('button', { text: 'Finish session' }).addEventListener('click', () => {
 			this.session?.finish();
@@ -658,12 +467,7 @@ export class PracticeView extends ItemView {
 		this.wpmEl?.setText(snap.activeSeconds < MIN_LIVE_WPM_SECONDS ? '– wpm' : `${Math.round(snap.netWpm)} wpm`);
 		this.accEl?.setText(formatPercent(snap.accuracy));
 		this.progressEl?.setText(progressText(this.preset, snap));
-		if (this.snapshotKey(snap) !== this.renderedKey && snap.phase !== 'finished') this.renderLines();
-	}
-
-	private focusInput(): void {
-		if (this.session?.snapshot().phase === 'paused') return;
-		this.input?.focus();
+		this.stage?.syncIfStale();
 	}
 
 	private showResults(): void {
@@ -747,7 +551,7 @@ export class PracticeView extends ItemView {
 		}
 	}
 
-	private renderSummary(column: HTMLElement, summary: SessionSummary, snap: LineSnapshot): void {
+	private renderSummary(column: HTMLElement, summary: SessionSummary, snap: TypingSnapshot): void {
 		const grid = column.createDiv({ cls: 'ttr-grid' });
 		const stat = (label: string, value: string): void => {
 			const cell = grid.createDiv({ cls: 'ttr-cell' });

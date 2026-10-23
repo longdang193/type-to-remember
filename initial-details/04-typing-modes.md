@@ -25,6 +25,12 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 - Timer: starts on first keystroke. Presets: time (15/30/60/120 s), words (25/50/100), none. When time ends, session ends mid-chunk and records partial progress.
 - At level 2 (Fade) finished lines are hidden and letters typed correctly fade (mistakes stay visible); at level 3 (Hint) the prompt shows only the first letter of each word, the rest as underscores of the same width, while the input line is blank (owner approved in Phase 6).
 
+## Word box (added in Phase 7a, owner request)
+A fourth mode alongside the three below: a 10FastFingers-like word box. The chunk's words in order, a few lines visible, the current word highlighted, one input. A space commits the word (right or wrong); earlier words cannot be edited; Backspace works inside the current word. Accuracy counts keystrokes (a committed space is a right one); net WPM counts the characters of words typed right, with their spaces. Level 1 only for now (Fade and Hint belong to Lines). Summary `mode = "words"`; WPM is never mixed with other modes.
+
+## Race and Key drill (planned, owner approved)
+Race: a TypeRacer-like single paragraph with a progress track, solo against a pace marker (your usual speed on the note, or a target), no network. Key drill: practice words taken from your own notes that contain your weakest keys, with a keyboard view; it needs a per-session per-key aggregate (error counts and average speed, no per-keystroke sequence), a small addition to the data contract.
+
 ## Mode 2: Inline (Monkeytype style, later)
 - Prompt text shown as one flowing block; user types over it. Per-character colouring in place. Caret follows.
 - Pure character state machine with word boundaries. Extra characters beyond a word are shown red (Monkeytype convention).

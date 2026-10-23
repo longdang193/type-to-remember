@@ -93,3 +93,6 @@
 
 ## UI redesign
 - Design layer and components added; Queue, Random, Practise, Overview, practice view and note panel restyled; checked in light and dark in the real app (before and after screenshots). 497 tests unchanged. Still to do: accessibility review skill pass, token documentation, narrow-width check, heatmap and results polish.
+
+## Phase 7a (typing styles: frame and stage, Word box)
+- 531 tests (word session: commit, backspace, accuracy, WPM, presets, restart, weak words, summary contract; settings). Real app: Word box wraps, current word tinted, typed word in the input, a full 51-word session with one wrong word saved as mode words (99.7%, weak word noted) and shown on the results; the Lines style after the refactor (Fade, dotted typing line, line-end space, focus) unchanged. Not verified: Word box in dark, IME in the Word box, narrow widths, Windows/Linux.

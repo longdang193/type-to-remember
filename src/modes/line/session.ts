@@ -4,6 +4,7 @@ import { toLocalIso, dayKey } from '../../core/stats/day';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
 import { qualifies } from '../../core/stats/qualify';
 import { countWords } from '../../core/text';
+import type { Phase, TypingSession, TypingSnapshot } from '../types';
 import type {
 	Chunk,
 	ChunkResult,
@@ -52,35 +53,16 @@ export interface LineSessionDeps {
 	tzOffsetMinutes(at: Date): number;
 }
 
-export type Phase = 'ready' | 'typing' | 'paused' | 'finished';
+export type { Phase };
 
-export interface LineSnapshot {
-	phase: Phase;
-	chunkIndex: number;
-	chunkCount: number;
-	chunk: Chunk | null;
+export interface LineSnapshot extends TypingSnapshot {
 	lines: string[];
 	lineIndex: number;
 	/** Text typed on the active line. */
 	typed: string;
-	activeSeconds: number;
-	netWpm: number;
-	rawWpm: number;
-	accuracy: number;
-	/** 0 to 1 through the current chunk, by lines. */
-	chunkProgress: number;
-	/** Chunks completed so far, out of chunkCount. */
-	chunksDone: number;
-	/** Words completed so far (completed lines). */
-	wordsDone: number;
 }
 
-export interface LineSession {
-	snapshot(): LineSnapshot;
-	typed(value: string): void;
-	pause(): void;
-	resume(): void;
-	restartChunk(): void;
+export interface LineSession extends TypingSession<LineSnapshot> {
 	/**
 	 * Re-cut the lines for a new width. The line being typed on keeps its words once any have been
 	 * typed; every line after it, and an untouched active line, is laid out again.
@@ -406,6 +388,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	return {
+		style: 'lines',
 		snapshot,
 		typed,
 		pause(): void {

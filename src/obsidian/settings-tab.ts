@@ -1,6 +1,6 @@
 import { PluginSettingTab } from 'obsidian';
 import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
-import { PRESET_IDS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
+import { PRESET_IDS, STYLE_LABELS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
 import { MAX_RANDOM_CHUNKS, RANDOM_MODE_LABELS } from '../core/random/types';
 import type { PluginSettings } from '../core/settings';
 import type { SettingsStore } from '../storage/settings-store';
@@ -150,6 +150,22 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 							key: 'dayStartsAt',
 							validate: (value: string) => (parseDayStart(value) === null ? 'Use HH:MM, for example 04:00.' : undefined),
 						},
+					},
+				],
+			},
+			{
+				type: 'group',
+				heading: 'Typing style',
+				items: [
+					{
+						name: 'Style',
+						desc: 'Lines shows a few lines at a time. Word box shows a block of words and commits each word when you press space.',
+						control: { type: 'dropdown', key: 'typingStyle', options: STYLE_LABELS },
+					},
+					{
+						name: 'Lines in the word box',
+						desc: 'How many lines of words the word box shows.',
+						control: { type: 'number', key: 'wordBoxLines', min: 2, max: 5, step: 1 },
 					},
 				],
 			},

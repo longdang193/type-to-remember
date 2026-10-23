@@ -23,6 +23,13 @@ Open it from the ribbon icon or the **Open home page** command. It has three tab
 - **Queue:** the notes you put in your queue, in the order to practise them (see below).
 - **Random:** draws notes for you (see below).
 
+### Typing styles
+Choose a **Style** in the options bar (or the settings):
+- **Lines** (the default): a few lines of the text, with the line you type directly beneath the active one. Every line ends with the space that separated it from the next, shown as a dot and typed like any other.
+- **Word box**: a block of your note's words, in order, with the current word highlighted. You type one word at a time in a single input and press space to commit it, right or wrong; Backspace works inside the current word only. Words you got right turn normal, wrong ones red. Choose how many lines the box shows (2 to 5) in the settings.
+
+Both styles record the same session summary, count towards the calendar, streaks and the schedule, and keep their speed figures apart (WPM is never mixed between styles). The recall levels (Fade, Hint) belong to the Lines style.
+
 ### Spaced repetition and recall levels
 Every chunk you type to the end gets a review date, and chunks come back when they are due. The **Overview** tab shows how many are due today, with a list of notes that have due or weak chunks and a **Practise due notes** button (also a command). The **Practise** tab shows a strength bar for each note and **Due** and **Weak** filters.
 - **How dates are set:** by accuracy (below 80% is *Again*, 80 to 92% *Hard*, 92 to 98% *Good*, above 98% *Easy*). A chunk climbs 1 day, 3 days, then longer; a bad session sends it back to a day. A chunk counts once a day (a bad result always counts). Chunks you have never typed are *new*, not due. Nothing is stored for this: the dates are worked out from your session history, so every device that has synced agrees.

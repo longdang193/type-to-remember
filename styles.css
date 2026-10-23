@@ -1301,3 +1301,83 @@
 	gap: var(--size-4-2);
 	margin-top: var(--size-2-2);
 }
+
+/* Word box style: a block of words, the current one tinted, and one input beneath */
+.ttr-wordstage {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-4);
+}
+
+.ttr-wordbox {
+	position: relative;
+	box-sizing: content-box;
+	height: calc(var(--ttr-word-lines, 3) * 2.2em);
+	padding: 0 var(--size-4-4);
+	overflow: hidden;
+	font-family: var(--font-monospace);
+	font-size: calc(var(--font-text-size) * 1.15);
+	line-height: 2.2;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+.ttr-word {
+	white-space: nowrap;
+}
+
+.ttr-word .ttr-word-text {
+	padding: 0 2px;
+	color: var(--text-muted);
+	border-radius: var(--radius-s);
+}
+
+.ttr-word.is-correct .ttr-word-text {
+	color: var(--text-normal);
+}
+
+.ttr-word.is-wrong .ttr-word-text {
+	color: var(--text-error);
+	border-bottom: 1px solid currentcolor;
+	border-radius: 0;
+}
+
+.ttr-word.is-current .ttr-word-text {
+	background: var(--ttr-tint);
+}
+
+.ttr-word .ttr-pending {
+	color: var(--text-muted);
+}
+
+.ttr-word .ttr-correct {
+	color: var(--text-normal);
+}
+
+.ttr-word .ttr-wrong {
+	color: var(--text-error);
+}
+
+/* The space between words is the same quiet dot as in the line style. */
+.ttr-word-gap {
+	color: var(--text-faint);
+}
+
+.ttr-wordinput {
+	display: flex;
+}
+
+.ttr-practice .ttr-input.ttr-word-input {
+	width: 100%;
+	padding: var(--size-4-2) var(--size-4-3);
+	font-size: calc(var(--font-text-size) * 1.15);
+	color: var(--text-normal);
+	background-color: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+.ttr-practice .ttr-input.ttr-word-input:focus {
+	border-color: var(--interactive-accent);
+}

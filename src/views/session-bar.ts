@@ -1,6 +1,6 @@
 import { labelBy } from './a11y';
 import { setIcon } from 'obsidian';
-import { LEVEL_LABELS, LINE_LEVELS, PRESET_IDS, presetLabel } from '../core/settings';
+import { LEVEL_LABELS, LINE_LEVELS, PRESET_IDS, STYLE_LABELS, TYPING_STYLES, presetLabel } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
 
 type BooleanKey = {
@@ -78,7 +78,7 @@ export class SessionBar {
 			this.collapsed = !this.collapsed;
 			this.render();
 		});
-		head.createSpan({ cls: 'ttr-bar-title', text: this.collapsed ? `${presetLabel(settings.preset)} \u00b7 ${LEVEL_LABELS[settings.level]}` : 'Options' });
+		head.createSpan({ cls: 'ttr-bar-title', text: this.collapsed ? `${presetLabel(settings.preset)} \u00b7 ${settings.typingStyle === 'lines' ? LEVEL_LABELS[settings.level] : STYLE_LABELS[settings.typingStyle]}` : 'Options' });
 
 		const gear = head.createEl('button', {
 			cls: 'clickable-icon ttr-bar-gear',
@@ -102,13 +102,25 @@ export class SessionBar {
 			);
 			this.renderChips(
 				bar,
-				'Level',
-				LINE_LEVELS.map((level) => ({
-					label: LEVEL_LABELS[level],
-					active: settings.level === level,
-					onClick: () => this.handlers.onChange({ level }),
+				'Style',
+				TYPING_STYLES.map((style) => ({
+					label: STYLE_LABELS[style],
+					active: settings.typingStyle === style,
+					onClick: () => this.handlers.onChange({ typingStyle: style }),
 				})),
 			);
+			// Fade and Hint hide the line you are typing; they belong to the line style only.
+			if (settings.typingStyle === 'lines') {
+				this.renderChips(
+					bar,
+					'Level',
+					LINE_LEVELS.map((level) => ({
+						label: LEVEL_LABELS[level],
+						active: settings.level === level,
+						onClick: () => this.handlers.onChange({ level }),
+					})),
+				);
+			}
 			this.renderChips(
 				bar,
 				'Include',

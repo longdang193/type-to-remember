@@ -31,6 +31,9 @@ Folder include/exclude, tags, presets, four random modes, live pool size.
 Scheduler interface plus SM-2 style implementation, due list, note strength, Fade and Hint levels in line-by-line mode, level suggestions.
 **Accept:** grading table in 08 covered by tests; due dates survive restart and sync merge; level 1–2 grade cap enforced.
 
+## Phase 7a/7b/7c — Typing styles (owner request, before the chat mode)
+7a: frame/stage split and the Word box (built). 7b: Race, merged with the Inline mode of Phase 8. 7c: Key drill and keyboard view. The chat mode and levels 4–5 follow.
+
 ## Phase 7 — Chat / bottom input mode, levels 3–5
 Mode 3 state machine, word-level diff, cloze via heuristics, compare view, `wpmKind = "estimated"`.
 **Accept:** same summary contract; scheduler accepts chat summaries; diff tests including punctuation and case settings.

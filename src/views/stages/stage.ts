@@ -1,0 +1,41 @@
+import type { MatchOptions, Chunk } from '../../core/types';
+import type { PluginSettings, LineLevel } from '../../core/settings';
+import type { TypingSession } from '../../modes/types';
+
+/** What a stage may ask of the practice view that hosts it. */
+export interface StageHost {
+	settings(): PluginSettings;
+	session(): TypingSession | null;
+	level(): LineLevel;
+	matchOptions(): MatchOptions;
+	column(): HTMLElement | null;
+	/** Draws where a chunk comes from (the note and section), in sessions over several notes. */
+	renderChunkOrigin(host: HTMLElement, chunk: Chunk): void;
+	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */
+	afterRender(): void;
+}
+
+/**
+ * The part of the typing page that differs between styles: how the prompt is drawn and how input is
+ * read. The frame (options bar, stats, pause, results, saving) is shared and talks to every style
+ * through this contract.
+ */
+export interface Stage {
+	/** Settings whose change only redraws the stage and never restarts the session. */
+	readonly layoutKeys: readonly (keyof PluginSettings)[];
+	/** Build the stage inside `host`. */
+	mount(host: HTMLElement): void;
+	/** Draw everything from the session's current state. */
+	render(): void;
+	/** The input's value after a keystroke. Draws what changed. */
+	typed(value: string): void;
+	/** Draw again if the session moved on without a keystroke here (a time limit, a restart). */
+	syncIfStale(): void;
+	focus(): void;
+	ownsInput(target: EventTarget | null): boolean;
+	setComposing(on: boolean): void;
+	/** Measure and lay out again after the pane, font or a setting changed. True if it redrew. */
+	relayout(settingsChanged: boolean): boolean;
+	scheduleRelayout(): void;
+	destroy(): void;
+}

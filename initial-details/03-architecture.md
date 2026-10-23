@@ -20,7 +20,8 @@ Only layer 2 varies per mode. Everything else works from chunks in and summaries
 | src/modes/* | Mode state machines (line-by-line first) | No (DOM in views only) |
 | src/obsidian | Vault reading, metadata cache, events, settings tab, commands, menu hook | Yes |
 | src/storage | Settings, monthly session logs, note index, migrations | Yes (adapter) |
-| src/views | Practice view, home page (Overview, Practise, Queue), right-sidebar note panel, components (incl. a virtualised tree) | Yes |
+| src/views/stages | A stage per typing style (line, word box): draws the prompt and reads input behind one `Stage` contract | Yes |
+| src/views | Practice view (the shared frame), home page (Overview, Practise, Queue), right-sidebar note panel, components (incl. a virtualised tree) | Yes |
 | src/core/queue | Parsing `queue`/`queue_repeat`, repeat dates, queue state and ordering (activity-agnostic) | No |
 | src/core/picker | Tree, headings, selection, status, search, rename remapping and time slicing for the picker | No |
 
