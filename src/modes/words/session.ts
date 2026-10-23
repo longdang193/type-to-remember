@@ -1,4 +1,5 @@
 import { charsMatch } from '../../core/match/match';
+import { createKeyRecorder } from '../../core/keys/keystats';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
 import { qualifies } from '../../core/stats/qualify';
@@ -105,6 +106,7 @@ const plain = (word: string): string => word.toLowerCase().replace(/^[^\p{L}\p{N
  */
 export function createWordSession(chunks: Chunk[], config: WordSessionConfig, deps: LineSessionDeps): WordSession {
 	const done: WordRun[] = [];
+	const keys = createKeyRecorder();
 	let run: WordRun | null = chunks[0] ? newRun(chunks[0], 0) : null;
 	let phase: Phase = run ? 'ready' : 'finished';
 	let startedAt: number | null = null;
@@ -214,6 +216,7 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 
 		for (let i = prev.length; i < next.length; i++) {
 			const ok = i < expected.length && charsMatch(expected[i] ?? '', next[i] ?? '', config.match);
+			keys.record(expected[i] ?? '', ok, deps.now());
 			r.keystrokes += 1;
 			if (ok) r.correct += 1;
 			else {
@@ -316,6 +319,8 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 		};
 		summary.qualifies = qualifies(summary, config.thresholds);
 		if (weakWords.length > 0) summary.weakWords = weakWords;
+		const weakKeys = keys.toWeakKeys();
+		if (weakKeys.length > 0) summary.weakKeys = weakKeys;
 		return summary;
 	};
 

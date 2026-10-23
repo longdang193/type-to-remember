@@ -69,6 +69,8 @@ export function dailyTotals(
 		day.wpmSeconds[session.mode] = mode;
 		const at = Date.parse(session.endedAt);
 		for (const chunk of session.chunks) {
+			// Key drill chunks belong to no note.
+			if (chunk.notePath === '') continue;
 			const path = resolvePath(chunk.notePath, Number.isNaN(at) ? 0 : at);
 			if (!day.notes.includes(path)) day.notes.push(path);
 		}

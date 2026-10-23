@@ -99,3 +99,6 @@
 
 ## Phase 7b (Race)
 - 549 tests (strict word rules, chunk progress, pace maths, settings). Real app: lane, pace marker, blocked space with red input, fix and finish, saved as race, automatic pace from earlier races, results note. Not verified: dark, narrow widths, IME, Windows/Linux.
+
+## Phase 7c (Key drill, keyboard view)
+- 575 tests (key recorder, combining, heat, vocabulary, drill builder, drill chunks, both sessions' weak keys, drill excluded from the schedule). Real app: weak key recorded and shown, keyboard card, drill from notes, saved as a drill with an empty note path, day panel label. Contrast audit clean after two fixes. Not verified: a very large vault, Race drill, narrow widths, Windows/Linux.

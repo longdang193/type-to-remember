@@ -1,6 +1,7 @@
 import { ItemView, Notice } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
+import { drillChunks } from '../core/keys/drill';
 import { renamedPath } from '../core/picker/rename';
 import { isSelectionSpec, resolveSelection } from '../core/picker/selection';
 import type { SelectionSpec } from '../core/picker/selection';
@@ -44,6 +45,8 @@ interface PracticeState {
 	selection?: SelectionSpec;
 	/** A selection too large to keep in the workspace file. */
 	selectionTooLarge?: boolean;
+	/** A key drill: the words to type, which belong to no note. */
+	drill?: { words: string[] };
 }
 
 /** Larger selections are not saved in the tab, so the workspace file stays small. */
@@ -55,6 +58,8 @@ const MIN_LIVE_WPM_SECONDS = 2;
 export class PracticeView extends ItemView {
 	private path: string | null = null;
 	private selection: SelectionSpec | null = null;
+	/** Words of a key drill, when this tab is one. */
+	private drill: string[] | null = null;
 	private session: TypingSession | null = null;
 	private stage: Stage | null = null;
 	private saved = false;
@@ -104,6 +109,7 @@ export class PracticeView extends ItemView {
 	}
 
 	getDisplayText(): string {
+		if (this.drill) return 'Type: key drill';
 		const entries = this.selection?.entries ?? [];
 		if (entries.length > 1) return `Type: ${count(entries.length, 'note')}`;
 		const entry = entries[0];
@@ -120,6 +126,7 @@ export class PracticeView extends ItemView {
 	}
 
 	getState(): Record<string, unknown> {
+		if (this.drill) return { drill: { words: this.drill } };
 		if (this.selection) {
 			return this.selection.entries.length <= MAX_SAVED_NOTES ? { selection: this.selection } : { selectionTooLarge: true };
 		}
@@ -128,8 +135,15 @@ export class PracticeView extends ItemView {
 
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
 		const saved = state as PracticeState | null;
-		if (saved && isSelectionSpec(saved.selection)) {
+		const drillWords = saved?.drill?.words;
+		if (Array.isArray(drillWords) && drillWords.length > 0 && drillWords.length <= 400 && drillWords.every((w) => typeof w === 'string')) {
+			this.drill = drillWords;
+			this.selection = null;
+			this.path = null;
+			await this.start();
+		} else if (saved && isSelectionSpec(saved.selection)) {
 			this.selection = saved.selection;
+			this.drill = null;
 			this.path = null;
 			await this.start();
 		} else if (saved?.selectionTooLarge) {
@@ -140,6 +154,7 @@ export class PracticeView extends ItemView {
 		} else if (typeof saved?.path === 'string') {
 			this.path = saved.path;
 			this.selection = null;
+			this.drill = null;
 			await this.start();
 		}
 		await super.setState(state, result);
@@ -284,7 +299,9 @@ export class PracticeView extends ItemView {
 
 		const settings = this.services.settings.get();
 		let chunks: Chunk[];
-		if (this.selection) {
+		if (this.drill) {
+			chunks = drillChunks(this.drill);
+		} else if (this.selection) {
 			const picked = await this.chunksForSelection(settings, token);
 			if (!picked || token !== this.startToken) return;
 			chunks = picked;
@@ -301,7 +318,7 @@ export class PracticeView extends ItemView {
 			chunks = await this.services.noteChunks.chunksFor(file, toExtractOptions(settings));
 			if (token !== this.startToken) return;
 		}
-		if (!this.selection && !isPractisable(chunks, settings.minNoteWords)) {
+		if (!this.selection && !this.drill && !isPractisable(chunks, settings.minNoteWords)) {
 			this.renderMessage(
 				'Not enough text to practise',
 				`With these options the note has ${totalWords(chunks)} typeable words; at least ${settings.minNoteWords} are needed. Try turning on more content above.`,
@@ -324,7 +341,7 @@ export class PracticeView extends ItemView {
 				match: this.matchOptions,
 				thresholds: toThresholds(settings),
 				dayStartsAt: dayStartMinutes(settings),
-				source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
+				source: this.drill ? 'drill' : this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
 				level: this.level,
 			},
 			this.services.deps,
@@ -585,6 +602,15 @@ export class PracticeView extends ItemView {
 		}
 
 		if (this.coversSeveralNotes()) this.renderSources(column, summary);
+
+		if (summary.weakKeys?.length) {
+			const keys = column.createDiv({ cls: 'ttr-weak' });
+			keys.createEl('h4', { text: 'Keys to watch' });
+			const worst = summary.weakKeys.filter((k) => k.errors > 0).slice(0, 5);
+			keys.createEl('p', {
+				text: worst.length > 0 ? worst.map((k) => `${k.key} (${k.errors} wrong of ${k.strokes})`).join(', ') : `Slowest: ${summary.weakKeys.slice(0, 5).map((k) => `${k.key} (${k.avgMs} ms)`).join(', ')}`,
+			});
+		}
 
 		if (summary.weakWords?.length) {
 			const weak = column.createDiv({ cls: 'ttr-weak' });

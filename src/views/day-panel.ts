@@ -37,7 +37,8 @@ export function renderDayPanel(
 
 		const notes = item.createDiv({ cls: 'ttr-session-notes' });
 		const at = Date.parse(session.endedAt);
-		const paths = [...new Set(session.chunks.map((chunk) => ctx.resolve(chunk.notePath, Number.isNaN(at) ? 0 : at)))];
+		const paths = [...new Set(session.chunks.filter((chunk) => chunk.notePath !== '').map((chunk) => ctx.resolve(chunk.notePath, Number.isNaN(at) ? 0 : at)))];
+		if (session.source === 'drill') notes.createSpan({ cls: 'ttr-badge', text: 'Key drill' });
 		for (const path of paths) {
 			if (ctx.noteExists(path)) {
 				const link = notes.createEl('button', { cls: 'ttr-link', text: noteName(path), attr: { 'aria-label': `Open ${noteName(path)}` } });

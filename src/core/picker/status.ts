@@ -41,7 +41,7 @@ export function practisedChunkIds(
 ): Map<string, Set<string>> {
 	const out = new Map<string, Set<string>>();
 	for (const session of sessions) {
-		if (!session.qualifies) continue;
+		if (!session.qualifies || session.source === 'drill') continue;
 		const at = Date.parse(session.endedAt);
 		for (const chunk of session.chunks) {
 			const path = resolvePath(chunk.notePath, Number.isNaN(at) ? 0 : at);

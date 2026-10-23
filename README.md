@@ -32,6 +32,9 @@ Choose a **Style** in the options bar (or the settings):
 
 All three styles record the same session summary, count towards the calendar, streaks and the schedule, and keep their speed figures apart (WPM is never mixed between styles). The recall levels (Fade, Hint) belong to the Lines style.
 
+### Key drill and weak keys
+Every session notes, for each key you needed, how often it was wrong and how fast it came, and keeps the ten weakest (the most often wrong, then clearly slow ones). Only that small summary is saved, never your keystrokes. The **Weak keys** card on the Overview shows a keyboard tinted by how weak each key is, and **Practise weak keys** (or the command **Key drill**) starts a drill: 50 words taken from your own notes that give those keys the most practice, typed in whichever style you have chosen. A drill belongs to no note, so it never moves a review date or a note's practised status; it counts towards the calendar and streaks like any session, and the day panel marks it. After any session, "Keys to watch" lists the keys that went worst.
+
 ### Spaced repetition and recall levels
 Every chunk you type to the end gets a review date, and chunks come back when they are due. The **Overview** tab shows how many are due today, with a list of notes that have due or weak chunks and a **Practise due notes** button (also a command). The **Practise** tab shows a strength bar for each note and **Due** and **Weak** filters.
 - **How dates are set:** by accuracy (below 80% is *Again*, 80 to 92% *Hard*, 92 to 98% *Good*, above 98% *Easy*). A chunk climbs 1 day, 3 days, then longer; a bad session sends it back to a day. A chunk counts once a day (a bad result always counts). Chunks you have never typed are *new*, not due. Nothing is stored for this: the dates are worked out from your session history, so every device that has synced agrees.

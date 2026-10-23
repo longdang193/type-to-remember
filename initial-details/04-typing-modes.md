@@ -28,7 +28,7 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 ## Word box (added in Phase 7a, owner request)
 A fourth mode alongside the three below: a 10FastFingers-like word box. The chunk's words in order, a few lines visible, the current word highlighted, one input. A space commits the word (right or wrong); earlier words cannot be edited; Backspace works inside the current word. Accuracy counts keystrokes (a committed space is a right one); net WPM counts the characters of words typed right, with their spaces. Level 1 only for now (Fade and Hint belong to Lines). Summary `mode = "words"`; WPM is never mixed with other modes.
 
-## Race (built in Phase 7b) and Key drill (planned, owner approved)
+## Race (built in Phase 7b) and Key drill (built in Phase 7c)
 Race: a TypeRacer-like flowing paragraph with a lane, solo against a pace marker (the setting, or your average over your last ten qualifying races, 40 wpm before any), no network. Strict rules: a space commits a word only when it is exactly right; a wrong word's space is a mistake; Backspace always works. Summary `mode = "race"`. Key drill: practice words taken from your own notes that contain your weakest keys, with a keyboard view; it needs a per-session per-key aggregate (error counts and average speed, no per-keystroke sequence), a small addition to the data contract.
 
 ## Mode 2: Inline (Monkeytype style, later)

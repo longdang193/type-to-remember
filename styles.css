@@ -675,7 +675,8 @@
 	height: auto;
 	padding: 0;
 	font-size: var(--font-ui-small);
-	color: var(--text-accent);
+	/* A touch of the normal text colour in the accent, so the link text reaches 4.5:1 on the page. */
+	color: color-mix(in srgb, var(--text-accent) 78%, var(--text-normal));
 	background: none;
 	border: 0;
 	border-radius: 0;
@@ -1250,7 +1251,7 @@
 }
 
 .ttr-ui .ttr-table button.ttr-link {
-	color: var(--text-accent);
+	color: color-mix(in srgb, var(--text-accent) 78%, var(--text-normal));
 }
 
 .ttr-ui .ttr-table button.ttr-link:hover:not(:disabled) {
@@ -1439,4 +1440,53 @@
 
 .ttr-practice .ttr-input.ttr-word-input.is-blocked {
 	border-color: var(--text-error);
+}
+
+/* Weak keys card and keyboard heat view */
+.ttr-dash-keys {
+	margin-bottom: var(--size-4-4);
+}
+
+.ttr-keys-card {
+	padding: var(--size-4-4);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+}
+
+.ttr-keys-card h4 {
+	margin: 0;
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-medium);
+}
+
+.ttr-keyboard {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-2-2);
+	margin-top: var(--size-4-3);
+}
+
+.ttr-keyboard-row {
+	display: flex;
+	gap: var(--size-2-2);
+	padding-left: calc(var(--ttr-key-offset, 0) * 2.25rem);
+}
+
+.ttr-key {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 2rem;
+	height: 2rem;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	/* The weaker the key, the stronger the tint. */
+	background: color-mix(in srgb, var(--interactive-accent) calc(var(--ttr-key-heat, 0) * 62%), var(--background-secondary));
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+}
+
+.ttr-key.is-unknown {
+	color: var(--text-muted);
 }

@@ -31,7 +31,8 @@ export interface Replay {
 export function replaySessions(sessions: readonly SessionSummary[], scheduler: Scheduler, resolve: PathResolver): Replay {
 	const ordered = sessions
 		.map((session) => ({ session, ended: Date.parse(session.endedAt) }))
-		.filter((item) => !Number.isNaN(item.ended))
+		// A key drill is practice on words, not on a note's chunks, so it never moves a schedule.
+		.filter((item) => !Number.isNaN(item.ended) && item.session.source !== 'drill')
 		.sort((a, b) => a.ended - b.ended || a.session.sessionId.localeCompare(b.session.sessionId));
 
 	const chunks = new Map<string, ChunkRecord>();

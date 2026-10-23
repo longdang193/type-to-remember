@@ -6,6 +6,7 @@ import { toExtractOptions } from './core/settings';
 import type { LineSessionDeps } from './modes/line/session';
 import { getDeviceId } from './obsidian/device-id';
 import { NoteChunks } from './obsidian/note-chunks';
+import { KeysService } from './obsidian/keys-service';
 import { NoteIndex } from './obsidian/note-index';
 import { QueueService } from './obsidian/queue-service';
 import { RandomService } from './obsidian/random-service';
@@ -63,6 +64,7 @@ export default class TypeToRememberPlugin extends Plugin {
 		services.suggestLevel = (summary) => schedule.suggestionFor(summary);
 		services.racePace = async () => resolvePace(settings.get().racePaceWpm, await history.loadAll());
 		queue.useSchedule(schedule);
+		const keysService = new KeysService(this.app, noteChunks, index, history, settings, { next: () => Math.random() });
 		const bags = new RandomBagStore(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
 		const random = new RandomService(this.app, noteChunks, index, history, aliases, bags, settings, () => deps.now(), { next: () => Math.random() }, schedule);
 		const surprise = (): void => void random.surprise((spec) => void this.openPracticeSelection(spec));
@@ -99,6 +101,7 @@ export default class TypeToRememberPlugin extends Plugin {
 						openNote: (path) => this.openNote(path),
 					},
 					random: { app: this.app, random, index, settings, surprise },
+					keys: { keys: keysService, practiseKeys: () => void this.practiseKeys(keysService) },
 					due: {
 						schedule,
 						practiseDue: () => void this.practiseDue(schedule),
@@ -229,6 +232,12 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: 'key-drill',
+			name: 'Key drill',
+			callback: () => void this.practiseKeys(keysService),
+		});
+
+		this.addCommand({
 			id: 'practise-due',
 			name: 'Practise due notes',
 			callback: () => void this.practiseDue(schedule),
@@ -338,6 +347,22 @@ export default class TypeToRememberPlugin extends Plugin {
 		} catch (error) {
 			console.error('[type-to-remember] could not start a due session', error);
 			new Notice('Could not start a due session.');
+		}
+	}
+
+	/** Words from your notes that give your weakest keys the most practice, in one session. */
+	private async practiseKeys(keys: KeysService): Promise<void> {
+		try {
+			const drill = await keys.drill();
+			if (!drill || drill.words.length === 0) {
+				new Notice('There are no notes to take words from yet. Opt some notes in first.');
+				return;
+			}
+			if (drill.keys.length === 0) new Notice('No weak keys yet, so this is a general warm-up. They show up after a few sessions.');
+			await this.showPractice({ drill: { words: drill.words } });
+		} catch (error) {
+			console.error('[type-to-remember] could not start a key drill', error);
+			new Notice('Could not start a key drill.');
 		}
 	}
 

@@ -18,7 +18,7 @@ const AGE_CAP_DAYS = 30;
 export function noteHistory(sessions: readonly SessionSummary[], resolve: PathResolver): Map<string, NoteHistory> {
 	const out = new Map<string, NoteHistory>();
 	for (const session of sessions) {
-		if (!session.qualifies) continue;
+		if (!session.qualifies || session.source === 'drill') continue;
 		const ended = Date.parse(session.endedAt);
 		if (Number.isNaN(ended)) continue;
 		const byNote = new Map<string, number[]>();

@@ -230,3 +230,12 @@ describe('level suggestions', () => {
 		expect(noteSessionGrades([...reviews], 'n.md', 1)).toEqual(['easy', 'hard']);
 	});
 });
+
+describe('key drills', () => {
+	it('never move a schedule', () => {
+		const drill = { ...session('d', '2026-10-01T10:00:00Z', '2026-10-01', 1, [{ chunkId: 'drill-1:0', notePath: '' }]), source: 'drill' } as unknown as SessionSummary;
+		const real = session('r', '2026-10-01T11:00:00Z', '2026-10-01', 1, [{ chunkId: 'c9', notePath: 'a.md' }]);
+		const out = replaySessions([drill, real], sm2, identity);
+		expect([...out.chunks.keys()]).toEqual(['c9']);
+	});
+});

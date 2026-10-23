@@ -20,6 +20,8 @@ import { renderHeaderStrip } from './header-strip';
 import { DueSection } from './due-section';
 import type { DueServices } from './due-section';
 import { HeatmapGrid } from './heatmap';
+import { KeysSection } from './keys-section';
+import type { KeysServices } from './keys-section';
 import { PractiseSection } from './practise-section';
 import { QueueSection } from './queue-section';
 import { RandomSection } from './random-section';
@@ -53,6 +55,7 @@ export interface DashboardServices {
 	queue: QueueServices;
 	random: RandomServices;
 	due: DueServices;
+	keys: KeysServices;
 }
 
 /**
@@ -71,6 +74,8 @@ export class DashboardView extends ItemView {
 	private heatHost: HTMLElement | null = null;
 	private dayHost: HTMLElement | null = null;
 	private dueHost: HTMLElement | null = null;
+	private keysHost: HTMLElement | null = null;
+	private keysSection: KeysSection | null = null;
 	private dueSection: DueSection | null = null;
 	private grid: HeatmapGrid | null = null;
 	private tooltip: Tooltip | null = null;
@@ -129,6 +134,9 @@ export class DashboardView extends ItemView {
 		this.dueHost = overview.createDiv({ cls: 'ttr-dash-due' });
 		this.dueSection = new DueSection(this.dueHost, this.services.due);
 		void this.dueSection.render();
+		this.keysHost = overview.createDiv({ cls: 'ttr-dash-keys' });
+		this.keysSection = new KeysSection(this.keysHost, this.services.keys);
+		void this.keysSection.render();
 		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
 		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
 		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
@@ -147,6 +155,7 @@ export class DashboardView extends ItemView {
 			this.services.history.refresh();
 		});
 		this.register(this.services.history.onChange(() => void this.render()));
+		this.register(this.services.history.onChange(() => void this.keysSection?.render()));
 		this.register(this.services.aliases.onChange(() => void this.render()));
 		this.register(this.services.settings.subscribe(() => void this.render()));
 		// Sessions from another device arrive through sync, so reload when this tab comes to the front.

@@ -1,9 +1,10 @@
 /** Fixed contracts between layers (see initial-details/05-data-contracts.md). */
+import type { KeyStat } from './keys/types';
 
 export type Mode = 'line' | 'words' | 'race' | 'inline' | 'chat';
 export type Level = 1 | 2 | 3 | 4 | 5;
 export type WpmKind = 'live' | 'estimated';
-export type Source = 'note' | 'multi' | 'random';
+export type Source = 'note' | 'multi' | 'random' | 'drill';
 
 /** How long a session lasts: a time limit, a word count, or until the note is done. */
 export type Preset = { kind: 'none' } | { kind: 'time'; seconds: number } | { kind: 'words'; count: number };
@@ -114,4 +115,6 @@ export interface SessionSummary {
 	qualifies: boolean;
 	source: Source;
 	weakWords?: WeakWord[];
+	/** The keys that went worst this session: most often wrong, then slowest (at most ten). */
+	weakKeys?: KeyStat[];
 }

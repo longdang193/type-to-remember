@@ -393,3 +393,29 @@ describe('progress through a chunk', () => {
 		expect(snap.chunkSeconds).toBe(0);
 	});
 });
+
+describe('weak keys in the summary', () => {
+	it('names the keys that went wrong or slow, from the character that was needed', () => {
+		const { session, clock } = setup([makeChunk('aaa bbb aaa bbb')]);
+		let value = '';
+		const press = (ch: string, gap: number): void => {
+			clock.advance(gap);
+			value += ch;
+			session.typed(value);
+			value = session.snapshot().typed;
+		};
+		for (const ch of 'aaa ') press(ch, 0.1);
+		for (const ch of 'bbb ') press(ch, 0.1);
+		for (const ch of 'aaa ') press(ch, 0.1);
+		for (const ch of 'bbX') press(ch, 0.1);
+		const keys = session.toSummary()?.weakKeys ?? [];
+		expect(keys.find((k) => k.key === 'b')).toMatchObject({ strokes: 6, errors: 1 });
+		expect(keys.find((k) => k.key === 'a')).toBeUndefined();
+		expect(keys.every((k) => k.key !== ' ')).toBe(true);
+	});
+	it('leaves weakKeys out when nothing was typed enough', () => {
+		const { session } = setup([makeChunk(FOUR)]);
+		typeChars(session, 'al');
+		expect(session.toSummary()?.weakKeys).toBeUndefined();
+	});
+});

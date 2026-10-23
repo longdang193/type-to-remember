@@ -637,3 +637,14 @@ function typeAndSummarise(session: LineSession): ReturnType<LineSession['toSumma
 	typeAllLines(session, new FakeClock());
 	return session.toSummary();
 }
+
+describe('weak keys in the summary (line style)', () => {
+	it('names keys that went wrong, from the character that was needed', () => {
+		const { session } = setup([makeChunk('aaa bbb aaa bbb ccc ddd eee')]);
+		typeChars(session, 'aaa bbb aaa bbb ccc ddd exe');
+		const keys = session.toSummary()?.weakKeys ?? [];
+		expect(keys.find((k) => k.key === 'e')).toMatchObject({ strokes: 3, errors: 1 });
+		// a key that was never wrong, and not slow, is not a weak key
+		expect(keys.find((k) => k.key === 'a')).toBeUndefined();
+	});
+});

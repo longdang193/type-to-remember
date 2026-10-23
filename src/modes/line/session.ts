@@ -1,6 +1,7 @@
 import { layoutLines, textCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
+import { createKeyRecorder } from '../../core/keys/keystats';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
 import { qualifies } from '../../core/stats/qualify';
 import { countWords } from '../../core/text';
@@ -130,6 +131,7 @@ function wordAt(chars: string[], index: number): string {
  */
 export function createLineSession(chunks: Chunk[], config: LineSessionConfig, deps: LineSessionDeps): LineSession {
 	const done: ChunkRun[] = [];
+	const keys = createKeyRecorder();
 	let layout = config.layout;
 	let run: ChunkRun | null = chunks[0] ? newRun(chunks[0], 0, layout) : null;
 	let phase: Phase = run ? 'ready' : 'finished';
@@ -285,7 +287,9 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const want = expected[i] ?? '';
 			const got = next[i] ?? '';
 			r.keystrokes += 1;
-			if (charsMatch(want, got, config.match)) {
+			const ok = charsMatch(want, got, config.match);
+			keys.record(want, ok, deps.now());
+			if (ok) {
 				r.correct += 1;
 			} else {
 				r.errors += 1;
@@ -384,6 +388,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		};
 		summary.qualifies = qualifies(summary, config.thresholds);
 		if (weakWords.length > 0) summary.weakWords = weakWords;
+		const weakKeys = keys.toWeakKeys();
+		if (weakKeys.length > 0) summary.weakKeys = weakKeys;
 		return summary;
 	};
 

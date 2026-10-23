@@ -30,7 +30,8 @@ Fixed interfaces between layers. Implement as TypeScript types in `src/core/type
 | wpmKind | enum | "live" / "estimated" |
 | accuracy | number | 0–1 |
 | qualifies | boolean | Passed min accuracy and min length (for heatmap and streak) |
-| source | enum | "note" / "multi" / "random" |
+| source | enum | "note" / "multi" / "random" / "drill" (a key drill: its chunks belong to no note) |
+| weakKeys | array | Optional, `{ key, strokes, errors, avgMs }`, at most 10 keys: the most often wrong, then clearly slow ones (Phase 7c, owner approved). An aggregate per session, not a keystroke sequence |
 | weakWords | array | Optional, `{ word, errors }`, top mistyped words (cap at 10). Discarded with a restarted chunk attempt |
 
 ## Storage layout (inside the plugin's own folder)
