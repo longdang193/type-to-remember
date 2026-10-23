@@ -7,7 +7,9 @@
 - New right-sidebar panel for the note you are reading: headings with checkboxes and a play button each, the note's status, and an "Add to type to remember" button for notes not yet opted in. Commands: "Open note panel", "Open home page".
 - One typing session at a time: starting a session anywhere reuses the single practice tab and saves what was typed so far as a partial session.
 - Rows use Obsidian's explorer classes (size, hover and colours follow the theme); names use hidden text instead of aria-label, so the stray hover tooltip is gone.
-- Still to do from the agreed plan: auto-pause when the practice tab is hidden, "Start on current heading", queue (`queue`, `queue_repeat`, activity-specific `queue_<activity>_done`), spec updates (07, 10).
+- A running session pauses by itself when its tab or the window is hidden, so the timer only counts visible time.
+- New command "Start on current heading" (the section under the cursor, with its parents); starting over a running session shows a notice that the unfinished one was saved.
+- Still to do from the agreed plan: queue (`queue`, `queue_repeat`, activity-specific `queue_<activity>_done`), spec updates (07, 10).
 
 ### Wide, self-resizing prompt lines (owner request)
 - Prompt lines now fill the pane (default "Fit window") and are cut again when the window, a sidebar, zoom or font size changes. The typing line stays exactly as wide as the active prompt line, in both positions.

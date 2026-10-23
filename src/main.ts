@@ -1,4 +1,4 @@
-import { Notice, Plugin, TFile, TFolder } from 'obsidian';
+import { MarkdownView, Notice, Plugin, TFile, TFolder } from 'obsidian';
 import type { WorkspaceLeaf } from 'obsidian';
 import type { SelectionSpec } from './core/picker/selection';
 import { toExtractOptions } from './core/settings';
@@ -130,6 +130,17 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 
 		this.addCommand({
+			id: 'start-on-current-heading',
+			name: 'Start on current heading',
+			checkCallback: (checking) => {
+				const target = this.currentHeading();
+				if (!target) return false;
+				if (!checking) void this.showPractice({ selection: { entries: [{ path: target.path, headings: [target.heading] }] } });
+				return true;
+			},
+		});
+
+		this.addCommand({
 			id: 'open-note-panel',
 			name: 'Open note panel',
 			callback: () => void this.openNotePanel(),
@@ -173,7 +184,11 @@ export default class TypeToRememberPlugin extends Plugin {
 	 * what was typed so far as a partial session, then starts the new one.
 	 */
 	private async showPractice(state: Record<string, unknown>): Promise<void> {
-		const leaf = this.app.workspace.getLeavesOfType(PRACTICE_VIEW_TYPE)[0] ?? this.tabLeaf();
+		const existing = this.app.workspace.getLeavesOfType(PRACTICE_VIEW_TYPE)[0];
+		if (existing?.view instanceof PracticeView && existing.view.isMidSession()) {
+			new Notice('Saved your unfinished session and started a new one.');
+		}
+		const leaf = existing ?? this.tabLeaf();
 		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state });
 		await this.app.workspace.revealLeaf(leaf);
 	}
@@ -190,6 +205,22 @@ export default class TypeToRememberPlugin extends Plugin {
 	/** Practise several notes or sections chosen in the picker, in one session. */
 	private async openPracticeSelection(spec: SelectionSpec): Promise<void> {
 		await this.showPractice({ selection: spec });
+	}
+
+	/** The heading (with its parents) that the cursor of the open note is under, if any. */
+	private currentHeading(): { path: string; heading: string[] } | null {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const file = view?.file;
+		if (!view || !file) return null;
+		const line = view.editor.getCursor().line;
+		const headings = this.app.metadataCache.getFileCache(file)?.headings ?? [];
+		const trail: { level: number; text: string }[] = [];
+		for (const h of headings) {
+			if (h.position.start.line > line) break;
+			while (trail.length > 0 && (trail[trail.length - 1]?.level ?? 0) >= h.level) trail.pop();
+			trail.push({ level: h.level, text: h.heading });
+		}
+		return trail.length > 0 ? { path: file.path, heading: trail.map((t) => t.text) } : null;
 	}
 
 	/** Show the note panel in the right sidebar, reusing it if it is already open. */

@@ -175,6 +175,12 @@ export class PracticeView extends ItemView {
 		return Promise.resolve();
 	}
 
+	/** True while someone is part-way through typing, so a new session would cut it short. */
+	isMidSession(): boolean {
+		const snap = this.session?.snapshot();
+		return snap?.phase === 'typing' || snap?.phase === 'paused';
+	}
+
 	async onClose(): Promise<void> {
 		// A session left open when the tab closes still counts what was typed.
 		this.startToken++;
@@ -389,6 +395,11 @@ export class PracticeView extends ItemView {
 	private onTick(): void {
 		const session = this.session;
 		if (!session) return;
+		// The timer only counts time you can see: a hidden tab or window pauses a running session.
+		if (session.snapshot().phase === 'typing' && (document.hidden || !this.contentEl.isShown())) {
+			session.pause();
+			this.renderLines();
+		}
 		session.tick();
 		if (session.snapshot().phase === 'finished') this.showResults();
 		else this.updateStats();
