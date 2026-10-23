@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Redesign: right-sidebar note panel, home page, one practice tab (owner decision)
+- The left-sidebar note picker is removed. Its tree, search, New/Updated filters, multi-select and estimates now live in the "Practise" section of the home page (the old dashboard, now "Overview" + "Practise").
+- New right-sidebar panel for the note you are reading: headings with checkboxes and a play button each, the note's status, and an "Add to type to remember" button for notes not yet opted in. Commands: "Open note panel", "Open home page".
+- One typing session at a time: starting a session anywhere reuses the single practice tab and saves what was typed so far as a partial session.
+- Rows use Obsidian's explorer classes (size, hover and colours follow the theme); names use hidden text instead of aria-label, so the stray hover tooltip is gone.
+- Still to do from the agreed plan: auto-pause when the practice tab is hidden, "Start on current heading", queue (`queue`, `queue_repeat`, activity-specific `queue_<activity>_done`), spec updates (07, 10).
+
 ### Wide, self-resizing prompt lines (owner request)
 - Prompt lines now fill the pane (default "Fit window") and are cut again when the window, a sidebar, zoom or font size changes. The typing line stays exactly as wide as the active prompt line, in both positions.
 - Settings (plugin settings and, for line width, the gear panel): "Line width" (fit window or short lines), "Maximum line length" (0 = as wide as the window), "Space at the line end" (default 4 characters).

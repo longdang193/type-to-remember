@@ -71,3 +71,6 @@
 
 ## Wide prompt lines (after Phase 4)
 - 367 tests pass (width layout, re-flow rules including narrowing mid-line, exact word-limit finish, settings validation). Real app, real key events: lines fill the pane (about 96 characters at 1352 px with a 4-character right gap), narrowing mid-line re-cuts the active line and keeps the typed text, widening and sidebar toggles re-flow by themselves, "Short lines" and "Fit window" chips switch correctly, maximum length and end space work, a 25-word session ends at exactly 25 words, the overflow guard pulls lines in when characters are wider than measured. Not covered: Windows, Linux, IME, fonts other than the default monospace.
+
+## Redesign (after Phase 4)
+- Left picker removed; right-sidebar note panel and home-page Practise section added; one practice tab enforced (verified: two starts, one tab). 367 tests, lint and build clean. Not yet done: auto-pause when hidden, Start on current heading, queue, spec/doc updates, Windows/Linux checks.

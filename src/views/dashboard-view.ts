@@ -1,5 +1,5 @@
 import { ItemView } from 'obsidian';
-import type { WorkspaceLeaf } from 'obsidian';
+import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { HEATMAP_METRICS, dailyTotals, minutesBetween, sessionsOnDay } from '../core/stats/aggregate';
 import type { DayTotals, HeatmapMetric } from '../core/stats/aggregate';
 import { startOfWeek } from '../core/stats/calendar';
@@ -17,9 +17,17 @@ import type { SettingsStore } from '../storage/settings-store';
 import { renderDayPanel } from './day-panel';
 import { renderHeaderStrip } from './header-strip';
 import { HeatmapGrid } from './heatmap';
+import { PractiseSection } from './practise-section';
+import type { PractiseServices } from './practise-section';
 import { Tooltip } from './tooltip';
 
 export const DASHBOARD_VIEW_TYPE = 'type-to-remember-dashboard';
+
+export type HomeSection = 'overview' | 'practise';
+const SECTIONS: { value: HomeSection; label: string }[] = [
+	{ value: 'overview', label: 'Overview' },
+	{ value: 'practise', label: 'Practise' },
+];
 
 export interface DashboardServices {
 	history: SessionHistory;
@@ -31,9 +39,14 @@ export interface DashboardServices {
 	noteExists(path: string): boolean;
 	/** Renames the plugin has seen, for history written under old note paths. */
 	aliases: { resolver(): Promise<PathResolver>; refresh(): void; onChange(listener: () => void): () => void };
+	/** What the Practise section needs. */
+	practise: PractiseServices;
 }
 
-/** The dashboard tab: streaks, this week's minutes, the heatmap, and a per-day session list. */
+/**
+ * The home page. "Overview" shows streaks, this week's minutes, the calendar and a per-day session
+ * list; "Practise" is where you choose notes and headings to practise.
+ */
 export class DashboardView extends ItemView {
 	private token = 0;
 	private sessions: SessionSummary[] = [];
@@ -47,6 +60,12 @@ export class DashboardView extends ItemView {
 	private dayHost: HTMLElement | null = null;
 	private grid: HeatmapGrid | null = null;
 	private tooltip: Tooltip | null = null;
+	private section: HomeSection = 'overview';
+	private column: HTMLElement | null = null;
+	private tabsEl: HTMLElement | null = null;
+	private overviewEl: HTMLElement | null = null;
+	private practiseEl: HTMLElement | null = null;
+	private practiseSection: PractiseSection | null = null;
 
 	constructor(
 		leaf: WorkspaceLeaf,
@@ -60,7 +79,17 @@ export class DashboardView extends ItemView {
 	}
 
 	getDisplayText(): string {
-		return 'Type to remember dashboard';
+		return 'Type to remember';
+	}
+
+	getState(): Record<string, unknown> {
+		return { section: this.section };
+	}
+
+	async setState(state: unknown, result: ViewStateResult): Promise<void> {
+		const wanted = (state as { section?: unknown } | null)?.section;
+		if (wanted === 'overview' || wanted === 'practise') this.showSection(wanted);
+		await super.setState(state, result);
 	}
 
 	getIcon(): string {
@@ -70,13 +99,22 @@ export class DashboardView extends ItemView {
 	onOpen(): Promise<void> {
 		this.contentEl.addClass('ttr-dashboard');
 		const column = this.contentEl.createDiv({ cls: 'ttr-dash-column' });
-		this.headerHost = column.createDiv({ cls: 'ttr-dash-header' });
-		this.controlsHost = column.createDiv({ cls: 'ttr-dash-controls' });
-		this.heatHost = column.createDiv({ cls: 'ttr-dash-heat' });
-		this.dayHost = column.createDiv({ cls: 'ttr-dash-day' });
+		this.column = column;
+		this.tabsEl = column.createDiv({ cls: 'ttr-dash-tabs', attr: { role: 'group' } });
+		this.tabsEl.createSpan({ cls: 'ttr-sr-only', text: 'Section', attr: { id: 'ttr-home-sections' } });
+		this.tabsEl.setAttribute('aria-labelledby', 'ttr-home-sections');
+		const overview = column.createDiv({ cls: 'ttr-dash-overview' });
+		this.overviewEl = overview;
+		this.practiseEl = column.createDiv({ cls: 'ttr-dash-practise ttr-hidden' });
+		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
+		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
+		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
+		this.dayHost = overview.createDiv({ cls: 'ttr-dash-day' });
 		this.tooltip = new Tooltip(this.contentEl);
 		this.grid = new HeatmapGrid(this.heatHost);
 		this.register(() => this.tooltip?.destroy());
+		this.register(() => this.practiseSection?.destroy());
+		this.renderTabs();
 
 		this.addAction('refresh-cw', 'Refresh', () => {
 			this.services.aliases.refresh();
@@ -95,6 +133,33 @@ export class DashboardView extends ItemView {
 		this.headerHost.createDiv({ cls: 'ttr-hint', text: 'Loading…' });
 		void this.render();
 		return Promise.resolve();
+	}
+
+	/** Switch between the home page's sections. */
+	private showSection(section: HomeSection): void {
+		this.section = section;
+		this.renderTabs();
+		this.overviewEl?.toggleClass('ttr-hidden', section !== 'overview');
+		this.practiseEl?.toggleClass('ttr-hidden', section !== 'practise');
+		this.column?.toggleClass('ttr-dash-wide', section === 'practise');
+		if (section === 'practise' && this.practiseEl) {
+			this.practiseSection ??= new PractiseSection(this.practiseEl, this.services.practise);
+			this.practiseSection.show();
+		}
+	}
+
+	private renderTabs(): void {
+		const host = this.tabsEl;
+		if (!host) return;
+		for (const el of Array.from(host.querySelectorAll('button'))) el.remove();
+		for (const { value, label } of SECTIONS) {
+			const button = host.createEl('button', {
+				cls: this.section === value ? 'ttr-chip is-active' : 'ttr-chip',
+				text: label,
+				attr: { 'aria-pressed': String(this.section === value) },
+			});
+			button.addEventListener('click', () => this.showSection(value));
+		}
 	}
 
 	private today(settings: PluginSettings): string {

@@ -1,5 +1,4 @@
-import { ItemView } from 'obsidian';
-import type { WorkspaceLeaf } from 'obsidian';
+import { startsWithPath } from '../core/picker/headings';
 import { renamedPath } from '../core/picker/rename';
 import { buildRows, isTooShort, visibleNotesUnder } from '../core/picker/rows';
 import type { RowInput } from '../core/picker/rows';
@@ -8,7 +7,6 @@ import type { SelectionSpec } from '../core/picker/selection';
 import { practisedChunkIds } from '../core/picker/status';
 import { buildFolderTree, findFolder, treeOrder } from '../core/picker/tree';
 import type { FolderNode, PickerFilter, TreeRow } from '../core/picker/types';
-import { startsWithPath } from '../core/picker/headings';
 import { count, formatMinutes } from '../core/stats/format';
 import type { NoteIndex, RenameEvent } from '../obsidian/note-index';
 import type { AliasLog } from '../storage/alias-log';
@@ -16,18 +14,16 @@ import type { SessionHistory } from '../storage/session-history';
 import type { SettingsStore } from '../storage/settings-store';
 import { VirtualTree } from './tree/virtual-tree';
 
-export const PICKER_VIEW_TYPE = 'type-to-remember-picker';
-
 /** Typing speed used only to estimate how long a selection will take. */
 const ESTIMATE_WPM = 40;
 const SEARCH_DEBOUNCE_MS = 150;
 
-export interface PickerServices {
+export interface PractiseServices {
 	index: NoteIndex;
 	history: SessionHistory;
 	aliases: AliasLog;
 	settings: SettingsStore;
-	/** Open a practice tab for this selection. */
+	/** Open the practice tab for this selection. */
 	practise(spec: SelectionSpec): void;
 }
 
@@ -37,10 +33,14 @@ const FILTERS: { value: PickerFilter; label: string }[] = [
 	{ value: 'updated', label: 'Updated' },
 ];
 
-/** Left-sidebar tree of opted-in notes and their headings, with search, filters and multi-select. */
-export class PickerView extends ItemView {
+/**
+ * The "Practise" section of the home page: a tree of opted-in notes and their headings, with search,
+ * All/New/Updated filters and multi-select, and a summary with a Start button beside it.
+ */
+export class PractiseSection {
 	private readonly expanded = new Set<string>();
 	private readonly selection = new Selection();
+	private readonly disposers: (() => void)[] = [];
 	private query = '';
 	private filter: PickerFilter = 'all';
 	private practised: Map<string, Set<string>> = new Map();
@@ -49,42 +49,49 @@ export class PickerView extends ItemView {
 	private refreshTimer: number | null = null;
 	private searchTimer: number | null = null;
 	private lastInput: RowInput | null = null;
+	private built = false;
 
 	private tree: VirtualTree | null = null;
 	private hintEl: HTMLElement | null = null;
 	private messageEl: HTMLElement | null = null;
 	private treeHost: HTMLElement | null = null;
 	private chipsEl: HTMLElement | null = null;
-	private infoEl: HTMLElement | null = null;
+	private notesStat: HTMLElement | null = null;
+	private chunksStat: HTMLElement | null = null;
+	private timeStat: HTMLElement | null = null;
 	private practiseBtn: HTMLButtonElement | null = null;
 	private clearBtn: HTMLButtonElement | null = null;
 
 	constructor(
-		leaf: WorkspaceLeaf,
-		private readonly services: PickerServices,
-	) {
-		super(leaf);
+		private readonly host: HTMLElement,
+		private readonly services: PractiseServices,
+	) {}
+
+	/** Build the section the first time it is shown; refresh it every time. */
+	show(): void {
+		if (!this.built) this.build();
+		this.services.index.start();
+		void this.loadPractised();
+		this.scheduleRefresh();
 	}
 
-	getViewType(): string {
-		return PICKER_VIEW_TYPE;
+	destroy(): void {
+		for (const dispose of this.disposers) dispose();
+		this.disposers.length = 0;
+		if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
+		if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+		this.tree?.destroy();
 	}
 
-	getDisplayText(): string {
-		return 'Type to remember notes';
-	}
+	// ---- building ----------------------------------------------------------------------------
 
-	getIcon(): string {
-		return 'keyboard';
-	}
+	private build(): void {
+		this.built = true;
+		const wrap = this.host.createDiv({ cls: 'ttr-practise' });
+		const browse = wrap.createDiv({ cls: 'ttr-practise-browse' });
 
-	onOpen(): Promise<void> {
-		this.contentEl.addClass('ttr-picker');
-		const search = this.contentEl.createDiv({ cls: 'ttr-picker-search' });
-		const input = search.createEl('input', {
-			cls: 'ttr-picker-input',
-			attr: { type: 'search', placeholder: 'Search notes and headings', 'aria-label': 'Search notes and headings', spellcheck: 'false' },
-		});
+		const search = browse.createDiv({ cls: 'search-input-container ttr-practise-search' });
+		const input = search.createEl('input', { attr: { type: 'search', placeholder: 'Search notes and headings', spellcheck: 'false' } });
 		input.addEventListener('input', () => {
 			if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
 			this.searchTimer = window.setTimeout(() => {
@@ -92,15 +99,12 @@ export class PickerView extends ItemView {
 				this.scheduleRefresh();
 			}, SEARCH_DEBOUNCE_MS);
 		});
-		this.register(() => {
-			if (this.searchTimer !== null) window.clearTimeout(this.searchTimer);
-			if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
-		});
 
-		this.chipsEl = this.contentEl.createDiv({ cls: 'ttr-picker-filters', attr: { role: 'group', 'aria-label': 'Filter notes' } });
-		this.hintEl = this.contentEl.createDiv({ cls: 'ttr-hint ttr-picker-hint' });
-		this.treeHost = this.contentEl.createDiv({ cls: 'ttr-picker-tree' });
-		this.messageEl = this.contentEl.createDiv({ cls: 'ttr-message ttr-hidden' });
+		browse.createSpan({ cls: 'ttr-sr-only', text: 'Filter notes', attr: { id: 'ttr-practise-filter-name' } });
+		this.chipsEl = browse.createDiv({ cls: 'ttr-practise-filters', attr: { role: 'group', 'aria-labelledby': 'ttr-practise-filter-name' } });
+		this.hintEl = browse.createDiv({ cls: 'ttr-hint ttr-practise-hint' });
+		this.treeHost = browse.createDiv({ cls: 'ttr-practise-tree' });
+		this.messageEl = browse.createDiv({ cls: 'ttr-message ttr-hidden' });
 		this.tree = new VirtualTree(
 			this.treeHost,
 			{
@@ -111,22 +115,39 @@ export class PickerView extends ItemView {
 			},
 			'Opted-in notes',
 		);
-		this.register(() => this.tree?.destroy());
-		this.buildFooter();
+
+		const side = wrap.createDiv({ cls: 'ttr-practise-side' });
+		side.createEl('h4', { text: 'Your selection' });
+		side.createDiv({ cls: 'ttr-hint', text: 'Tick notes or headings, or click one to practise it straight away.' });
+		const stats = side.createDiv({ cls: 'ttr-practise-stats' });
+		const stat = (label: string): HTMLElement => {
+			const cell = stats.createDiv({ cls: 'ttr-cell' });
+			const value = cell.createDiv({ cls: 'ttr-cell-value', text: '0' });
+			cell.createDiv({ cls: 'ttr-cell-label', text: label });
+			return value;
+		};
+		this.notesStat = stat('Notes');
+		this.chunksStat = stat('Chunks');
+		this.timeStat = stat('About');
+		const actions = side.createDiv({ cls: 'ttr-actions' });
+		this.practiseBtn = actions.createEl('button', { cls: 'mod-cta', text: 'Practise selected' });
+		this.clearBtn = actions.createEl('button', { text: 'Clear' });
+		this.practiseBtn.addEventListener('click', () => this.practiseSelected());
+		this.clearBtn.addEventListener('click', () => {
+			this.selection.clear();
+			this.scheduleRefresh();
+		});
 		this.renderChips();
 
 		const { index } = this.services;
-		this.register(index.onStructure(() => this.onStructure()));
-		this.register(index.onData(() => this.scheduleRefresh()));
-		this.register(index.onRename((event) => this.onRename(event)));
-		this.register(this.services.history.onChange(() => void this.loadPractised()));
-		this.register(this.services.aliases.onChange(() => void this.loadPractised()));
-		this.register(this.services.settings.subscribe(() => this.scheduleRefresh()));
-
-		index.start();
-		void this.loadPractised();
-		this.scheduleRefresh();
-		return Promise.resolve();
+		this.disposers.push(
+			index.onStructure(() => this.onStructure()),
+			index.onData(() => this.scheduleRefresh()),
+			index.onRename((event) => this.onRename(event)),
+			this.services.history.onChange(() => void this.loadPractised()),
+			this.services.aliases.onChange(() => void this.loadPractised()),
+			this.services.settings.subscribe(() => this.scheduleRefresh()),
+		);
 	}
 
 	// ---- data --------------------------------------------------------------------------------
@@ -162,7 +183,7 @@ export class PickerView extends ItemView {
 	// ---- rendering ---------------------------------------------------------------------------
 
 	private scheduleRefresh(): void {
-		if (this.refreshTimer !== null) return;
+		if (this.refreshTimer !== null || !this.built) return;
 		this.refreshTimer = window.setTimeout(() => {
 			this.refreshTimer = null;
 			this.refresh();
@@ -191,7 +212,7 @@ export class PickerView extends ItemView {
 		const loading = index.loaded < index.total;
 		this.hintEl?.setText(loading ? `Loading ${index.loaded} of ${count(index.total, 'note')}…` : '');
 		this.showMessage(rows.length === 0 ? this.emptyMessage(index.total) : null);
-		this.updateFooter();
+		this.updateSummary();
 	}
 
 	private emptyMessage(total: number): { title: string; text: string } {
@@ -233,21 +254,8 @@ export class PickerView extends ItemView {
 		}
 	}
 
-	private buildFooter(): void {
-		const footer = this.contentEl.createDiv({ cls: 'ttr-picker-footer' });
-		this.infoEl = footer.createDiv({ cls: 'ttr-picker-info', attr: { 'aria-live': 'polite' } });
-		const actions = footer.createDiv({ cls: 'ttr-actions' });
-		this.practiseBtn = actions.createEl('button', { cls: 'mod-cta', text: 'Practise selected' });
-		this.clearBtn = actions.createEl('button', { text: 'Clear' });
-		this.practiseBtn.addEventListener('click', () => this.practiseSelected());
-		this.clearBtn.addEventListener('click', () => {
-			this.selection.clear();
-			this.scheduleRefresh();
-		});
-	}
-
 	/** Size of the selection as far as it is known: notes, chunks and an estimated time. */
-	private updateFooter(): void {
+	private updateSummary(): void {
 		const { index } = this.services;
 		let chunks = 0;
 		let words = 0;
@@ -266,13 +274,9 @@ export class PickerView extends ItemView {
 			words += picked.reduce((sum, c) => sum + c.wordCount, 0);
 		}
 		const n = spec.entries.length;
-		if (this.infoEl) {
-			this.infoEl.setText(
-				n === 0
-					? 'Tick notes or headings to practise several at once.'
-					: `${count(n, 'note')} selected · ${count(chunks, 'chunk')}${unknown > 0 ? ' so far' : ''} · about ${formatMinutes(words / ESTIMATE_WPM)}`,
-			);
-		}
+		this.notesStat?.setText(String(n));
+		this.chunksStat?.setText(unknown > 0 ? `${chunks}+` : String(chunks));
+		this.timeStat?.setText(formatMinutes(words / ESTIMATE_WPM));
 		if (this.practiseBtn) {
 			this.practiseBtn.disabled = n === 0;
 			this.practiseBtn.setText(n === 0 ? 'Practise selected' : `Practise ${count(n, 'note')}`);

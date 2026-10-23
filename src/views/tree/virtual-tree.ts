@@ -10,31 +10,46 @@ export interface TreeHandlers {
 	onVisible?(rows: readonly TreeRow[]): void;
 }
 
-const ROW_HEIGHT = 26;
+/** Fallback until the real row height has been measured. */
+const DEFAULT_PITCH = 27;
+/** Space between two rows, as in Obsidian's file explorer. */
+const ROW_GAP = 2;
 const OVERSCAN = 6;
 const ICONS = { folder: 'folder', note: 'file-text', heading: 'hash' } as const;
 
+let instances = 0;
+
 /**
- * A virtualised tree: only the rows in view exist in the DOM, however long the list is. Rows are
- * positioned by index through CSS custom properties. One row is the tab stop; arrow keys move it.
+ * A virtualised tree: only the rows in view exist in the DOM, however long the list is. Rows use
+ * Obsidian's own explorer classes, so they take the explorer's size, colours and hover from the
+ * theme, and the row height is measured from a real explorer-style row. Rows are positioned by
+ * index through CSS custom properties. One row is the tab stop; arrow keys move it.
  */
 export class VirtualTree {
 	private rows: TreeRow[] = [];
 	private focusId: string | null = null;
 	private pending = false;
+	private pitch = DEFAULT_PITCH;
 	private readonly scroller: HTMLElement;
 	private readonly spacer: HTMLElement;
+	private readonly probe: HTMLElement;
 	private readonly observer: ResizeObserver;
+	private readonly idPrefix: string;
 
 	constructor(
 		host: HTMLElement,
 		private readonly handlers: TreeHandlers,
 		label: string,
 	) {
+		this.idPrefix = `ttr-tree-${++instances}`;
+		// The name comes from hidden text, not aria-label, because Obsidian shows every aria-label as a hover tooltip.
+		host.createSpan({ cls: 'ttr-sr-only', text: label, attr: { id: `${this.idPrefix}-name` } });
 		this.scroller = host.createDiv({
 			cls: 'ttr-tree',
-			attr: { role: 'tree', 'aria-multiselectable': 'true', 'aria-label': label },
+			attr: { role: 'tree', 'aria-multiselectable': 'true', 'aria-labelledby': `${this.idPrefix}-name` },
 		});
+		this.probe = this.scroller.createDiv({ cls: 'ttr-tree-probe tree-item-self', attr: { 'aria-hidden': 'true' } });
+		this.probe.createDiv({ cls: 'tree-item-inner', text: 'Ag' });
 		this.spacer = this.scroller.createDiv({ cls: 'ttr-tree-spacer' });
 		this.scroller.addEventListener('scroll', () => this.schedule());
 		this.scroller.addEventListener('click', (ev) => this.onClick(ev));
@@ -50,7 +65,6 @@ export class VirtualTree {
 	/** Replace the rows. The focused row stays focused if it still exists. */
 	setRows(rows: TreeRow[]): void {
 		this.rows = rows;
-		this.spacer.setCssProps({ '--ttr-tree-rows': String(rows.length) });
 		if (this.focusId === null || !rows.some((r) => r.id === this.focusId)) this.focusId = rows[0]?.id ?? null;
 		this.render();
 	}
@@ -68,12 +82,20 @@ export class VirtualTree {
 		});
 	}
 
+	/** Row height plus the gap, taken from a hidden explorer-style row so it follows the theme and font size. */
+	private measurePitch(): void {
+		const height = this.probe.getBoundingClientRect().height;
+		if (height > 0) this.pitch = Math.round((height + ROW_GAP) * 100) / 100;
+	}
+
 	private render(): void {
+		this.measurePitch();
+		this.spacer.setCssProps({ '--ttr-tree-rows': String(this.rows.length), '--ttr-row-pitch': `${this.pitch}px` });
 		const hadFocus = this.scroller.contains(this.scroller.ownerDocument.activeElement);
 		const top = this.scroller.scrollTop;
 		const height = this.scroller.clientHeight || 400;
-		const first = Math.max(0, Math.floor(top / ROW_HEIGHT) - OVERSCAN);
-		const last = Math.min(this.rows.length - 1, Math.ceil((top + height) / ROW_HEIGHT) + OVERSCAN);
+		const first = Math.max(0, Math.floor(top / this.pitch) - OVERSCAN);
+		const last = Math.min(this.rows.length - 1, Math.ceil((top + height) / this.pitch) + OVERSCAN);
 
 		this.spacer.empty();
 		const visible: TreeRow[] = [];
@@ -89,14 +111,16 @@ export class VirtualTree {
 	}
 
 	private renderRow(row: TreeRow, index: number, tabStop: boolean): void {
+		const labelId = `${this.idPrefix}-l${index}`;
 		const el = this.spacer.createDiv({
-			cls: `ttr-tree-row ttr-tree-${row.kind}`,
+			cls: `ttr-tree-row tree-item-self is-clickable ttr-tree-${row.kind}`,
 			attr: {
 				role: 'treeitem',
 				'aria-level': String(row.depth + 1),
 				'aria-posinset': String(index + 1),
 				'aria-setsize': String(this.rows.length),
 				'aria-checked': row.check === 'all' ? 'true' : row.check === 'some' ? 'mixed' : 'false',
+				'aria-labelledby': labelId,
 				'data-id': row.id,
 				tabindex: tabStop ? '0' : '-1',
 			},
@@ -110,15 +134,15 @@ export class VirtualTree {
 			twisty.addClass('is-expandable');
 			setIcon(twisty, row.expanded ? 'chevron-down' : 'chevron-right');
 		}
-		const box = el.createEl('input', { cls: 'ttr-tree-check', attr: { type: 'checkbox', tabindex: '-1', 'aria-label': `Select ${row.label}` } });
+		const box = el.createEl('input', { cls: 'ttr-tree-check', attr: { type: 'checkbox', tabindex: '-1', 'aria-labelledby': labelId } });
 		box.checked = row.check === 'all';
 		box.indeterminate = row.check === 'some';
 		box.disabled = row.checkDisabled;
 		setIcon(el.createSpan({ cls: 'ttr-tree-icon', attr: { 'aria-hidden': 'true' } }), ICONS[row.kind]);
-		el.createSpan({
-			cls: 'ttr-tree-label',
+		el.createDiv({
+			cls: 'tree-item-inner ttr-tree-label',
 			text: row.label,
-			attr: { title: row.detail ? `${row.path}\n${row.detail}` : row.path },
+			attr: { id: labelId, title: row.detail ? `${row.path}\n${row.detail}` : row.path },
 		});
 		for (const badge of row.badges) el.createSpan({ cls: 'ttr-badge', text: badge });
 		if (row.detail) el.createSpan({ cls: 'ttr-tree-detail', text: row.detail });
@@ -201,10 +225,10 @@ export class VirtualTree {
 		this.focusId = id;
 		const index = this.rows.findIndex((r) => r.id === id);
 		if (scrollTo && index >= 0) {
-			const top = index * ROW_HEIGHT;
+			const top = index * this.pitch;
 			const view = this.scroller.clientHeight;
 			if (top < this.scroller.scrollTop) this.scroller.scrollTop = top;
-			else if (top + ROW_HEIGHT > this.scroller.scrollTop + view) this.scroller.scrollTop = top + ROW_HEIGHT - view;
+			else if (top + this.pitch > this.scroller.scrollTop + view) this.scroller.scrollTop = top + this.pitch - view;
 		}
 		this.render();
 		this.focusElement()?.focus({ preventScroll: true });

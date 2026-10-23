@@ -542,38 +542,72 @@
 	color: var(--text-faint);
 }
 
-/* Note picker (left sidebar) */
-.ttr-picker {
+/* Practise section of the home page */
+.ttr-dash-tabs {
+	display: flex;
+	gap: var(--size-4-1);
+	margin-bottom: var(--size-4-4);
+}
+
+.ttr-dash-column.ttr-dash-wide {
+	max-width: 72rem;
+}
+
+.ttr-practise {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 16rem;
+	gap: var(--size-4-6);
+	height: calc(100vh - 12rem);
+	min-height: 20rem;
+}
+
+.ttr-practise-browse {
 	display: flex;
 	flex-direction: column;
 	gap: var(--size-4-2);
-	height: 100%;
-	padding: var(--size-4-2);
+	min-height: 0;
 }
 
-.ttr-picker .ttr-picker-input {
-	width: 100%;
-}
-
-.ttr-picker-filters {
+.ttr-practise-filters {
 	display: flex;
 	gap: var(--size-4-1);
 }
 
-.ttr-picker-hint {
+.ttr-practise-hint {
 	margin: 0;
 	min-height: var(--font-ui-smaller);
 }
 
-.ttr-picker-tree {
+.ttr-practise-tree {
 	position: relative;
 	flex: 1 1 auto;
 	min-height: 0;
-	container-type: inline-size;
+}
+
+.ttr-practise-side {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-3);
+}
+
+.ttr-practise-stats {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: var(--size-4-2);
+}
+
+@media (max-width: 40rem) {
+	.ttr-practise {
+		grid-template-columns: minmax(0, 1fr);
+		height: auto;
+	}
+
+	.ttr-practise-tree {
+		height: 24rem;
+	}
 }
 
 .ttr-tree {
-	--ttr-row-height: 26px;
 	position: absolute;
 	top: 0;
 	right: 0;
@@ -582,29 +616,33 @@
 	overflow-y: auto;
 }
 
-.ttr-tree-spacer {
-	position: relative;
-	height: calc(var(--ttr-tree-rows, 0) * var(--ttr-row-height));
+/* Measures one explorer-style row, so row height follows the theme and font size. */
+.ttr-tree-probe {
+	position: absolute;
+	right: 0;
+	left: 0;
+	visibility: hidden;
+	pointer-events: none;
 }
 
-.ttr-tree-row {
+.ttr-tree-spacer {
+	position: relative;
+	height: calc(var(--ttr-tree-rows, 0) * var(--ttr-row-pitch, 27px));
+}
+
+/* Rows carry Obsidian's explorer classes (tree-item-self, tree-item-inner), so size, colour and hover come from the theme. */
+.ttr-tree-row.tree-item-self {
 	position: absolute;
-	top: calc(var(--ttr-row-index) * var(--ttr-row-height));
+	top: calc(var(--ttr-row-index) * var(--ttr-row-pitch, 27px));
 	right: 0;
 	left: 0;
 	display: flex;
 	align-items: center;
-	gap: var(--size-2-2);
-	height: var(--ttr-row-height);
-	padding-right: var(--size-4-2);
-	padding-left: calc(var(--ttr-depth) * var(--size-4-4) + var(--size-4-1));
+	gap: var(--size-2-3);
+	height: calc(var(--ttr-row-pitch, 27px) - 2px);
+	margin: 0;
+	padding-left: calc(var(--ttr-depth) * var(--size-4-4) + var(--size-4-2));
 	white-space: nowrap;
-	border-radius: var(--radius-s);
-	cursor: pointer;
-}
-
-.ttr-tree-row:hover {
-	background-color: var(--background-modifier-hover);
 }
 
 .ttr-tree-row:focus-visible {
@@ -614,12 +652,18 @@
 
 .ttr-tree-twisty {
 	display: inline-flex;
-	flex: 0 0 var(--size-4-4);
+	flex: 0 0 var(--size-4-3);
 	justify-content: center;
-	color: var(--text-muted);
+	color: var(--nav-collapse-icon-color, var(--text-muted));
+}
+
+.ttr-tree-twisty svg {
+	width: 10px;
+	height: 10px;
 }
 
 .ttr-tree-check {
+	--checkbox-size: 14px;
 	flex: none;
 	margin: 0;
 }
@@ -640,6 +684,11 @@
 	color: var(--text-muted);
 }
 
+.ttr-tree-icon svg {
+	width: var(--icon-xs);
+	height: var(--icon-xs);
+}
+
 .ttr-tree-label {
 	flex: 1 1 auto;
 	min-width: 4rem;
@@ -647,8 +696,10 @@
 	text-overflow: ellipsis;
 }
 
-.ttr-tree-folder .ttr-tree-label {
-	font-weight: var(--font-medium);
+.ttr-tree-row .ttr-badge {
+	flex: none;
+	font-size: var(--font-ui-smaller);
+	line-height: var(--line-height-tight);
 }
 
 .ttr-tree-detail {
@@ -657,27 +708,77 @@
 	color: var(--text-faint);
 }
 
-.ttr-tree-row .ttr-badge {
-	flex: none;
+/* Text for assistive technology only. Used instead of aria-label, which Obsidian turns into a hover tooltip. */
+.ttr-sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	white-space: nowrap;
+	opacity: 0;
+	pointer-events: none;
 }
 
 /* In a narrow sidebar the names matter more than the counts, which stay in the tooltip. */
-@container (max-width: 26rem) {
-	.ttr-tree-detail {
-		display: none;
-	}
+
+/* Right-sidebar panel for the current note */
+.ttr-panel {
+	padding: var(--size-4-2);
 }
 
-.ttr-picker-footer {
+.ttr-panel-head {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-2);
+}
+
+.ttr-panel-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	font-weight: var(--font-semibold);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ttr-panel-optin {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-2);
+}
+
+.ttr-panel-optin button {
+	font-size: var(--font-ui-small);
+}
+
+.ttr-panel-list {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ttr-panel-row.tree-item-self {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-3);
+	padding-left: calc(var(--ttr-depth) * var(--size-4-3) + var(--size-4-2));
+	white-space: nowrap;
+}
+
+.ttr-panel-play {
+	flex: none;
+}
+
+.ttr-panel-footer {
+	margin-top: var(--size-4-4);
 	padding-top: var(--size-4-2);
 	border-top: 1px solid var(--background-modifier-border);
 }
 
-.ttr-picker-info {
-	font-size: var(--font-ui-smaller);
-	color: var(--text-muted);
-}
-
-.ttr-picker-footer .ttr-actions {
+.ttr-panel-footer button {
 	margin-top: var(--size-4-2);
+	font-size: var(--font-ui-small);
 }

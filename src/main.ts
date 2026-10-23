@@ -15,7 +15,7 @@ import { SessionLog } from './storage/session-log';
 import { SettingsStore } from './storage/settings-store';
 import { SessionHistory } from './storage/session-history';
 import { DASHBOARD_VIEW_TYPE, DashboardView } from './views/dashboard-view';
-import { PICKER_VIEW_TYPE, PickerView } from './views/picker-view';
+import { NOTE_PANEL_VIEW_TYPE, NotePanelView } from './views/note-panel-view';
 import { PRACTICE_VIEW_TYPE, PracticeView } from './views/practice-view';
 import type { PracticeServices } from './views/practice-view';
 
@@ -67,20 +67,28 @@ export default class TypeToRememberPlugin extends Plugin {
 					openNote: (path) => this.openNote(path),
 					noteExists: (path) => this.app.vault.getFileByPath(path) !== null,
 					aliases,
+					practise: {
+						index,
+						history,
+						aliases,
+						settings,
+						practise: (spec) => void this.openPracticeSelection(spec),
+					},
 				}),
 		);
 		this.registerView(
-			PICKER_VIEW_TYPE,
+			NOTE_PANEL_VIEW_TYPE,
 			(leaf) =>
-				new PickerView(leaf, {
-					index,
+				new NotePanelView(leaf, {
+					noteChunks,
 					history,
 					aliases,
 					settings,
 					practise: (spec) => void this.openPracticeSelection(spec),
+					optIn: (file) => this.optIn(file),
 				}),
 		);
-		this.addRibbonIcon('keyboard', 'Open dashboard', () => void this.openDashboard());
+		this.addRibbonIcon('keyboard', 'Open type to remember', () => void this.openDashboard('overview'));
 		this.addSettingTab(new TypeToRememberSettingTab(this.app, this, settings));
 		this.registerEvent(this.app.vault.on('modify', (file) => noteChunks.forget(file.path)));
 		this.registerEvent(
@@ -122,15 +130,21 @@ export default class TypeToRememberPlugin extends Plugin {
 		});
 
 		this.addCommand({
-			id: 'open-note-picker',
-			name: 'Open note picker',
-			callback: () => void this.openPicker(),
+			id: 'open-note-panel',
+			name: 'Open note panel',
+			callback: () => void this.openNotePanel(),
+		});
+
+		this.addCommand({
+			id: 'open-home',
+			name: 'Open home page',
+			callback: () => void this.openDashboard('practise'),
 		});
 
 		this.addCommand({
 			id: 'open-dashboard',
 			name: 'Open dashboard',
-			callback: () => void this.openDashboard(),
+			callback: () => void this.openDashboard('overview'),
 		});
 
 		this.addCommand({
@@ -151,8 +165,16 @@ export default class TypeToRememberPlugin extends Plugin {
 	}
 
 	private async openPractice(file: TFile): Promise<void> {
-		const leaf = this.tabLeaf();
-		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state: { path: file.path } });
+		await this.showPractice({ path: file.path });
+	}
+
+	/**
+	 * One typing session at a time: the existing practice tab is reused. Giving it a new state saves
+	 * what was typed so far as a partial session, then starts the new one.
+	 */
+	private async showPractice(state: Record<string, unknown>): Promise<void> {
+		const leaf = this.app.workspace.getLeavesOfType(PRACTICE_VIEW_TYPE)[0] ?? this.tabLeaf();
+		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state });
 		await this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -167,24 +189,22 @@ export default class TypeToRememberPlugin extends Plugin {
 
 	/** Practise several notes or sections chosen in the picker, in one session. */
 	private async openPracticeSelection(spec: SelectionSpec): Promise<void> {
-		const leaf = this.tabLeaf();
-		await leaf.setViewState({ type: PRACTICE_VIEW_TYPE, active: true, state: { selection: spec } });
+		await this.showPractice({ selection: spec });
+	}
+
+	/** Show the note panel in the right sidebar, reusing it if it is already open. */
+	private async openNotePanel(): Promise<void> {
+		const existing = this.app.workspace.getLeavesOfType(NOTE_PANEL_VIEW_TYPE)[0];
+		const leaf = existing ?? this.app.workspace.getRightLeaf(false) ?? this.tabLeaf();
+		if (!existing) await leaf.setViewState({ type: NOTE_PANEL_VIEW_TYPE, active: true });
 		await this.app.workspace.revealLeaf(leaf);
 	}
 
-	/** Show the picker in the left sidebar, reusing it if it is already open. */
-	private async openPicker(): Promise<void> {
-		const existing = this.app.workspace.getLeavesOfType(PICKER_VIEW_TYPE)[0];
-		const leaf = existing ?? this.app.workspace.getLeftLeaf(false) ?? this.tabLeaf();
-		if (!existing) await leaf.setViewState({ type: PICKER_VIEW_TYPE, active: true });
-		await this.app.workspace.revealLeaf(leaf);
-	}
-
-	/** Show the dashboard, reusing its tab if it is already open. */
-	private async openDashboard(): Promise<void> {
+	/** Show the home page, reusing its tab if it is already open. */
+	private async openDashboard(section: 'overview' | 'practise'): Promise<void> {
 		const existing = this.app.workspace.getLeavesOfType(DASHBOARD_VIEW_TYPE)[0];
 		const leaf = existing ?? this.tabLeaf();
-		if (!existing) await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true });
+		await leaf.setViewState({ type: DASHBOARD_VIEW_TYPE, active: true, state: { section } });
 		await this.app.workspace.revealLeaf(leaf);
 	}
 
