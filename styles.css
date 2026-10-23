@@ -646,6 +646,7 @@
 
 .ttr-dash-day {
 	margin-top: var(--size-4-6);
+	margin-bottom: var(--size-4-6);
 }
 
 .ttr-session-list {

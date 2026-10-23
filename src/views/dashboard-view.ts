@@ -133,6 +133,11 @@ export class DashboardView extends ItemView {
 		this.practiseEl = column.createDiv({ cls: 'ttr-dash-practise ttr-hidden' });
 		this.queueEl = column.createDiv({ cls: 'ttr-dash-queue ttr-hidden' });
 		this.randomEl = column.createDiv({ cls: 'ttr-dash-random ttr-hidden' });
+		// The calendar leads: streaks, the heatmap and the chosen day, then what is due, the queue and weak keys.
+		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
+		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
+		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
+		this.dayHost = overview.createDiv({ cls: 'ttr-dash-day' });
 		this.dueHost = overview.createDiv({ cls: 'ttr-dash-due' });
 		this.dueSection = new DueSection(this.dueHost, this.services.due);
 		void this.dueSection.render();
@@ -148,10 +153,6 @@ export class DashboardView extends ItemView {
 		this.keysHost = overview.createDiv({ cls: 'ttr-dash-keys' });
 		this.keysSection = new KeysSection(this.keysHost, this.services.keys);
 		void this.keysSection.render();
-		this.headerHost = overview.createDiv({ cls: 'ttr-dash-header' });
-		this.controlsHost = overview.createDiv({ cls: 'ttr-dash-controls' });
-		this.heatHost = overview.createDiv({ cls: 'ttr-dash-heat' });
-		this.dayHost = overview.createDiv({ cls: 'ttr-dash-day' });
 		this.tooltip = new Tooltip(this.contentEl);
 		this.grid = new HeatmapGrid(this.heatHost);
 		this.register(() => this.tooltip?.destroy());

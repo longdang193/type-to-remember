@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Overview order (owner request)
+- The calendar now leads the Overview: streak cards, the heatmap and its day panel, then Due today, Queue and Weak keys.
+
 ### Redesign: right-sidebar note panel, home page, one practice tab (owner decision)
 - The left-sidebar note picker is removed. Its tree, search, New/Updated filters, multi-select and estimates now live in the "Practise" section of the home page (the old dashboard, now "Overview" + "Practise").
 - New right-sidebar panel for the note you are reading: headings with checkboxes and a play button each, the note's status, and an "Add to type to remember" button for notes not yet opted in. Commands: "Open note panel", "Open home page".
