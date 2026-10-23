@@ -42,6 +42,10 @@ export const TYPING_STYLES = ['lines', 'words', 'race'] as const;
 export type TypingStyle = (typeof TYPING_STYLES)[number];
 export const STYLE_LABELS: Record<TypingStyle, string> = { lines: 'Lines', words: 'Word box', race: 'Race' };
 
+export const SPACE_MARKERS = ['dot', 'space'] as const;
+export type SpaceMarker = (typeof SPACE_MARKERS)[number];
+export const SPACE_MARKER_LABELS: Record<SpaceMarker, string> = { dot: 'Centre dot', space: 'Plain space' };
+
 export const LINE_LEVELS = [1, 2, 3] as const;
 export type LineLevel = (typeof LINE_LEVELS)[number];
 export const LEVEL_LABELS: Record<LineLevel, string> = { 1: 'Copy', 2: 'Fade', 3: 'Hint' };
@@ -92,6 +96,8 @@ export interface PluginSettings {
 	typingStyle: TypingStyle;
 	/** Lines of words the word box shows. */
 	wordBoxLines: number;
+	/** How a space is drawn: a centre dot (the default), or left as a plain space. */
+	spaceMarker: SpaceMarker;
 	/** Speed of the race's pace marker in words per minute; 0 uses your average from earlier races. */
 	racePaceWpm: number;
 	/** Recall level in line mode: 1 copy, 2 fade, 3 hint. */
@@ -142,6 +148,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	queueMirror: false,
 	typingStyle: 'lines',
 	wordBoxLines: 3,
+	spaceMarker: 'dot',
 	racePaceWpm: 0,
 	level: 1,
 	dueSessionChunks: 20,
@@ -242,6 +249,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		queueMirror: bool(source.queueMirror, d.queueMirror),
 		typingStyle: TYPING_STYLES.find((t) => t === source.typingStyle) ?? d.typingStyle,
 		wordBoxLines: whole(source.wordBoxLines, 2, 5, d.wordBoxLines),
+		spaceMarker: SPACE_MARKERS.find((m) => m === source.spaceMarker) ?? d.spaceMarker,
 		racePaceWpm: whole(source.racePaceWpm, 0, 300, d.racePaceWpm),
 		level: LINE_LEVELS.find((l) => l === source.level) ?? d.level,
 		dueSessionChunks: whole(source.dueSessionChunks, 5, 100, d.dueSessionChunks),

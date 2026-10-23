@@ -232,3 +232,16 @@ describe('race pace setting', () => {
 		expect(normaliseSettings({ racePaceWpm: 'fast' }).racePaceWpm).toBe(0);
 	});
 });
+
+describe('space marker and default settings', () => {
+	it('defaults to a centre dot and accepts a plain space', () => {
+		expect(normaliseSettings({}).spaceMarker).toBe('dot');
+		expect(normaliseSettings({ spaceMarker: 'space' }).spaceMarker).toBe('space');
+		for (const bad of ['underscore', 1, null, undefined]) expect(normaliseSettings({ spaceMarker: bad }).spaceMarker).toBe('dot');
+	});
+	it('keeps the style, length, level and width that were last chosen, as the defaults of the next session', () => {
+		const saved = normaliseSettings({ typingStyle: 'race', preset: 'words-50', level: 2, lineLayout: 'words' });
+		const reloaded = settingsFromData(toSettingsFile(saved));
+		expect(reloaded).toMatchObject({ typingStyle: 'race', preset: 'words-50', level: 2, lineLayout: 'words' });
+	});
+});

@@ -105,3 +105,6 @@
 
 ## Width and per-style options
 - One width setting for every style, options shown only where they apply; measured per style in the real app. 575 tests unchanged.
+
+## Defaults and plain spaces
+- Default style/length/level/width labelled in settings; spaceMarker setting (dot or plain space) with a gear-panel row; applied live in all styles; wrong spaces shaded when plain. 577 tests.

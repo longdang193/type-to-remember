@@ -162,6 +162,7 @@ export class PracticeView extends ItemView {
 
 	onOpen(): Promise<void> {
 		this.contentEl.addClass('ttr-practice', 'ttr-ui');
+		this.applySpaceMarker();
 		const column = this.contentEl.createDiv({ cls: 'ttr-column' });
 		this.column = column;
 		const barHost = column.createDiv({ cls: 'ttr-bar-host' });
@@ -218,6 +219,11 @@ export class PracticeView extends ItemView {
 
 	/** A bar change applies to a fresh session: whatever was typed is saved first. */
 	private async applyBarChange(patch: Partial<PluginSettings>): Promise<void> {
+		// Choices that only change how things look need nothing redrawn at all.
+		if (Object.keys(patch).every((key) => key === 'spaceMarker')) {
+			this.services.settings.update(patch).catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
+			return;
+		}
 		// A layout change keeps the running session: the stage just lays out and draws again.
 		const stage = this.stage;
 		if (stage && Object.keys(patch).every((key) => stage.layoutKeys.some((k) => k === key))) {
@@ -237,7 +243,13 @@ export class PracticeView extends ItemView {
 	}
 
 	/** Settings changed elsewhere (the settings tab, another practice tab). */
+	/** Spaces are drawn as a dot or left plain: a class on the view, so changing it needs no redraw. */
+	private applySpaceMarker(): void {
+		this.contentEl.toggleClass('ttr-plain-spaces', this.services.settings.get().spaceMarker === 'space');
+	}
+
 	private onSettingsChanged(): void {
+		this.applySpaceMarker();
 		if (this.applyingOwnChange) return;
 		const phase = this.session?.snapshot().phase;
 		if (!this.session || phase === 'ready') void this.start();

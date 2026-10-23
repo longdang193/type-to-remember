@@ -1,6 +1,6 @@
 import { PluginSettingTab } from 'obsidian';
 import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
-import { PRESET_IDS, STYLE_LABELS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
+import { PRESET_IDS, SPACE_MARKER_LABELS, STYLE_LABELS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
 import { MAX_RANDOM_CHUNKS, RANDOM_MODE_LABELS } from '../core/random/types';
 import type { PluginSettings } from '../core/settings';
 import type { SettingsStore } from '../storage/settings-store';
@@ -43,8 +43,8 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 				heading: 'Session',
 				items: [
 					{
-						name: 'Session length',
-						desc: 'How long a practice session lasts. Word limits end at the end of a line.',
+						name: 'Default session length',
+						desc: 'How long a new practice session lasts. Word limits end at the end of a line. The options bar changes this too.',
 						control: { type: 'dropdown', key: 'preset', options: PRESET_OPTIONS },
 					},
 					{
@@ -54,7 +54,7 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 						control: { type: 'dropdown', key: 'inputPosition', options: { under: 'Under the active line', below: 'Below all lines' } },
 					},
 					{
-						name: 'Width',
+						name: 'Default width',
 						desc: 'Fit window uses the whole pane for the text, in every style (the line style cuts its lines again when the window changes). Narrow keeps a reading column, and the line style then uses lines of a few words.',
 						control: { type: 'dropdown', key: 'lineLayout', options: { fit: 'Fit window', words: 'Narrow' } },
 					},
@@ -159,9 +159,14 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 				heading: 'Typing style',
 				items: [
 					{
-						name: 'Style',
-						desc: 'Lines shows a few lines at a time. Word box shows a block of words and commits each word when you press space. Race shows a paragraph and a lane with a pace marker, and a word must be right before the space moves you on.',
+						name: 'Default style',
+						desc: 'The style a new session starts in. Lines shows a few lines at a time. Word box shows a block of words and commits each word when you press space. Race shows a paragraph and a lane with a pace marker, and a word must be right before the space moves you on. Choosing a style in the options bar changes this too.',
 						control: { type: 'dropdown', key: 'typingStyle', options: STYLE_LABELS },
+					},
+					{
+						name: 'Show spaces as',
+						desc: 'A centre dot marks every space, in the prompt and in what you type. Choose a plain space if you would rather not see them; a mistyped space is then shaded.',
+						control: { type: 'dropdown', key: 'spaceMarker', options: SPACE_MARKER_LABELS },
 					},
 					{
 						name: 'Race pace marker',
@@ -180,8 +185,8 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 				heading: 'Recall level',
 				items: [
 					{
-						name: 'Level',
-						desc: 'Copy shows the whole text. Fade hides lines you have finished and fades the letters you have typed past. Hint shows only the first letter of each word, and scores how much you recalled. Copy and Fade cap a review at Good, since the text is in view.',
+						name: 'Default level',
+						desc: 'The recall level a new session starts at. Copy shows the whole text. Fade hides lines you have finished and fades the letters you have typed past. Hint shows only the first letter of each word, and scores how much you recalled. Copy and Fade cap a review at Good, since the text is in view.',
 						control: { type: 'dropdown', key: 'level', options: { '1': 'Copy', '2': 'Fade', '3': 'Hint' } },
 					},
 					{

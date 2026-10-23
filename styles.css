@@ -1490,3 +1490,13 @@
 .ttr-key.is-unknown {
 	color: var(--text-muted);
 }
+
+/* Spaces left plain (the "Plain space" setting): no dot, and a mistyped space is shaded so it can still be seen. */
+.ttr-plain-spaces .ttr-space::after {
+	display: none;
+}
+
+.ttr-plain-spaces .ttr-space.ttr-wrong {
+	background: color-mix(in srgb, var(--text-error) 28%, transparent);
+	border-radius: var(--radius-s);
+}

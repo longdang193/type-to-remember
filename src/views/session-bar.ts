@@ -181,6 +181,19 @@ export class SessionBar {
 				})),
 				true,
 			);
+			this.renderChips(
+				panel,
+				'Spaces',
+				[
+					{ label: 'Dot', value: 'dot' },
+					{ label: 'Plain', value: 'space' },
+				].map(({ label, value }) => ({
+					label,
+					active: settings.spaceMarker === value,
+					onClick: () => this.handlers.onChange({ spaceMarker: value as 'dot' | 'space' }),
+				})),
+				true,
+			);
 			panel.createDiv({ cls: 'ttr-hint', text: 'More options are in the plugin settings.' });
 		}
 
