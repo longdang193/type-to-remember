@@ -6,7 +6,8 @@
 | 1 Content pipeline, line-by-line, session logging | Done 2026-10-22, awaiting review |
 | 2 Trigger, pre-session bar, settings, opt-in | Done 2026-10-22, awaiting review |
 | 3 Dashboard and heatmap | Done 2026-10-22, awaiting review |
-| 4–9 | Not started |
+| 4 Sidebar picker | Done 2026-10-23, awaiting review |
+| 5–9 | Not started |
 
 ## Phase 1 checks
 - `npm run build`, `npm run lint`, `npm test` (147 tests) pass.
@@ -52,3 +53,18 @@
 ## Typing line position (after Phase 3)
 - New setting `inputPosition` (under the active line, or below all lines), in the settings tab and the bar's gear panel (always enabled, never restarts the session).
 - Real app, real key events: both layouts align the typed text with the active prompt line (same start and end x); switching mid-line kept the typed text, accuracy and focus; an external settings change redrew the lines and kept the typed text. Build, lint and 273 tests pass.
+
+## Phase 4 checks
+- `npm run build`, `npm run lint`, `npm test` (333 tests) pass.
+- Real Obsidian 1.14.4 on macOS, isolated scratch vaults, release files only, real key events for keyboard checks:
+  - the picker opens in the left sidebar and lists only opted-in notes (property or tag); notes appear and disappear live when opted in or out;
+  - a click on a heading practises only that section (tab "Type: Networking > TCP", one chunk); a multi-select across folders runs one combined session, in tree order, saved as `multi` with both note paths;
+  - folder checkboxes show none, mixed and all; short notes are disabled; the footer states size and estimated time;
+  - New and Updated filters (an edit to a practised note marks it updated); search by name, path and heading; empty states;
+  - rename of a note and of a folder, and deletion of a note and of a folder: tree, selection, expansion, open practice tab and rename log all follow; practised status survives a rename; the dashboard shows the renamed note as a working link and the deleted one as missing;
+  - keyboard: single tab stop, arrows, Right and Left to expand, collapse or move to parent, Space to tick, Home and End;
+  - integrated run with console and settings-write hooks: no errors, no settings writes; clean unload with the picker and dashboard open;
+  - dark theme; no colour literals in `styles.css`.
+- 5,000-note vault (4,800 opted in, 100 too short, 200 not opted in): first rows in 74 ms; background loading of all 4,800 notes in about 0.85 s with no long tasks and a worst frame gap of 20 ms; a filter opening 5,350 rows renders in 48 ms with 26 DOM rows; jumping through the whole list at most 22 ms per jump; search about 200 ms (150 ms of it debounce); ticking a folder a few ms; starting a 2,444-note session 35 ms; heap about 90 MB.
+- Not covered: Windows, Linux, mobile, IME, screen readers (ARIA tree roles are set but untested with assistive tech), community themes, a restart of a very large vault (the index is not saved between restarts), renames made while Obsidian is closed.
+- Unexplained: in one earlier test run the content toggles (headings, quotes, callouts) ended up off in the scratch vault. I could not reproduce it: a replay with a hook on every settings write, and the full 5,000-note run, wrote no settings. Its visible effect (practised notes reading "updated") is the known chunk identity limitation.

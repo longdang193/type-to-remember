@@ -13,6 +13,7 @@
     "lint": "eslint . && stylelint --max-warnings 0 styles.css",
     "lint:css": "stylelint --max-warnings 0 styles.css",
     "vault:create": "node scripts/vault-create.mjs",
+    "vault:synthetic": "node scripts/vault-synthetic.mjs",
     "debug:launch": "node scripts/debug-launch.mjs",
     "debug": "node scripts/debug.mjs"
   },

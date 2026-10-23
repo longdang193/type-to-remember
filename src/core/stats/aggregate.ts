@@ -1,4 +1,6 @@
 import type { Mode, SessionSummary } from '../types';
+import { identityResolver } from './aliases';
+import type { PathResolver } from './aliases';
 
 export type HeatmapMetric = 'minutes' | 'words' | 'chunks' | 'quality';
 export const HEATMAP_METRICS: readonly HeatmapMetric[] = ['minutes', 'words', 'chunks', 'quality'];
@@ -30,7 +32,10 @@ interface Accumulator extends Omit<DayTotals, 'accuracy' | 'wpmByMode'> {
  * Daily totals from the sessions that qualify. A session lands on its stored dayKey, which already
  * applied the day-start setting when it was written. Non-qualifying sessions are left out.
  */
-export function dailyTotals(sessions: readonly SessionSummary[]): Map<string, DayTotals> {
+export function dailyTotals(
+	sessions: readonly SessionSummary[],
+	resolvePath: PathResolver = identityResolver,
+): Map<string, DayTotals> {
 	const days = new Map<string, Accumulator>();
 	for (const session of sessions) {
 		if (!session.qualifies) continue;
@@ -62,8 +67,10 @@ export function dailyTotals(sessions: readonly SessionSummary[]): Map<string, Da
 		mode.wpm += session.netWpm * session.activeSeconds;
 		mode.seconds += session.activeSeconds;
 		day.wpmSeconds[session.mode] = mode;
+		const at = Date.parse(session.endedAt);
 		for (const chunk of session.chunks) {
-			if (!day.notes.includes(chunk.notePath)) day.notes.push(chunk.notePath);
+			const path = resolvePath(chunk.notePath, Number.isNaN(at) ? 0 : at);
+			if (!day.notes.includes(path)) day.notes.push(path);
 		}
 	}
 

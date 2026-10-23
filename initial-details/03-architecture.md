@@ -20,7 +20,8 @@ Only layer 2 varies per mode. Everything else works from chunks in and summaries
 | src/modes/* | Mode state machines (line-by-line first) | No (DOM in views only) |
 | src/obsidian | Vault reading, metadata cache, events, settings tab, commands, menu hook | Yes |
 | src/storage | Settings, monthly session logs, note index, migrations | Yes (adapter) |
-| src/views | Practice view, dashboard view, sidebar picker, components | Yes |
+| src/views | Practice view, dashboard view, sidebar picker, components (incl. a virtualised tree) | Yes |
+| src/core/picker | Tree, headings, selection, status, search, rename remapping and time slicing for the picker | No |
 
 ## Obsidian integration points
 - `ItemView` subclasses registered with `registerView` for Practice and Dashboard; picker as a left-sidebar view.

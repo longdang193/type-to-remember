@@ -13,6 +13,9 @@ More options are in **Settings > Type to Remember**: where the typing line sits 
 
 Typing the text with the prompt in view builds fluency; it is not a test of recall.
 
+### Note picker
+Open it with the **Open note picker** command. It lists your opted-in notes in a tree, with their headings. Click a note or heading to practise just that; tick several (even in different folders) and choose **Practise selected** for one combined session. Search finds notes and headings; the **New** and **Updated** filters show what you have not practised yet and what you have edited since. It follows renames, moves and deletions.
+
 ### Dashboard
 Open it from the ribbon icon or the **Open dashboard** command. It shows your current and longest streak, minutes this week, and a calendar of the last 3, 6 or 12 months by minutes, words, chunks or quality (minutes multiplied by accuracy). Choose a day to see its sessions and jump to the notes. Only sessions that meet the accuracy and length thresholds count towards the calendar and streaks.
 

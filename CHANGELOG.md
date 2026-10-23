@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Phase 4 — Sidebar picker
+- Note picker in the left sidebar ("Open note picker" command): a tree of opted-in notes and their headings, with search, All/New/Updated filters, text badges, tri-state checkboxes and a "Practise selected" bar that states the size and estimated time.
+- Click a note or heading to practise just that; tick several (across folders) for one combined session, saved as `multi`, in tree order.
+- Generic virtualised tree component (about 40 DOM rows however long the list), keyboard navigation (one tab stop; arrows, Home, End, Enter, Space) and ARIA tree semantics.
+- Note index built lazily from the metadata cache and kept current from vault events; chunks load in the background in short time slices, visible rows first.
+- Renames and deletions of files and folders are handled in the tree, the selection and open practice tabs. A rename log (per-device `aliases.<deviceId>.json`) lets history, picker status and the dashboard follow renamed notes.
+- Pure logic in `src/core/picker` (tree, headings, selection, status, search, rename, slicing) and `src/core/stats/aliases.ts`, with tests.
+- Debug scripts: `scripts/vault-synthetic.mjs` (5,000 notes) and `debug:launch -- --synthetic`.
+- Decisions: Due and Weak filters and strength bars wait for Phase 6; New and Updated come from the session history; selections over 100 notes are not kept across a restart; headings come from chunks. See 07.
+- Found by testing in the real app: note names were squeezed to one letter by badges and counts (counts now hide in a narrow sidebar), partly selected boxes showed nothing (now a dash), the selection was in tick order instead of tree order, a rename briefly lost "practised" status (the history refreshed before the rename log was saved), and opening a tab failed when the workspace had no tab group (now falls back to a sidebar leaf).
+
 ### Practice view styling (owner request, after Phase 3)
 - Wrong letters are red only: no background box and no underline, as in Monkeytype.
 - Every space in the prompt is a dot drawn in CSS, centred across the space and at mid height so it cannot be mistaken for a full stop on the baseline; correct spaces take the normal colour and wrong spaces turn red.

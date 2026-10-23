@@ -11,7 +11,8 @@ import { createHash } from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
 const scratch = join(root, 'dev', 'scratch');
-const template = join(root, 'dev', 'testvault');
+const synthetic = process.argv.includes('--synthetic');
+const template = join(root, 'dev', synthetic ? 'synthetic' : 'testvault');
 const vault = join(scratch, 'vault');
 const profile = join(scratch, 'profile');
 const port = 9222;
@@ -28,7 +29,9 @@ function obsidianBinary() {
 	}
 }
 
-if (!existsSync(template)) execFileSync('node', [join(root, 'scripts', 'vault-create.mjs')], { stdio: 'inherit' });
+if (!existsSync(template)) {
+	execFileSync('node', [join(root, 'scripts', synthetic ? 'vault-synthetic.mjs' : 'vault-create.mjs')], { stdio: 'inherit' });
+}
 for (const file of ['main.js', 'manifest.json']) {
 	if (!existsSync(join(root, file))) {
 		console.error(`Missing ${file}. Run npm run build first.`);

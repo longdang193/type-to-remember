@@ -142,3 +142,12 @@ describe('levels', () => {
 		expect(levelThresholds([0, 0, 0, 0, 10, 20, 30, 40])).toEqual([10, 20, 30]);
 	});
 });
+
+describe('dailyTotals with renames', () => {
+	it('lists a renamed note under its current path', () => {
+		const old = session({ id: 'a', endedAt: '2026-10-22T10:01:00+01:00' });
+		const at = Date.parse('2026-11-01T00:00:00Z');
+		const totals = dailyTotals([old], (path, atMs) => (path === 'A.md' && atMs < at ? 'Renamed/A.md' : path));
+		expect(totals.get('2026-10-22')?.notes).toEqual(['Renamed/A.md']);
+	});
+});

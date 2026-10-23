@@ -511,3 +511,143 @@
 	font-size: var(--font-ui-small);
 	color: var(--text-faint);
 }
+
+/* Note picker (left sidebar) */
+.ttr-picker {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	height: 100%;
+	padding: var(--size-4-2);
+}
+
+.ttr-picker .ttr-picker-input {
+	width: 100%;
+}
+
+.ttr-picker-filters {
+	display: flex;
+	gap: var(--size-4-1);
+}
+
+.ttr-picker-hint {
+	margin: 0;
+	min-height: var(--font-ui-smaller);
+}
+
+.ttr-picker-tree {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	container-type: inline-size;
+}
+
+.ttr-tree {
+	--ttr-row-height: 26px;
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	overflow-y: auto;
+}
+
+.ttr-tree-spacer {
+	position: relative;
+	height: calc(var(--ttr-tree-rows, 0) * var(--ttr-row-height));
+}
+
+.ttr-tree-row {
+	position: absolute;
+	top: calc(var(--ttr-row-index) * var(--ttr-row-height));
+	right: 0;
+	left: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	height: var(--ttr-row-height);
+	padding-right: var(--size-4-2);
+	padding-left: calc(var(--ttr-depth) * var(--size-4-4) + var(--size-4-1));
+	white-space: nowrap;
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.ttr-tree-row:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.ttr-tree-row:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
+}
+
+.ttr-tree-twisty {
+	display: inline-flex;
+	flex: 0 0 var(--size-4-4);
+	justify-content: center;
+	color: var(--text-muted);
+}
+
+.ttr-tree-check {
+	flex: none;
+	margin: 0;
+}
+
+/* Partly selected: a filled box with a dash, since Obsidian's checkbox shows nothing for the mixed state. */
+.ttr-tree-row .ttr-tree-check:indeterminate {
+	background-color: var(--interactive-accent);
+	background-image: linear-gradient(var(--text-on-accent), var(--text-on-accent));
+	background-repeat: no-repeat;
+	background-position: center;
+	background-size: 55% 2px;
+	border-color: var(--interactive-accent);
+}
+
+.ttr-tree-icon {
+	display: inline-flex;
+	flex: none;
+	color: var(--text-muted);
+}
+
+.ttr-tree-label {
+	flex: 1 1 auto;
+	min-width: 4rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.ttr-tree-folder .ttr-tree-label {
+	font-weight: var(--font-medium);
+}
+
+.ttr-tree-detail {
+	flex: none;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+
+.ttr-tree-row .ttr-badge {
+	flex: none;
+}
+
+/* In a narrow sidebar the names matter more than the counts, which stay in the tooltip. */
+@container (max-width: 26rem) {
+	.ttr-tree-detail {
+		display: none;
+	}
+}
+
+.ttr-picker-footer {
+	padding-top: var(--size-4-2);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.ttr-picker-info {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.ttr-picker-footer .ttr-actions {
+	margin-top: var(--size-4-2);
+}

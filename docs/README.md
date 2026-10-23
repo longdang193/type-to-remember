@@ -28,6 +28,11 @@ Notes are never written to.
 ## Decisions that differ from the first draft of the specs
 See `../CHANGELOG.md`. In short: chunk ids are content hash plus ordinal; session files are per device; `recallScore` is null at levels 1–2; atomic writes avoid `adapter.rename` because it cannot overwrite.
 
+## Picker data flow
+`NoteIndex` finds opted-in notes through the metadata cache (only after the picker is first opened) and keeps them current from vault events. Their chunks load in the background in short slices (`runSliced`), visible rows first. `buildRows` turns the folder tree, the expanded set, search, filter, selection and the practised map into the flat list of rows; `VirtualTree` draws only the rows in view. Status (new or updated) compares chunk ids against the ids typed in qualifying sessions, following renames through the `AliasLog`. The practice view resolves a `SelectionSpec` back into chunks with `resolveSelection`.
+
+`node scripts/vault-synthetic.mjs [notes]` builds a large throwaway vault in `dev/synthetic`; `npm run debug:launch -- --synthetic` opens it.
+
 ## Dashboard data flow
 Sessions are written by `SessionLog` (one file per device per month). `SessionHistory` reads every month lazily and caches it; it is invalidated when this device saves a session and by the refresh button or tab focus. `dailyTotals` turns qualifying sessions into per-day totals, `buildHeatmap` lays them out in weeks, and the streak functions work on the set of practised days. All of this is pure and tested; the dashboard view only renders it.
 

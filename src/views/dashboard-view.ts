@@ -9,6 +9,8 @@ import { buildHeatmap } from '../core/stats/heatmap';
 import { currentStreak, longestStreak } from '../core/stats/streak';
 import { HEATMAP_RANGES, dayStartMinutes } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
+import { identityResolver } from '../core/stats/aliases';
+import type { PathResolver } from '../core/stats/aliases';
 import type { SessionSummary } from '../core/types';
 import type { SessionHistory } from '../storage/session-history';
 import type { SettingsStore } from '../storage/settings-store';
@@ -27,6 +29,8 @@ export interface DashboardServices {
 	/** Open a note by path; false if it no longer exists. */
 	openNote(path: string): boolean;
 	noteExists(path: string): boolean;
+	/** Renames the plugin has seen, for history written under old note paths. */
+	aliases: { resolver(): Promise<PathResolver>; refresh(): void; onChange(listener: () => void): () => void };
 }
 
 /** The dashboard tab: streaks, this week's minutes, the heatmap, and a per-day session list. */
@@ -35,6 +39,7 @@ export class DashboardView extends ItemView {
 	private sessions: SessionSummary[] = [];
 	private totals = new Map<string, DayTotals>();
 	private selectedDay: string | null = null;
+	private resolve: PathResolver = identityResolver;
 
 	private headerHost: HTMLElement | null = null;
 	private controlsHost: HTMLElement | null = null;
@@ -73,8 +78,12 @@ export class DashboardView extends ItemView {
 		this.grid = new HeatmapGrid(this.heatHost);
 		this.register(() => this.tooltip?.destroy());
 
-		this.addAction('refresh-cw', 'Refresh', () => this.services.history.refresh());
+		this.addAction('refresh-cw', 'Refresh', () => {
+			this.services.aliases.refresh();
+			this.services.history.refresh();
+		});
 		this.register(this.services.history.onChange(() => void this.render()));
+		this.register(this.services.aliases.onChange(() => void this.render()));
 		this.register(this.services.settings.subscribe(() => void this.render()));
 		// Sessions from another device arrive through sync, so reload when this tab comes to the front.
 		this.registerEvent(
@@ -95,10 +104,11 @@ export class DashboardView extends ItemView {
 
 	private async render(): Promise<void> {
 		const token = ++this.token;
-		const sessions = await this.services.history.loadAll();
+		const [sessions, resolve] = await Promise.all([this.services.history.loadAll(), this.services.aliases.resolver()]);
 		if (token !== this.token) return;
 		this.sessions = sessions;
-		this.totals = dailyTotals(sessions);
+		this.resolve = resolve;
+		this.totals = dailyTotals(sessions, resolve);
 
 		const settings = this.services.settings.get();
 		const { headerHost, controlsHost, heatHost, dayHost, grid, tooltip } = this;
@@ -155,6 +165,7 @@ export class DashboardView extends ItemView {
 		renderDayPanel(this.dayHost, key, key ? sessionsOnDay(this.sessions, key) : [], {
 			openNote: (path) => this.services.openNote(path),
 			noteExists: (path) => this.services.noteExists(path),
+			resolve: this.resolve,
 		});
 	}
 

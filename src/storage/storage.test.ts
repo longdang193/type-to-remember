@@ -3,6 +3,7 @@ import type { SessionSummary } from '../core/types';
 import { MemoryAdapter } from './adapter';
 import { readJsonSafely, writeJsonSafely } from './json-file';
 import { migrateSessionFile, SESSION_SCHEMA_VERSION } from './session-file';
+import { AliasLog } from './alias-log';
 import { SessionHistory } from './session-history';
 import { monthOf, SessionLog } from './session-log';
 
@@ -240,5 +241,52 @@ describe('SessionHistory', () => {
 
 	it('is empty for a fresh install', async () => {
 		expect(await new SessionHistory(new SessionLog(new MemoryAdapter(), BASE, 'dev1')).loadAll()).toEqual([]);
+	});
+});
+
+describe('AliasLog', () => {
+	const alias = (from: string, to: string, at: number, folderRename = false) => ({ from, to, folder: folderRename, at });
+	it('saves renames and resolves old paths', async () => {
+		const log = new AliasLog(new MemoryAdapter(), BASE, 'dev1');
+		await log.append(alias('Old.md', 'New.md', Date.parse('2026-11-01T00:00:00Z')));
+		const resolve = await log.resolver();
+		expect(resolve('Old.md', Date.parse('2026-10-22T00:00:00Z'))).toBe('New.md');
+		expect(resolve('Other.md', 0)).toBe('Other.md');
+	});
+	it('tells listeners once a rename has been saved, with the new resolver ready', async () => {
+		const log = new AliasLog(new MemoryAdapter(), BASE, 'dev1');
+		const seen: string[] = [];
+		const off = log.onChange(() => {
+			void log.resolver().then((resolve) => seen.push(resolve('a.md', 0)));
+		});
+		await log.append(alias('a.md', 'b.md', 10));
+		for (let i = 0; i < 30; i++) await Promise.resolve(); // let the resolver finish loading
+		expect(seen).toEqual(['b.md']);
+		off();
+	});
+	it('merges every device, drops duplicates and survives a restart', async () => {
+		const fs = new MemoryAdapter();
+		const a = new AliasLog(fs, BASE, 'dev1');
+		const b = new AliasLog(fs, BASE, 'dev2');
+		await a.append(alias('x.md', 'y.md', 10));
+		await b.append(alias('x.md', 'y.md', 10)); // the same rename seen on both
+		await b.append(alias('y.md', 'z.md', 20));
+		const all = await new AliasLog(fs, BASE, 'dev1').loadAll();
+		expect(all.map((x) => x.to)).toEqual(['y.md', 'z.md']);
+	});
+	it('picks up another device after a refresh only', async () => {
+		const fs = new MemoryAdapter();
+		const a = new AliasLog(fs, BASE, 'dev1');
+		expect(await a.loadAll()).toEqual([]);
+		await new AliasLog(fs, BASE, 'dev2').append(alias('p.md', 'q.md', 5));
+		expect(await a.loadAll()).toEqual([]);
+		a.refresh();
+		expect(await a.loadAll()).toHaveLength(1);
+	});
+	it('ignores malformed entries and a corrupt file', async () => {
+		const fs = new MemoryAdapter();
+		fs.files.set(`${BASE}/aliases.dev9.json`, JSON.stringify({ aliases: [{ from: 'a' }, alias('a.md', 'b.md', 1)] }));
+		fs.files.set(`${BASE}/aliases.dev8.json`, '{ broken');
+		expect(await new AliasLog(fs, BASE, 'dev1').loadAll()).toHaveLength(1);
 	});
 });

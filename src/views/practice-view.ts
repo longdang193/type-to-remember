@@ -1,6 +1,10 @@
 import { ItemView, Notice } from 'obsidian';
 import type { ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
+import { renamedPath } from '../core/picker/rename';
+import { isSelectionSpec, resolveSelection } from '../core/picker/selection';
+import type { SelectionSpec } from '../core/picker/selection';
+import { count, noteName } from '../core/stats/format';
 import { DEFAULT_MATCH_OPTIONS } from '../core/defaults';
 import { evaluateLine } from '../core/match/match';
 import {
@@ -11,7 +15,7 @@ import {
 	toThresholds,
 } from '../core/settings';
 import type { InputPosition, PluginSettings } from '../core/settings';
-import type { MatchOptions, Preset, SessionSummary } from '../core/types';
+import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createLineSession } from '../modes/line/session';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
 import type { LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/session';
@@ -31,7 +35,14 @@ export interface PracticeServices {
 
 interface PracticeState {
 	path?: string;
+	/** Several notes or sections chosen in the picker. */
+	selection?: SelectionSpec;
+	/** A selection too large to keep in the workspace file. */
+	selectionTooLarge?: boolean;
 }
+
+/** Larger selections are not saved in the tab, so the workspace file stays small. */
+const MAX_SAVED_NOTES = 100;
 
 const VISIBLE_BEFORE = 1;
 const VISIBLE_AFTER = 4;
@@ -40,6 +51,7 @@ const MIN_LIVE_WPM_SECONDS = 2;
 /** Practice tab for line-by-line mode. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
 	private path: string | null = null;
+	private selection: SelectionSpec | null = null;
 	private session: LineSession | null = null;
 	private saved = false;
 	private composing = false;
@@ -73,6 +85,13 @@ export class PracticeView extends ItemView {
 	}
 
 	getDisplayText(): string {
+		const entries = this.selection?.entries ?? [];
+		if (entries.length > 1) return `Type: ${count(entries.length, 'note')}`;
+		const entry = entries[0];
+		if (entry) {
+			const heading = entry.headings?.length === 1 ? entry.headings[0]?.slice(-1)[0] : undefined;
+			return `Type: ${noteName(entry.path)}${heading ? ` > ${heading}` : ''}`;
+		}
 		const name = this.path?.split('/').pop()?.replace(/\.md$/, '');
 		return name ? `Type: ${name}` : 'Type to remember';
 	}
@@ -82,13 +101,26 @@ export class PracticeView extends ItemView {
 	}
 
 	getState(): Record<string, unknown> {
+		if (this.selection) {
+			return this.selection.entries.length <= MAX_SAVED_NOTES ? { selection: this.selection } : { selectionTooLarge: true };
+		}
 		return { path: this.path };
 	}
 
 	async setState(state: unknown, result: ViewStateResult): Promise<void> {
-		const path = (state as PracticeState | null)?.path;
-		if (typeof path === 'string') {
-			this.path = path;
+		const saved = state as PracticeState | null;
+		if (saved && isSelectionSpec(saved.selection)) {
+			this.selection = saved.selection;
+			this.path = null;
+			await this.start();
+		} else if (saved?.selectionTooLarge) {
+			this.renderMessage(
+				'This selection was not saved',
+				'Large selections are not kept when Obsidian restarts. Choose your notes in the picker again.',
+			);
+		} else if (typeof saved?.path === 'string') {
+			this.path = saved.path;
+			this.selection = null;
 			await this.start();
 		}
 		await super.setState(state, result);
@@ -103,6 +135,8 @@ export class PracticeView extends ItemView {
 		this.refreshBar();
 
 		this.register(this.services.settings.subscribe(() => this.onSettingsChanged()));
+		// A running session keeps going when its note is renamed or moved.
+		this.registerEvent(this.app.vault.on('rename', (file, oldPath) => this.followRename(oldPath, file.path)));
 		this.registerDomEvent(this.contentEl, 'input', (ev) => this.onInput(ev));
 		this.registerDomEvent(this.contentEl, 'keydown', (ev) => this.onKeydown(ev));
 		this.registerDomEvent(this.contentEl, 'compositionstart', () => {
@@ -160,6 +194,46 @@ export class PracticeView extends ItemView {
 		else this.refreshBar();
 	}
 
+	private followRename(from: string, to: string): void {
+		if (this.path) this.path = renamedPath(this.path, from, to) ?? this.path;
+		if (this.selection) {
+			this.selection = {
+				entries: this.selection.entries.map((entry) => ({ ...entry, path: renamedPath(entry.path, from, to) ?? entry.path })),
+			};
+		}
+	}
+
+	/** Load the chunks for a picker selection, noting any notes that had to be skipped. */
+	private async chunksForSelection(settings: PluginSettings, token: number): Promise<Chunk[] | null> {
+		const spec = this.selection;
+		if (!spec) return null;
+		const options = toExtractOptions(settings);
+		const byPath = new Map<string, Chunk[] | undefined>();
+		const paths = spec.entries.map((entry) => entry.path);
+		if (paths.length > 20) this.renderMessage('Loading notes', `Preparing ${count(paths.length, 'note')}\u2026`);
+		const BATCH = 16;
+		for (let i = 0; i < paths.length; i += BATCH) {
+			await Promise.all(
+				paths.slice(i, i + BATCH).map(async (path) => {
+					const file = this.app.vault.getFileByPath(path);
+					byPath.set(path, file ? await this.services.noteChunks.chunksFor(file, options) : undefined);
+				}),
+			);
+			if (token !== this.startToken) return null;
+		}
+		const resolved = resolveSelection(spec, byPath, undefined, settings.minNoteWords);
+		if (resolved.skipped.length > 0) {
+			const by = (reason: string): number => resolved.skipped.filter((s) => s.reason === reason).length;
+			const parts = [
+				by('missing') > 0 ? `${by('missing')} missing` : '',
+				by('tooShort') > 0 ? `${by('tooShort')} too short` : '',
+				by('noMatch') > 0 ? `${by('noMatch')} with no matching section` : '',
+			].filter((part) => part !== '');
+			new Notice(`Skipped ${count(resolved.skipped.length, 'note')}: ${parts.join(', ')}.`);
+		}
+		return resolved.chunks;
+	}
+
 	// ---- session lifecycle -------------------------------------------------------------------
 
 	private async start(): Promise<void> {
@@ -173,14 +247,25 @@ export class PracticeView extends ItemView {
 		this.refreshBar();
 
 		const settings = this.services.settings.get();
-		const file = this.path ? this.app.vault.getFileByPath(this.path) : null;
-		if (!file) {
-			this.renderMessage('This note no longer exists', 'It may have been renamed, moved or deleted.');
-			return;
+		let chunks: Chunk[];
+		if (this.selection) {
+			const picked = await this.chunksForSelection(settings, token);
+			if (!picked || token !== this.startToken) return;
+			chunks = picked;
+			if (chunks.length === 0) {
+				this.renderMessage('Nothing to practise', 'None of the chosen notes can be practised right now. They may be missing, too short, or have no matching section.');
+				return;
+			}
+		} else {
+			const file = this.path ? this.app.vault.getFileByPath(this.path) : null;
+			if (!file) {
+				this.renderMessage('This note no longer exists', 'It may have been renamed, moved or deleted.');
+				return;
+			}
+			chunks = await this.services.noteChunks.chunksFor(file, toExtractOptions(settings));
+			if (token !== this.startToken) return;
 		}
-		const chunks = await this.services.noteChunks.chunksFor(file, toExtractOptions(settings));
-		if (token !== this.startToken) return;
-		if (!isPractisable(chunks, settings.minNoteWords)) {
+		if (!this.selection && !isPractisable(chunks, settings.minNoteWords)) {
 			this.renderMessage(
 				'Not enough text to practise',
 				`With these options the note has ${totalWords(chunks)} typeable words; at least ${settings.minNoteWords} are needed. Try turning on more content above.`,
@@ -196,7 +281,7 @@ export class PracticeView extends ItemView {
 				match: this.matchOptions,
 				thresholds: toThresholds(settings),
 				dayStartsAt: dayStartMinutes(settings),
-				source: 'note',
+				source: (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
 			},
 			this.services.deps,
 		);

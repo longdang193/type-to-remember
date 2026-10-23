@@ -32,8 +32,19 @@ Top to bottom:
 ## Sidebar picker (left)
 - Tree: folders > notes > headings of opted-in notes, with a search box.
 - Click a note or heading to start; checkboxes for multi-select and a "Practise selected" button.
-- Filters: due, weak, new, updated. Badges: due count, strength, "updated".
-- Reuses the same tree component as the random panel's folder filter.
+- Filters: All, New and Updated now; Due and Weak join with the scheduler in Phase 6. Badges are text: "new", "updated", "too short" and chunk and word counts (in the tooltip when the sidebar is narrow). Strength bars arrive in Phase 6.
+- Reuses the same tree component as the random panel's folder filter (a generic virtualised tree).
+
+### Decisions made in Phase 4
+- Only opted-in notes are listed; any note can still be practised directly from its menu. Obsidian's "Excluded files" setting has no public API, so the picker does not honour it.
+- Headings shown are those that contain typeable text, taken from the note's chunks. A tiny section merged into the previous chunk belongs to that chunk's first heading and has no row of its own.
+- A heading checkbox selects that section and its sub-headings. A selected note, or a selected parent heading, locks the headings beneath it (shown ticked, not changeable); clear the parent to pick sections.
+- A folder checkbox acts on the notes the current search and filter show, and never on notes too short to practise. A folder is "mixed" when only some are chosen.
+- New means no chunk of the note was ever typed in a qualifying session. Updated means a chunk you typed has since changed or gone and there is now a chunk you have not typed. Both come from the session history, so changing the content toggles (which changes chunk text) can make practised notes read as updated until Phase 6 settles chunk identity.
+- Notes are practised in the order the tree shows them. The Practise button states the size ("Practise 12 notes") and the footer estimates the time at 40 wpm.
+- A selection is saved in the tab for up to 100 notes; larger ones are used but not kept across a restart.
+- Renames are recorded as they happen (a per-device `aliases.<deviceId>.json`), so history written under an old path, including practised status and the dashboard's note links, follows the note. Renames made while Obsidian is closed cannot be seen.
+- Open practice tabs follow their note when it is renamed or moved.
 
 ## Empty and edge states (design these)
 No opted-in notes (explain how to opt in); empty pool; note too short; deleted note referenced in history (show as "missing", keep stats);
