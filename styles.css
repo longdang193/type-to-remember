@@ -11,7 +11,7 @@
 	--ttr-tint-strong: color-mix(in srgb, var(--interactive-accent) 24%, transparent);
 }
 
-.ttr-ui button:not(.clickable-icon) {
+.ttr-ui.ttr-ui button:where(:not(.clickable-icon, .ttr-day)) {
 	height: auto;
 	padding: var(--size-2-2) var(--size-4-3);
 	font-size: var(--font-ui-small);
@@ -27,12 +27,12 @@
 		color 120ms ease;
 }
 
-.ttr-ui button:not(.clickable-icon):hover:not(:disabled) {
+.ttr-ui.ttr-ui button:where(:not(.clickable-icon, .ttr-day)):hover:not(:disabled) {
 	background: var(--background-modifier-hover);
 	border-color: var(--background-modifier-border-hover);
 }
 
-.ttr-ui button:not(.clickable-icon):focus-visible {
+.ttr-ui.ttr-ui button:where(:not(.clickable-icon, .ttr-day)):focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 1px;
 	box-shadow: none;
@@ -45,20 +45,24 @@
 
 /* A primary action that cannot be used yet steps back to a quiet outline. */
 .ttr-ui button.mod-cta:disabled:not(.clickable-icon) {
+	opacity: 0.75;
 	color: var(--text-muted);
 	background: transparent;
 	border-color: var(--ttr-hair);
 }
 
 /* The one primary action on a screen. */
+/* The calendar's day cells are buttons too, but they keep their own square, colour-filled look (see .ttr-day). */
+
+/* The accent is darkened a little behind the button's text, so the text is readable (at least 4.5:1) in every theme. */
 .ttr-ui button.mod-cta:not(.clickable-icon) {
 	color: var(--text-on-accent);
-	background: var(--interactive-accent);
+	background: color-mix(in srgb, var(--interactive-accent) 76%, black);
 	border-color: transparent;
 }
 
 .ttr-ui button.mod-cta:not(.clickable-icon):hover:not(:disabled) {
-	background: var(--interactive-accent-hover);
+	background: color-mix(in srgb, var(--interactive-accent-hover) 76%, black);
 	border-color: transparent;
 }
 
@@ -397,7 +401,7 @@
 }
 
 .ttr-ui button.ttr-chip.is-active {
-	color: var(--text-accent);
+	color: color-mix(in srgb, var(--text-accent) 45%, var(--text-normal));
 	background: var(--ttr-tint);
 	border-color: transparent;
 }
@@ -503,7 +507,7 @@
 	margin-top: calc(var(--font-ui-smaller) + var(--size-4-2));
 	font-size: var(--font-ui-smaller);
 	line-height: var(--ttr-cell);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-heat-months {
@@ -512,7 +516,7 @@
 	gap: var(--ttr-gap);
 	height: calc(var(--font-ui-smaller) + var(--size-4-2));
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-heat-month {
@@ -590,7 +594,7 @@
 	gap: var(--size-2-2);
 	margin-top: var(--size-4-2);
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-legend-swatch {
@@ -681,7 +685,7 @@
 
 .ttr-missing {
 	font-size: var(--font-ui-small);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 /* Practise section of the home page */
@@ -809,7 +813,7 @@
 .ttr-tree-detail {
 	flex: none;
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 /* Text for assistive technology only. Used instead of aria-label, which Obsidian turns into a hover tooltip. */
@@ -1261,7 +1265,7 @@
 
 .ttr-table-rank {
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-col-note {
