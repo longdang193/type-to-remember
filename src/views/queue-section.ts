@@ -83,7 +83,8 @@ export class QueueSection {
 		const notes = queue.queue;
 		const view = this.services.settings.get().queueView;
 		this.shownView = JSON.stringify(view);
-		if (notes.length > 0) this.renderModeToggle(body, view);
+		const next = queue.next();
+		if (notes.length > 0) this.renderBar(body, view, notes, next);
 		if (notes.length > 0 && view.mode === 'table') {
 			const host = body.createDiv({ cls: 'ttr-queue-table' });
 			this.tableHost = host;
@@ -105,32 +106,35 @@ export class QueueSection {
 			return;
 		}
 
-		const next = queue.next();
-		const head = body.createDiv({ cls: 'ttr-queue-head' });
-		head.createDiv({
-			cls: 'ttr-hint',
-			text: next ? `${count(notes.filter((n) => n.state === 'waiting').length, 'note')} to do. Next: ${baseName(next.path)}` : 'Nothing to do right now.',
-		});
-		const start = head.createEl('button', { cls: 'mod-cta', text: 'Practise next' });
-		start.disabled = !next;
-		start.addEventListener('click', () => next && this.services.practise(next.path));
-
 		const list = body.createDiv({ cls: 'ttr-queue-list' });
 		for (const note of notes) this.renderRow(list, note);
 	}
 
-	private renderModeToggle(body: HTMLElement, view: QueueView): void {
-		const row = body.createDiv({ cls: 'ttr-chip-row' });
-		const name = row.createSpan({ cls: 'ttr-chip-label', text: 'View' });
-		const group = row.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
-		labelBy(group, name);
+	/** The top bar: a one-line summary on the left; the List/Table switch and the main action on the right. */
+	private renderBar(body: HTMLElement, view: QueueView, notes: readonly QueueNote[], next: QueueNote | null): void {
+		const bar = body.createDiv({ cls: 'ttr-queue-bar' });
+		const waiting = notes.filter((n) => n.state === 'waiting').length;
+		const parts = [`${waiting} to do`];
+		const later = notes.filter((n) => n.state === 'scheduled' || n.state === 'resting').length;
+		if (later > 0) parts.push(`${later} later`);
+		if (view.mode === 'list' && next) parts.push(`next: ${baseName(next.path)}`);
+		bar.createDiv({ cls: 'ttr-queue-summary', text: parts.join(' \u00b7 ') });
+
+		const right = bar.createDiv({ cls: 'ttr-queue-bar-right' });
+		const switcher = right.createDiv({ cls: 'ttr-segmented', attr: { role: 'group' } });
+		labelBy(switcher, switcher.createSpan({ cls: 'ttr-sr-only', text: 'View' }));
 		for (const mode of ['list', 'table'] as const) {
 			const on = view.mode === mode;
-			const chip = group.createEl('button', { cls: on ? 'ttr-chip is-active' : 'ttr-chip', text: mode === 'list' ? 'List' : 'Table', attr: { 'aria-pressed': String(on) } });
-			chip.addEventListener('click', () => {
+			const button = switcher.createEl('button', { cls: on ? 'ttr-seg is-active' : 'ttr-seg', text: mode === 'list' ? 'List' : 'Table', attr: { 'aria-pressed': String(on) } });
+			button.addEventListener('click', () => {
 				this.saveView({ ...view, mode });
 				this.render(true);
 			});
+		}
+		if (view.mode === 'list') {
+			const start = right.createEl('button', { cls: 'mod-cta', text: 'Practise next' });
+			start.disabled = !next;
+			start.addEventListener('click', () => next && this.services.practise(next.path));
 		}
 	}
 
@@ -138,7 +142,8 @@ export class QueueSection {
 		const row = list.createDiv({ cls: `ttr-queue-row tree-item-self${note.state === 'waiting' ? '' : ' is-muted'}` });
 		const label = row.createDiv({ cls: 'tree-item-inner ttr-tree-label', text: baseName(note.path), attr: { title: note.path } });
 		if (!this.services.noteExists(note.path)) label.addClass('ttr-missing');
-		row.createSpan({ cls: 'ttr-badge', text: note.overdue ? 'Overdue' : STATE_LABEL[note.state] });
+		// A plain "to do" needs no badge; only the states worth noticing get one.
+		if (note.state !== 'waiting' || note.overdue) row.createSpan({ cls: 'ttr-badge', text: note.overdue ? 'Overdue' : STATE_LABEL[note.state] });
 		row.createSpan({ cls: 'ttr-tree-detail', text: detail(note) });
 
 		const actions = row.createDiv({ cls: 'ttr-queue-actions' });

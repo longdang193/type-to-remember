@@ -83,7 +83,8 @@ export class QueueTable {
 
 	private renderControls(host: HTMLElement): void {
 		const bar = host.createDiv({ cls: 'ttr-table-controls' });
-		const search = bar.createDiv({ cls: 'search-input-container ttr-table-search' });
+		const top = bar.createDiv({ cls: 'ttr-table-toolbar' });
+		const search = top.createDiv({ cls: 'search-input-container ttr-table-search' });
 		const input = search.createEl('input', { attr: { type: 'search', placeholder: 'Search name, folder or tag', spellcheck: 'false' } });
 		input.value = this.view.search;
 		input.addEventListener('input', () => {
@@ -93,26 +94,15 @@ export class QueueTable {
 			this.searchTimer = window.setTimeout(() => this.services.saveView(this.view), SEARCH_DELAY_MS);
 		});
 
-		const stateRow = bar.createDiv({ cls: 'ttr-chip-row' });
-		const name = stateRow.createSpan({ cls: 'ttr-chip-label', text: 'Show' });
-		const chips = stateRow.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
-		labelBy(chips, name);
-		for (const state of STATE_FILTERS) {
-			const on = this.view.states.includes(state);
-			const chip = chips.createEl('button', { cls: on ? 'ttr-chip is-active' : 'ttr-chip', text: STATE_FILTER_LABELS[state], attr: { 'aria-pressed': String(on) } });
-			chip.addEventListener('click', () => {
-				const states: StateFilter[] = on ? this.view.states.filter((s) => s !== state) : [...this.view.states, state];
-				this.change({ states }, false);
-				chip.toggleClass('is-active', !on);
-				chip.setAttribute('aria-pressed', String(!on));
-				this.renderTable();
-			});
-			void chip;
-		}
+		// Columns and CSV are icon buttons: a small toolbar instead of two wide buttons.
+		const tools = top.createDiv({ cls: 'ttr-table-tools' });
+		const columns = tools.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': 'Columns' } });
+		setIcon(columns, 'columns-3');
+		const copy = tools.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': 'Copy as CSV' } });
+		setIcon(copy, 'copy');
+		copy.addEventListener('click', () => void this.copyCsv());
 
-		const tools = bar.createDiv({ cls: 'ttr-table-tools' });
-		const columns = tools.createEl('button', { text: 'Columns' });
-		const panel = bar.createDiv({ cls: 'ttr-table-columns ttr-hidden' });
+		const panel = tools.createDiv({ cls: 'ttr-popover ttr-table-columns ttr-hidden' });
 		columns.addEventListener('click', () => panel.toggleClass('ttr-hidden', !panel.hasClass('ttr-hidden')));
 		for (const id of COLUMN_IDS) {
 			const label = panel.createEl('label', { cls: 'ttr-toggle' });
@@ -125,8 +115,23 @@ export class QueueTable {
 				this.change({ hidden });
 			});
 		}
-		const copy = tools.createEl('button', { text: 'Copy as CSV' });
-		copy.addEventListener('click', () => void this.copyCsv());
+
+		const stateRow = bar.createDiv({ cls: 'ttr-table-filters' });
+		const name = stateRow.createSpan({ cls: 'ttr-sr-only', text: 'Show' });
+		const chips = stateRow.createDiv({ cls: 'ttr-chips', attr: { role: 'group' } });
+		labelBy(chips, name);
+		for (const state of STATE_FILTERS) {
+			const on = this.view.states.includes(state);
+			const chip = chips.createEl('button', { cls: on ? 'ttr-chip is-active' : 'ttr-chip', text: STATE_FILTER_LABELS[state], attr: { 'aria-pressed': String(on) } });
+			chip.addEventListener('click', () => {
+				const now = this.view.states.includes(state);
+				const states: StateFilter[] = now ? this.view.states.filter((s) => s !== state) : [...this.view.states, state];
+				this.change({ states }, false);
+				chip.toggleClass('is-active', !now);
+				chip.setAttribute('aria-pressed', String(!now));
+				this.renderTable();
+			});
+		}
 	}
 
 	private async copyCsv(): Promise<void> {

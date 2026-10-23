@@ -90,3 +90,6 @@
 
 ## Release-readiness pass (before a first release)
 - Dark theme checked on the Queue table, Random tab, a Fade session and the note panel. Light theme checked earlier on every other screen. Plugin disabled and re-enabled with no console messages and no plugin elements left in the page. README intro updated. Still to do before publishing: a second-device sync test, Windows and Linux, README screenshots, version decision (0.1.0), creating the public GitHub repo (needs owner approval).
+
+## UI redesign
+- Design layer and components added; Queue, Random, Practise, Overview, practice view and note panel restyled; checked in light and dark in the real app (before and after screenshots). 497 tests unchanged. Still to do: accessibility review skill pass, token documentation, narrow-width check, heatmap and results polish.

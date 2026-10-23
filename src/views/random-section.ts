@@ -107,7 +107,8 @@ export class RandomSection {
 	private renderPresets(body: HTMLElement, presets: readonly { id: string; name: string; options: RandomOptions }[], current: RandomOptions): void {
 		const row = body.createDiv({ cls: 'ttr-random-presets' });
 		const name = row.createSpan({ cls: 'ttr-chip-label', text: 'Presets' });
-		const select = row.createEl('select', { cls: 'dropdown' });
+		const controls = row.createDiv({ cls: 'ttr-random-controls' });
+		const select = controls.createEl('select', { cls: 'dropdown' });
 		labelBy(select, name);
 		select.createEl('option', { text: presets.length === 0 ? 'No saved presets' : 'Choose a preset', attr: { value: '' } });
 		for (const preset of presets) select.createEl('option', { text: preset.name, attr: { value: preset.id } });
@@ -116,8 +117,8 @@ export class RandomSection {
 			if (preset) this.save({ randomFilter: preset.options.filter, randomMode: preset.options.mode, randomChunks: preset.options.chunks });
 		});
 
-		const input = row.createEl('input', { attr: { type: 'text', placeholder: 'Name for a new preset', spellcheck: 'false' } });
-		const saveBtn = row.createEl('button', { text: 'Save preset' });
+		const input = controls.createEl('input', { attr: { type: 'text', placeholder: 'Name for a new preset', spellcheck: 'false' } });
+		const saveBtn = controls.createEl('button', { text: 'Save preset' });
 		saveBtn.addEventListener('click', () => {
 			const text = input.value.trim();
 			if (text === '') {
@@ -128,7 +129,7 @@ export class RandomSection {
 			const next = { id: existing?.id ?? crypto.randomUUID(), name: existing?.name ?? text, options: current };
 			this.save({ randomPresets: [...presets.filter((p) => p.id !== next.id), next] });
 		});
-		const del = row.createEl('button', { text: 'Delete preset' });
+		const del = controls.createEl('button', { text: 'Delete preset' });
 		del.addEventListener('click', () => {
 			const chosen = select.value;
 			if (chosen) this.save({ randomPresets: presets.filter((p) => p.id !== chosen) });

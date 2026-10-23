@@ -66,7 +66,7 @@ export class SessionBar {
 		const settings = this.settings;
 		this.host.empty();
 		if (!settings) return;
-		const bar = this.host.createDiv({ cls: 'ttr-bar' });
+		const bar = this.host.createDiv({ cls: this.collapsed ? 'ttr-bar is-collapsed' : 'ttr-bar' });
 
 		const head = bar.createDiv({ cls: 'ttr-bar-head' });
 		const toggle = head.createEl('button', {
@@ -78,7 +78,7 @@ export class SessionBar {
 			this.collapsed = !this.collapsed;
 			this.render();
 		});
-		head.createSpan({ cls: 'ttr-bar-title', text: this.collapsed ? presetLabel(settings.preset) : 'Options' });
+		head.createSpan({ cls: 'ttr-bar-title', text: this.collapsed ? `${presetLabel(settings.preset)} \u00b7 ${LEVEL_LABELS[settings.level]}` : 'Options' });
 
 		const gear = head.createEl('button', {
 			cls: 'clickable-icon ttr-bar-gear',
@@ -161,7 +161,7 @@ export class SessionBar {
 			panel.createDiv({ cls: 'ttr-hint', text: 'More options are in the plugin settings.' });
 		}
 
-		if (!this.enabled) bar.createDiv({ cls: 'ttr-hint', text: 'Pause to change options.' });
+		if (!this.enabled) bar.createDiv({ cls: 'ttr-hint ttr-bar-pause', text: 'Pause to change options.' });
 	}
 
 	private renderChips(

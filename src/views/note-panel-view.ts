@@ -67,7 +67,7 @@ export class NotePanelView extends ItemView {
 	}
 
 	onOpen(): Promise<void> {
-		this.contentEl.addClass('ttr-panel');
+		this.contentEl.addClass('ttr-panel', 'ttr-ui');
 		this.body = this.contentEl.createDiv({ cls: 'ttr-panel-body' });
 
 		const { workspace, metadataCache, vault } = this.app;

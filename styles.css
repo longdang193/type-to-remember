@@ -1,5 +1,78 @@
 /* Type to Remember. All classes are prefixed ttr- and use theme variables only. */
 
+/*
+ * Design layer: quiet, minimal controls. Everything is scoped under .ttr-ui (the plugin's own views) and
+ * built from Obsidian's variables, so it follows the theme in light and dark. The selectors carry enough
+ * specificity to beat Obsidian's default button style; the component rules below come after and win ties.
+ */
+.ttr-ui {
+	--ttr-hair: var(--background-modifier-border);
+	--ttr-tint: color-mix(in srgb, var(--interactive-accent) 14%, transparent);
+	--ttr-tint-strong: color-mix(in srgb, var(--interactive-accent) 24%, transparent);
+}
+
+.ttr-ui button:not(.clickable-icon) {
+	height: auto;
+	padding: var(--size-2-2) var(--size-4-3);
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-normal);
+	color: var(--text-normal);
+	background: transparent;
+	border: 1px solid var(--ttr-hair);
+	border-radius: var(--radius-m);
+	box-shadow: none;
+	transition:
+		background-color 120ms ease,
+		border-color 120ms ease,
+		color 120ms ease;
+}
+
+.ttr-ui button:not(.clickable-icon):hover:not(:disabled) {
+	background: var(--background-modifier-hover);
+	border-color: var(--background-modifier-border-hover);
+}
+
+.ttr-ui button:not(.clickable-icon):focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+	box-shadow: none;
+}
+
+.ttr-ui button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+/* A primary action that cannot be used yet steps back to a quiet outline. */
+.ttr-ui button.mod-cta:disabled:not(.clickable-icon) {
+	color: var(--text-muted);
+	background: transparent;
+	border-color: var(--ttr-hair);
+}
+
+/* The one primary action on a screen. */
+.ttr-ui button.mod-cta:not(.clickable-icon) {
+	color: var(--text-on-accent);
+	background: var(--interactive-accent);
+	border-color: transparent;
+}
+
+.ttr-ui button.mod-cta:not(.clickable-icon):hover:not(:disabled) {
+	background: var(--interactive-accent-hover);
+	border-color: transparent;
+}
+
+/* Checkboxes match the text beside them. */
+.ttr-ui input[type='checkbox'] {
+	--checkbox-size: 15px;
+}
+
+/* Icon buttons keep Obsidian's own look but get a comfortable hit area. */
+.ttr-ui .clickable-icon {
+	min-width: 28px;
+	min-height: 28px;
+}
+
 .ttr-practice {
 	display: flex;
 	justify-content: center;
@@ -50,13 +123,13 @@
 .ttr-stat-progress {
 	margin-left: auto;
 	font-size: var(--font-ui-small);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-path {
 	margin-bottom: var(--size-4-4);
 	font-size: var(--font-ui-small);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-line {
@@ -152,19 +225,20 @@
 	line-height: var(--line-height-normal);
 	color: var(--text-normal);
 	caret-color: var(--text-accent);
-	background-color: var(--background-modifier-form-field);
-	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+	border: 1px solid transparent;
+	border-radius: var(--radius-s);
 }
 
 .ttr-practice .ttr-input:focus {
 	border-color: var(--interactive-accent);
-	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+	box-shadow: none;
 }
 
 .ttr-foot {
 	margin-top: var(--size-4-8);
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-overlay {
@@ -192,6 +266,14 @@
 	color: var(--text-muted);
 }
 
+.ttr-message h3,
+.ttr-message h4 {
+	margin-bottom: var(--size-4-2);
+	font-size: var(--font-ui-large);
+	font-weight: var(--font-medium);
+	color: var(--text-normal);
+}
+
 .ttr-results h2 {
 	margin-bottom: var(--size-4-6);
 }
@@ -203,10 +285,9 @@
 }
 
 .ttr-cell {
-	padding: var(--size-4-4);
+	padding: var(--size-4-3) var(--size-4-4);
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
-	background-color: var(--background-secondary);
 }
 
 .ttr-cell-value {
@@ -233,10 +314,13 @@
 /* Pre-session bar */
 .ttr-bar {
 	margin-bottom: var(--size-4-6);
-	padding: var(--size-4-2) var(--size-4-3);
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-m);
-	background-color: var(--background-secondary);
+	padding: 0 0 var(--size-4-2);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+/* While typing, the bar is one quiet line: the length and level, and the gear. */
+.ttr-bar.is-collapsed .ttr-bar-pause {
+	display: none;
 }
 
 .ttr-bar-head {
@@ -261,7 +345,7 @@
 .ttr-chip-label {
 	flex: 0 0 4.5rem;
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-chips {
@@ -270,30 +354,53 @@
 	gap: var(--size-4-1);
 }
 
-.ttr-chip {
-	padding: var(--size-2-1) var(--size-4-2);
-	font-size: var(--font-ui-small);
+.ttr-ui button.ttr-chip {
+	padding: 1px var(--size-4-3);
+	font-size: var(--font-ui-smaller);
 	color: var(--text-muted);
-	background-color: transparent;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-s);
-	box-shadow: none;
+	border-radius: 999px;
 }
 
-.ttr-chip:hover:not(:disabled) {
+.ttr-ui button.ttr-chip:hover:not(:disabled) {
 	color: var(--text-normal);
-	background-color: var(--background-modifier-hover);
 }
 
-.ttr-chip.is-active {
-	color: var(--text-on-accent);
-	background-color: var(--interactive-accent);
-	border-color: var(--interactive-accent);
+.ttr-ui button.ttr-chip.is-active {
+	color: var(--text-accent);
+	background: var(--ttr-tint);
+	border-color: transparent;
 }
 
-.ttr-chip:disabled {
-	opacity: 0.5;
-	cursor: not-allowed;
+.ttr-ui button.ttr-chip.is-active:hover:not(:disabled) {
+	background: var(--ttr-tint-strong);
+}
+
+/* Section tabs on the home page: quiet text with an underline on the current one. */
+.ttr-dash-tabs {
+	display: flex;
+	gap: var(--size-4-5);
+	margin-bottom: var(--size-4-6);
+	border-bottom: 1px solid var(--ttr-hair);
+}
+
+.ttr-ui button.ttr-tab {
+	margin-bottom: -1px;
+	padding: var(--size-4-2) var(--size-2-2);
+	font-size: var(--font-ui-medium);
+	color: var(--text-muted);
+	border: 0;
+	border-bottom: 2px solid transparent;
+	border-radius: 0;
+}
+
+.ttr-ui button.ttr-tab:hover:not(:disabled) {
+	color: var(--text-normal);
+	background: transparent;
+}
+
+.ttr-ui button.ttr-tab.is-active {
+	color: var(--text-normal);
+	border-bottom-color: var(--interactive-accent);
 }
 
 .ttr-matching {
@@ -305,7 +412,7 @@
 .ttr-hint {
 	margin-top: var(--size-4-2);
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 /* Dashboard */
@@ -317,7 +424,7 @@
 
 .ttr-dash-column {
 	width: 100%;
-	max-width: 60rem;
+	max-width: 56rem;
 }
 
 .ttr-strip {
@@ -330,7 +437,7 @@
 .ttr-cell-note {
 	margin-top: var(--size-2-1);
 	font-size: var(--font-ui-smaller);
-	color: var(--text-faint);
+	color: var(--text-muted);
 }
 
 .ttr-dash-controls {
@@ -524,17 +631,21 @@
 	margin-top: var(--size-2-1);
 }
 
-.ttr-link {
+.ttr-ui button.ttr-link {
+	height: auto;
 	padding: 0;
 	font-size: var(--font-ui-small);
 	color: var(--text-accent);
 	background: none;
+	border: 0;
+	border-radius: 0;
 	box-shadow: none;
 	cursor: pointer;
 }
 
-.ttr-link:hover {
+.ttr-ui button.ttr-link:hover:not(:disabled) {
 	color: var(--text-accent-hover);
+	background: none;
 }
 
 .ttr-missing {
@@ -543,14 +654,8 @@
 }
 
 /* Practise section of the home page */
-.ttr-dash-tabs {
-	display: flex;
-	gap: var(--size-4-1);
-	margin-bottom: var(--size-4-4);
-}
-
 .ttr-dash-column.ttr-dash-wide {
-	max-width: 72rem;
+	max-width: 64rem;
 }
 
 .ttr-practise {
@@ -588,6 +693,13 @@
 	display: flex;
 	flex-direction: column;
 	gap: var(--size-4-3);
+}
+
+.ttr-practise-side h4 {
+	margin: 0;
+	font-size: var(--font-ui-medium);
+	font-weight: var(--font-medium);
+	color: var(--text-muted);
 }
 
 .ttr-practise-stats {
@@ -750,8 +862,10 @@
 	margin-bottom: var(--size-4-2);
 }
 
-.ttr-panel-optin button {
-	font-size: var(--font-ui-small);
+.ttr-ui .ttr-panel-optin button:not(.clickable-icon) {
+	padding: 0 var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+	border-radius: 999px;
 }
 
 .ttr-panel-list {
@@ -784,12 +898,49 @@
 }
 
 /* Queue section of the home page */
-.ttr-queue-head {
+.ttr-queue-bar {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--size-4-4);
-	margin-bottom: var(--size-4-3);
+	margin-bottom: var(--size-4-4);
+}
+
+.ttr-queue-summary {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ttr-queue-bar-right {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--size-4-3);
+}
+
+/* Two or three joined options, like a switch: one is always selected. */
+.ttr-segmented {
+	display: inline-flex;
+	padding: 2px;
+	border: 1px solid var(--ttr-hair);
+	border-radius: var(--radius-m);
+}
+
+.ttr-ui .ttr-segmented button.ttr-seg {
+	padding: 1px var(--size-4-3);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	border: 0;
+	border-radius: var(--radius-s);
+}
+
+.ttr-ui .ttr-segmented button.ttr-seg.is-active {
+	color: var(--text-normal);
+	background: var(--ttr-tint);
 }
 
 .ttr-queue-list {
@@ -818,14 +969,40 @@
 .ttr-random {
 	display: flex;
 	flex-direction: column;
-	gap: var(--size-4-3);
+	gap: var(--size-4-4);
+	max-width: 44rem;
 }
 
+/* Rows read as a form: a fixed label column, then the controls. */
+.ttr-random .ttr-chip-row,
 .ttr-random-presets {
+	display: grid;
+	grid-template-columns: 8rem minmax(0, 1fr);
+	align-items: center;
+	gap: var(--size-4-3);
+	margin-top: 0;
+}
+
+.ttr-random .ttr-chip-label,
+.ttr-random-presets .ttr-chip-label {
+	flex: none;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.ttr-random-controls {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--size-4-2);
+}
+
+.ttr-ui select.dropdown {
+	height: auto;
+	padding: var(--size-2-2) var(--size-4-6) var(--size-2-2) var(--size-4-3);
+	background-color: transparent;
+	border: 1px solid var(--ttr-hair);
+	box-shadow: none;
 }
 
 .ttr-random-toggles {
@@ -861,7 +1038,7 @@
 
 .ttr-random-size {
 	font-size: var(--font-ui-medium);
-	font-weight: var(--font-semibold);
+	font-weight: var(--font-medium);
 }
 
 .ttr-random-go {
@@ -942,22 +1119,42 @@
 .ttr-table-controls {
 	display: flex;
 	flex-direction: column;
+	gap: var(--size-4-3);
+	margin-bottom: var(--size-4-3);
+}
+
+.ttr-table-toolbar {
+	display: flex;
+	align-items: center;
 	gap: var(--size-4-2);
-	margin-bottom: var(--size-4-2);
+}
+
+.ttr-table-search {
+	flex: 1 1 auto;
 }
 
 .ttr-table-tools {
+	position: relative;
 	display: flex;
-	gap: var(--size-4-2);
+	flex: none;
+	gap: var(--size-2-2);
 }
 
-.ttr-table-columns {
+/* A small floating panel under a toolbar button. */
+.ttr-popover {
+	position: absolute;
+	top: calc(100% + var(--size-2-2));
+	right: 0;
+	z-index: var(--layer-popover);
 	display: flex;
-	flex-wrap: wrap;
-	gap: var(--size-4-3);
-	padding: var(--size-4-2);
-	border: 1px solid var(--background-modifier-border);
+	flex-direction: column;
+	gap: var(--size-4-2);
+	min-width: 12rem;
+	padding: var(--size-4-3);
+	background: var(--background-primary);
+	border: 1px solid var(--ttr-hair);
 	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
 }
 
 .ttr-table-bulk {
@@ -1005,29 +1202,33 @@
 	text-align: right;
 }
 
-.ttr-table button.ttr-table-sort,
-.ttr-table button.ttr-link {
+.ttr-ui .ttr-table button.ttr-table-sort,
+.ttr-ui .ttr-table button.ttr-link {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--size-2-2);
 	height: auto;
 	padding: 0;
 	background: none;
+	border: 0;
+	border-radius: 0;
 	box-shadow: none;
 	color: inherit;
 	font: inherit;
 	cursor: pointer;
 }
 
-.ttr-table button.ttr-link {
+.ttr-ui .ttr-table button.ttr-link {
 	color: var(--text-accent);
 }
 
-.ttr-table button.ttr-link:hover {
+.ttr-ui .ttr-table button.ttr-link:hover:not(:disabled) {
+	background: none;
 	text-decoration: underline;
 }
 
-.ttr-table button.ttr-table-sort:hover {
+.ttr-ui .ttr-table button.ttr-table-sort:hover:not(:disabled) {
+	background: none;
 	color: var(--text-normal);
 }
 

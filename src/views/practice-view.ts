@@ -153,7 +153,7 @@ export class PracticeView extends ItemView {
 	}
 
 	onOpen(): Promise<void> {
-		this.contentEl.addClass('ttr-practice');
+		this.contentEl.addClass('ttr-practice', 'ttr-ui');
 		const column = this.contentEl.createDiv({ cls: 'ttr-column' });
 		this.column = column;
 		const barHost = column.createDiv({ cls: 'ttr-bar-host' });

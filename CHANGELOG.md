@@ -10,6 +10,15 @@
 - A running session pauses by itself when its tab or the window is hidden, so the timer only counts visible time.
 - New command "Start on current heading" (the section under the cursor, with its parents); starting over a running session shows a notice that the unfinished one was saved.
 
+### UI redesign: quieter, minimal, modern (owner request, after a design critique)
+- A scoped design layer in `styles.css` (everything under `.ttr-ui`, built from Obsidian's variables only, light and dark). It fixes a real problem: Obsidian's default button style was overriding the plugin's single-class rules, so every control showed as a filled grey pill.
+- Components: underline tabs for the home page sections; ghost buttons; soft-tint selected chips (accent at about 14%, solid accent only for the one primary action per screen); a segmented List/Table switch; a primary button that becomes a quiet outline when disabled; icon buttons with a 28 px hit area; one card style (hairline border, no fill); checkboxes sized to the text.
+- Queue: a top bar (summary left, switch and "Practise next" right); a plain "to do" row has no badge; the table has one toolbar row (search, columns and CSV icon buttons) with the columns in a popover and the state filters beneath.
+- Random reads as a form (fixed label column, content up to 44rem). Home page content is narrower (56rem, 64rem for Practise).
+- Practice view: the options bar is one quiet line while typing ("No limit · Copy") with the "Pause to change options" hint hidden; the typing line has a softer fill and an accent border on focus instead of a ring.
+- Contrast: hints, row labels and footers use `--text-muted` instead of `--text-faint`.
+- Not done yet: a formal accessibility review of the new styles, documenting the tokens, narrow-width (phone-style) checks, and the heatmap and results screens, which were left as they were.
+
 ### Queue table (owner request)
 - The Queue tab has a List/Table toggle. The table sorts by clicking headers (Shift adds a second sort; empty values always last; numbers inside names sort naturally), searches name, folder and tags, filters by state, shows or hides twelve columns, and acts on selected rows (Skip, Queue again, Remove from queue, the last being the explicit write to the note). "Copy as CSV" copies the rows shown. Sort, filters, search and columns are saved in `data.json` (`queueView`) and sync. First 500 rows, then "Show more".
 - Read only: no inline editing of `queue`, `queue_repeat` or `queue_due` from cells yet (possible follow-up).

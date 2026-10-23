@@ -115,7 +115,7 @@ export class DashboardView extends ItemView {
 	}
 
 	onOpen(): Promise<void> {
-		this.contentEl.addClass('ttr-dashboard');
+		this.contentEl.addClass('ttr-dashboard', 'ttr-ui');
 		const column = this.contentEl.createDiv({ cls: 'ttr-dash-column' });
 		this.column = column;
 		this.tabsEl = column.createDiv({ cls: 'ttr-dash-tabs', attr: { role: 'group' } });
@@ -190,7 +190,7 @@ export class DashboardView extends ItemView {
 		for (const el of Array.from(host.querySelectorAll('button'))) el.remove();
 		for (const { value, label } of SECTIONS) {
 			const button = host.createEl('button', {
-				cls: this.section === value ? 'ttr-chip is-active' : 'ttr-chip',
+				cls: this.section === value ? 'ttr-tab is-active' : 'ttr-tab',
 				text: label,
 				attr: { 'aria-pressed': String(this.section === value) },
 			});
