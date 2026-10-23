@@ -87,3 +87,6 @@
 
 ## Queue table
 - 497 tests (rows, sorting, filtering, shift-sort, CSV, saved view). Real app with 40 queued notes: sorting both ways with aria-sort, shift-sort ranks, search, state filters (Scheduled 5 of 40, Overdue found the one overdue note), columns, bulk skip, bulk remove (property removed from the note, tags kept), view persisted across reload, search no longer lost to a refresh. Not verified: clipboard copy, themes, very large queues.
+
+## Release-readiness pass (before a first release)
+- Dark theme checked on the Queue table, Random tab, a Fade session and the note panel. Light theme checked earlier on every other screen. Plugin disabled and re-enabled with no console messages and no plugin elements left in the page. README intro updated. Still to do before publishing: a second-device sync test, Windows and Linux, README screenshots, version decision (0.1.0), creating the public GitHub repo (needs owner approval).

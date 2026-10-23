@@ -1,8 +1,8 @@
 # Type to Remember
 
-Practise recall by typing your own notes. Type to Remember turns a note into short typing exercises (in the style of Monkeytype), so you actively retrieve what you wrote instead of re-reading it. Spaced repetition, a progress heatmap and random practice are planned.
+Practise recall by typing your own notes. Type to Remember turns a note into short typing exercises (in the style of Monkeytype), so you actively retrieve what you wrote instead of re-reading it. It schedules reviews of what you have typed (spaced repetition), shows your progress on a streak and calendar, draws random notes to practise, keeps a queue of notes to work through, and offers harder levels (Fade and Hint) that hide the text.
 
-Status: early development. Desktop only (Obsidian 1.13.4 or later).
+Status: early development (not yet released). Desktop only (Obsidian 1.13.4 or later). No network access, accounts or telemetry.
 
 ## Using it
 1. Open a note and run **Start on current note** from the command palette, or open the note's three-dot menu and choose **Type to remember**.
@@ -65,7 +65,7 @@ Finished notes are recorded in the plugin's own folder, not in your notes. If yo
 The plugin does not set any default hotkeys. Bind your own in **Settings > Hotkeys** by searching for "Type to remember". Useful commands: **Start on current note**, **Start on current heading** (the section under your cursor), **Practise next in queue**, **Open note panel**, **Open home page**.
 
 ### Opting notes in
-Notes you want in future pickers and random pools can be opted in three ways: the frontmatter property `type-to-remember: true`, the tag `#remember`, or the three-dot menu item **Add to type to remember** (or the command **Opt in current note**), which adds the property. You can practise any note without opting it in.
+Notes you want in the Practise tab and in random pools can be opted in three ways: the frontmatter property `type-to-remember: true`, the tag `#remember`, or the three-dot menu item **Add to type to remember** (or the command **Opt in current note**), which adds the property. You can practise any note without opting it in.
 
 ## Privacy and what it touches
 - No network requests, accounts, payments, ads or telemetry.
