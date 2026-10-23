@@ -39,13 +39,12 @@ export class WordStage implements Stage {
 		private readonly host: StageHost,
 		private readonly variant: WordVariant,
 	) {
-		this.layoutKeys = variant === 'box' ? ['wordBoxLines'] : [];
+		this.layoutKeys = variant === 'box' ? ['wordBoxLines', 'lineLayout'] : ['lineLayout'];
 	}
 
 	mount(host: HTMLElement): void {
 		this.root = host.createDiv({ cls: this.variant === 'race' ? 'ttr-wordstage ttr-race' : 'ttr-wordstage' });
-		// Like the line style, these use the whole width of the pane for the text. The options bar keeps its own width.
-		this.host.column()?.addClass('ttr-fit');
+		this.applyWidth();
 	}
 
 	destroy(): void {
@@ -104,8 +103,22 @@ export class WordStage implements Stage {
 		if (snap && this.key(snap) !== this.renderedKey && snap.phase !== 'finished') this.render();
 	}
 
+	/**
+	 * Width follows the same setting as the line style: the whole pane ("Fit window"), or the narrow reading
+	 * column. The options bar keeps its own width either way.
+	 */
+	private applyWidth(): boolean {
+		const fit = this.host.settings().lineLayout === 'fit';
+		const column = this.host.column();
+		const changed = column !== null && column.hasClass('ttr-fit') !== fit;
+		column?.toggleClass('ttr-fit', fit);
+		return changed;
+	}
+
 	relayout(settingsChanged: boolean): boolean {
-		if (settingsChanged && this.variant === 'box' && this.host.settings().wordBoxLines !== this.renderedLines) {
+		const widthChanged = this.applyWidth();
+		const linesChanged = this.variant === 'box' && this.host.settings().wordBoxLines !== this.renderedLines;
+		if (settingsChanged && (linesChanged || widthChanged)) {
 			this.render();
 			return true;
 		}

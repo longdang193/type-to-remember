@@ -23,6 +23,13 @@ const MATCH_TOGGLES: { key: BooleanKey; label: string }[] = [
 	{ key: 'stopOnError', label: 'Stop on error' },
 ];
 
+/** Whether a matching option does anything in a style: "stop on error" is a line-style rule, and Race always allows backspace. */
+function matchOptionApplies(key: BooleanKey, style: PluginSettings['typingStyle']): boolean {
+	if (key === 'stopOnError') return style === 'lines';
+	if (key === 'allowBackspace') return style !== 'race';
+	return true;
+}
+
 export interface SessionBarHandlers {
 	onChange(patch: Partial<PluginSettings>): void;
 }
@@ -137,32 +144,36 @@ export class SessionBar {
 			this.renderChips(
 				panel,
 				'Matching',
-				MATCH_TOGGLES.map(({ key, label }) => ({
+				MATCH_TOGGLES.filter(({ key }) => matchOptionApplies(key, settings.typingStyle)).map(({ key, label }) => ({
 					label,
 					active: settings[key],
 					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
 				})),
 			);
-			// A layout choice, so it stays available while typing and does not restart the session.
+			// Layout choices stay available while typing and do not restart the session. Only the options a style
+			// actually uses are shown: the typing line position belongs to the line style alone.
+			if (settings.typingStyle === 'lines') {
+				this.renderChips(
+					panel,
+					'Typing line',
+					[
+						{ label: 'Under line', value: 'under' },
+						{ label: 'Below all', value: 'below' },
+					].map(({ label, value }) => ({
+						label,
+						active: settings.inputPosition === value,
+						onClick: () => this.handlers.onChange({ inputPosition: value as 'under' | 'below' }),
+					})),
+					true,
+				);
+			}
+			// Width applies to every style: the whole pane, or a narrow reading column (in the line style, also lines of a few words).
 			this.renderChips(
 				panel,
-				'Typing line',
-				[
-					{ label: 'Under line', value: 'under' },
-					{ label: 'Below all', value: 'below' },
-				].map(({ label, value }) => ({
-					label,
-					active: settings.inputPosition === value,
-					onClick: () => this.handlers.onChange({ inputPosition: value as 'under' | 'below' }),
-				})),
-				true,
-			);
-			this.renderChips(
-				panel,
-				'Line width',
+				'Width',
 				[
 					{ label: 'Fit window', value: 'fit' },
-					{ label: 'Short lines', value: 'words' },
+					{ label: 'Narrow', value: 'words' },
 				].map(({ label, value }) => ({
 					label,
 					active: settings.lineLayout === value,

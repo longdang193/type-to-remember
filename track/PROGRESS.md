@@ -102,3 +102,6 @@
 
 ## Phase 7c (Key drill, keyboard view)
 - 575 tests (key recorder, combining, heat, vocabulary, drill builder, drill chunks, both sessions' weak keys, drill excluded from the schedule). Real app: weak key recorded and shown, keyboard card, drill from notes, saved as a drill with an empty note path, day panel label. Contrast audit clean after two fixes. Not verified: a very large vault, Race drill, narrow widths, Windows/Linux.
+
+## Width and per-style options
+- One width setting for every style, options shown only where they apply; measured per style in the real app. 575 tests unchanged.

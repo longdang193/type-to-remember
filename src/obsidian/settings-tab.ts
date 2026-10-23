@@ -30,7 +30,7 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 		try {
 			await this.store.update({ [key]: next });
 			// Rows that appear or disappear depending on another setting need re-evaluating.
-			if (key === 'lineLayout' || key === 'includeCodeBlocks') this.refreshDomState();
+			if (key === 'lineLayout' || key === 'includeCodeBlocks' || key === 'typingStyle') this.refreshDomState();
 		} catch (error) {
 			console.error('[type-to-remember] could not save settings', error);
 		}
@@ -49,18 +49,19 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Typing line position',
-						desc: 'Put the line you type directly under the active prompt line, or below all the prompt lines.',
+						desc: 'Line style only. Put the line you type directly under the active prompt line, or below all the prompt lines.',
+						visible: () => this.store.get().typingStyle === 'lines',
 						control: { type: 'dropdown', key: 'inputPosition', options: { under: 'Under the active line', below: 'Below all lines' } },
 					},
 					{
-						name: 'Line width',
-						desc: 'Fit the prompt lines to the width of the window and cut them again when it changes, or keep a few words per line.',
-						control: { type: 'dropdown', key: 'lineLayout', options: { fit: 'Fit window', words: 'Short lines' } },
+						name: 'Width',
+						desc: 'Fit window uses the whole pane for the text, in every style (the line style cuts its lines again when the window changes). Narrow keeps a reading column, and the line style then uses lines of a few words.',
+						control: { type: 'dropdown', key: 'lineLayout', options: { fit: 'Fit window', words: 'Narrow' } },
 					},
 					{
 						name: 'Maximum line length',
-						desc: 'Longest prompt line in characters. 0 means as wide as the window allows.',
-						visible: () => this.store.get().lineLayout === 'fit',
+						desc: 'Line style only. Longest prompt line in characters. 0 means as wide as the window allows.',
+						visible: () => this.store.get().typingStyle === 'lines' && this.store.get().lineLayout === 'fit',
 						control: {
 							type: 'number',
 							key: 'maxLineChars',
@@ -72,8 +73,8 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 					},
 					{
 						name: 'Space at the line end',
-						desc: 'Characters kept free at the right end of the prompt and typing lines.',
-						visible: () => this.store.get().lineLayout === 'fit',
+						desc: 'Line style only. Characters kept free at the right end of the prompt and typing lines.',
+						visible: () => this.store.get().typingStyle === 'lines' && this.store.get().lineLayout === 'fit',
 						control: { type: 'number', key: 'lineEndSpace', min: 0, max: 20, step: 1 },
 					},
 					{
