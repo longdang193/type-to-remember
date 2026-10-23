@@ -204,9 +204,16 @@ export class NotePanelView extends ItemView {
 			add.addEventListener('click', () => void queue.add(file));
 			return;
 		}
-		const text = note.state === 'waiting' ? 'In your queue.' : note.state === 'resting' ? `Finished. Back ${note.dueDay ?? 'later'}.` : 'Finished.';
+		const text =
+			note.state === 'waiting'
+				? note.overdue ? 'In your queue. Overdue.' : 'In your queue.'
+				: note.state === 'scheduled'
+					? `Scheduled for ${note.dueDay ?? 'later'}.`
+					: note.state === 'resting'
+						? `Finished. Back ${note.dueDay ?? 'later'}.`
+						: note.marked ? 'Marked done.' : 'Finished.';
 		row.createSpan({ cls: 'ttr-hint', text });
-		if (note.state !== 'waiting') {
+		if (note.state === 'done' || note.state === 'resting') {
 			const again = row.createEl('button', { text: 'Queue again' });
 			again.addEventListener('click', () => void queue.queueAgain(file.path));
 		}

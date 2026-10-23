@@ -11,7 +11,7 @@ export interface QueueServices {
 	noteExists(path: string): boolean;
 }
 
-const STATE_LABEL: Record<QueueNote['state'], string> = { waiting: 'To do', resting: 'Resting', done: 'Done' };
+const STATE_LABEL: Record<QueueNote['state'], string> = { waiting: 'To do', scheduled: 'Scheduled', resting: 'Resting', done: 'Done' };
 
 /** The "Queue" section of the home page: notes you put in the queue, in the order to practise them. */
 export class QueueSection {
@@ -70,7 +70,7 @@ export class QueueSection {
 		const row = list.createDiv({ cls: `ttr-queue-row tree-item-self${note.state === 'waiting' ? '' : ' is-muted'}` });
 		const label = row.createDiv({ cls: 'tree-item-inner ttr-tree-label', text: baseName(note.path), attr: { title: note.path } });
 		if (!this.services.noteExists(note.path)) label.addClass('ttr-missing');
-		row.createSpan({ cls: 'ttr-badge', text: STATE_LABEL[note.state] });
+		row.createSpan({ cls: 'ttr-badge', text: note.overdue ? 'Overdue' : STATE_LABEL[note.state] });
 		row.createSpan({ cls: 'ttr-tree-detail', text: detail(note) });
 
 		const actions = row.createDiv({ cls: 'ttr-queue-actions' });
@@ -83,6 +83,8 @@ export class QueueSection {
 		if (note.state === 'waiting') {
 			button('play', 'Practise', () => this.services.practise(note.path));
 			button('skip-forward', 'Skip for now', () => void file.skip(note.path));
+		} else if (note.state === 'scheduled') {
+			button('play', 'Practise early', () => this.services.practise(note.path));
 		} else {
 			button('rotate-ccw', 'Queue again', () => void file.queueAgain(note.path));
 		}
@@ -92,7 +94,8 @@ export class QueueSection {
 const baseName = (path: string): string => (path.split('/').pop() ?? path).replace(/\.md$/, '');
 
 function detail(note: QueueNote): string {
+	if (note.state === 'scheduled') return note.dueDay ? `from ${note.dueDay}` : '';
 	if (note.state === 'resting') return note.dueDay ? `back ${note.dueDay}` : '';
-	if (note.state === 'done') return 'finished';
+	if (note.state === 'done') return note.marked ? 'marked done' : 'finished';
 	return note.total > 0 ? `${note.typed} of ${count(note.total, 'chunk')}` : '';
 }

@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { addMonths } from '../stats/calendar';
 import type { SessionSummary } from '../types';
+import { flagAction } from './flags';
 import { parseQueue, parseRepeat } from './parse';
 import { nextDueDay } from './repeat';
 import { computeQueue } from './state';
 import type { QueueContext, QueuedInput } from './state';
 import type { QueueEvent, QueueSpec } from './types';
 
-const spec = (over: Partial<QueueSpec> = {}): QueueSpec => ({ order: null, repeat: { kind: 'never' }, ...over });
+const spec = (over: Partial<QueueSpec> = {}): QueueSpec => ({ order: null, repeat: { kind: 'never' }, due: null, done: false, ...over });
 const DAY = 86_400_000;
 const T0 = Date.parse('2026-10-01T10:00:00Z');
 const dayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
@@ -35,8 +36,8 @@ const input = (path: string, ids: string[] | null, s = spec()): QueuedInput => (
 
 describe('parseQueue', () => {
 	it('reads true, a number, a name and a list', () => {
-		expect(parseQueue(true, undefined, 'typing')).toEqual({ order: null, repeat: { kind: 'never' } });
-		expect(parseQueue(2, 'weekly', 'typing')).toEqual({ order: 2, repeat: { kind: 'days', days: 7 } });
+		expect(parseQueue(true, undefined, 'typing')).toEqual({ order: null, repeat: { kind: 'never' }, due: null, done: false });
+		expect(parseQueue(2, 'weekly', 'typing')).toEqual({ order: 2, repeat: { kind: 'days', days: 7 }, due: null, done: false });
 		expect(parseQueue('typing', undefined, 'typing')?.order).toBeNull();
 		expect(parseQueue('Recall', undefined, 'typing')).toBeNull();
 		expect(parseQueue(['recall', 'Typing'], undefined, 'typing')).not.toBeNull();
@@ -147,5 +148,78 @@ describe('computeQueue', () => {
 	it('gives the same result when two devices logged the same finish', () => {
 		const events = [ev('entered', 'a.md', T0), ev('finished', 'a.md', T0 + 5), ev('finished', 'a.md', T0 + 5)];
 		expect(computeQueue([input('a.md', ['1'])], ctx({ events }))[0]?.state).toBe('done');
+	});
+});
+
+describe('queue_due', () => {
+	const dated = (due: string, repeat: QueueSpec['repeat'] = { kind: 'never' }): QueueSpec => spec({ due, repeat });
+	const note = (s: QueueSpec, events: QueueEvent[], over: Partial<QueueContext> = {}) => computeQueue([input('a.md', ['1'], s)], ctx({ events, ...over }))[0];
+
+	it('parses days and ignores other values', () => {
+		expect(parseQueue(true, undefined, 'typing', { due: '2026-11-15' })?.due).toBe('2026-11-15');
+		expect(parseQueue(true, undefined, 'typing', { due: '2026-11-15T09:00:00' })?.due).toBe('2026-11-15');
+		for (const bad of [undefined, '2026-13-40', 'soon', 20261115, true]) expect(parseQueue(true, undefined, 'typing', { due: bad })?.due).toBeNull();
+	});
+	it('is scheduled before its date and out of the to-do list', () => {
+		const n = note(dated('2026-10-20'), [ev('entered', 'a.md', T0)], { todayKey: '2026-10-05' });
+		expect(n).toMatchObject({ state: 'scheduled', dueDay: '2026-10-20' });
+		expect(note(dated('2026-10-20'), [], { todayKey: '2026-10-05' })).toMatchObject({ state: 'scheduled' });
+	});
+	it('becomes to do on the day, and overdue after it', () => {
+		const events = [ev('entered', 'a.md', T0)];
+		expect(note(dated('2026-10-05'), events, { todayKey: '2026-10-05' })).toMatchObject({ state: 'waiting', overdue: false });
+		expect(note(dated('2026-10-05'), events, { todayKey: '2026-10-09' })).toMatchObject({ state: 'waiting', overdue: true });
+	});
+	it('counts only typing from the due day on', () => {
+		const events = [ev('entered', 'a.md', T0)];
+		const early = [session('a.md', ['1'], Date.parse('2026-10-03T10:00:00Z'))];
+		expect(note(dated('2026-10-05'), events, { todayKey: '2026-10-06', sessions: early })?.complete).toBe(false);
+		const onTime = [...early, session('a.md', ['1'], Date.parse('2026-10-05T12:00:00Z'))];
+		expect(note(dated('2026-10-05'), events, { todayKey: '2026-10-06', sessions: onTime })?.complete).toBe(true);
+	});
+	it('is done after a one-time finish, and a later date schedules a new round', () => {
+		const events = [ev('entered', 'a.md', T0), ev('finished', 'a.md', T0 + 5)];
+		expect(note(dated('2026-09-30'), events, { todayKey: '2026-10-03' })?.state).toBe('done');
+		expect(note(dated('2026-11-15'), events, { todayKey: '2026-10-03' })).toMatchObject({ state: 'scheduled', dueDay: '2026-11-15' });
+		expect(note(dated('2026-11-15'), events, { todayKey: '2026-11-16' })).toMatchObject({ state: 'waiting', typed: 0, overdue: true });
+	});
+	it('lets a repeat take over from the finish', () => {
+		const weekly = dated('2026-10-01', { kind: 'days', days: 7 });
+		const events = [ev('entered', 'a.md', T0), ev('finished', 'a.md', T0 + 5)];
+		expect(note(weekly, events, { todayKey: '2026-10-05' })).toMatchObject({ state: 'resting', dueDay: '2026-10-08' });
+	});
+	it('lists scheduled notes after the ones to do, soonest first', () => {
+		const events = ['a.md', 'b.md', 'c.md'].map((p) => ev('entered', p, T0));
+		const out = computeQueue([input('c.md', ['1'], dated('2026-12-01')), input('b.md', ['1'], dated('2026-11-01')), input('a.md', ['1'])], ctx({ events, todayKey: '2026-10-05' }));
+		expect(out.map((n) => n.path)).toEqual(['a.md', 'b.md', 'c.md']);
+	});
+	it('marks a finish made in the note', () => {
+		const events = [ev('entered', 'a.md', T0), { ...ev('finished', 'a.md', T0 + 5), manual: true }];
+		expect(note(spec(), events)).toMatchObject({ state: 'done', marked: true });
+	});
+});
+
+describe('flagAction', () => {
+	const base = { observed: false, last: false, state: 'waiting' as const, lastFinishedAt: null, now: 100_000, graceMs: 30_000, mirror: false };
+	it('marks a waiting note finished when the flag turns true', () => {
+		expect(flagAction({ ...base, observed: true })).toEqual({ logFlag: true, finish: true, requeue: false, clearInNote: false });
+	});
+	it('only records a flag that turns true on a note that is not waiting', () => {
+		for (const state of ['done', 'resting', 'scheduled'] as const) expect(flagAction({ ...base, observed: true, state })).toMatchObject({ logFlag: true, finish: false });
+	});
+	it('ignores a flag that has not changed, so an old true does not finish a new round', () => {
+		expect(flagAction({ ...base, observed: true, last: true })).toEqual({ logFlag: null, finish: false, requeue: false, clearInNote: false });
+	});
+	it('clears a stale true in the note when the plugin may write', () => {
+		expect(flagAction({ ...base, observed: true, last: true, mirror: true })).toMatchObject({ clearInNote: true, logFlag: false });
+	});
+	it('starts the round again when the flag goes back to false', () => {
+		expect(flagAction({ ...base, last: true, state: 'done', lastFinishedAt: 1_000 })).toMatchObject({ logFlag: false, requeue: true });
+	});
+	it('waits out the plugin\'s own write', () => {
+		expect(flagAction({ ...base, last: true, state: 'done', lastFinishedAt: 90_000 })).toEqual({ logFlag: null, finish: false, requeue: false, clearInNote: false });
+	});
+	it('only records a flag that goes false while waiting', () => {
+		expect(flagAction({ ...base, last: true })).toMatchObject({ logFlag: false, requeue: false });
 	});
 });

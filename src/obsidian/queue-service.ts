@@ -1,5 +1,6 @@
 import type { App, TFile } from 'obsidian';
 import { parseQueue } from '../core/queue/parse';
+import { flagAction } from '../core/queue/flags';
 import { computeQueue } from '../core/queue/state';
 import type { QueueContext, QueuedInput } from '../core/queue/state';
 import { TYPING_ACTIVITY } from '../core/queue/types';
@@ -20,6 +21,9 @@ export interface QueueDeps {
 }
 
 const REFRESH_DELAY_MS = 300;
+/** The plugin's own write to a note takes a moment to show up in the metadata cache. */
+const FLAG_GRACE_MS = 30_000;
+const DONE_PROPERTY = `queue_${TYPING_ACTIVITY}_done`;
 
 /**
  * Keeps the queue up to date. The properties in your notes say what is queued (read only); the plugin's
@@ -121,6 +125,14 @@ export class QueueService {
 
 	/** Start a finished (or resting) note's round again. */
 	async queueAgain(path: string): Promise<void> {
+		const file = this.app.vault.getFileByPath(path);
+		if (file && this.get(path)?.spec.done) {
+			// Clear a done mark left in the note, or it would finish the new round straight away.
+			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+				fm[DONE_PROPERTY] = false;
+			});
+			await this.log.append([{ path, kind: 'flag', at: this.deps.now(), activity: TYPING_ACTIVITY, value: false }]);
+		}
 		await this.record('requeued', path);
 		await this.refresh();
 	}
@@ -156,7 +168,10 @@ export class QueueService {
 		for (const file of this.app.vault.getMarkdownFiles()) {
 			const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
 			if (!fm) continue;
-			const spec = parseQueue(fm[settings.queueProperty], fm[settings.queueRepeatProperty], TYPING_ACTIVITY);
+			const spec = parseQueue(fm[settings.queueProperty], fm[settings.queueRepeatProperty], TYPING_ACTIVITY, {
+				due: fm[settings.queueDueProperty],
+				done: fm[DONE_PROPERTY],
+			});
 			if (spec) out.push({ file, input: { path: file.path, spec, chunkIds: null } });
 		}
 		return out;
@@ -203,6 +218,42 @@ export class QueueService {
 		const ctx = this.context(settings, events, sessions, resolve);
 		let notes = computeQueue(found.map((f) => f.input), ctx);
 
+		// The done property works both ways: marking a note done there finishes it here, and clearing it starts it again.
+		const flagEvents: QueueEvent[] = [];
+		const clear: TFile[] = [];
+		const now = this.deps.now();
+		for (const f of found) {
+			const note = notes.find((n) => n.path === f.file.path);
+			if (!note) continue;
+			const own = events.filter((e) => e.activity === TYPING_ACTIVITY && resolve(e.path, e.at) === f.file.path);
+			const lastFlag = own.filter((e) => e.kind === 'flag').sort((a, b) => b.at - a.at)[0]?.value ?? false;
+			const lastFinished = own.filter((e) => e.kind === 'finished').sort((a, b) => b.at - a.at)[0]?.at ?? null;
+			const action = flagAction({ observed: f.input.spec.done, last: lastFlag, state: note.state, lastFinishedAt: lastFinished, now, graceMs: FLAG_GRACE_MS, mirror: settings.queueMirror });
+			const event = (kind: QueueEvent['kind'], extra: Partial<QueueEvent> = {}): QueueEvent => ({ path: f.file.path, kind, at: now, activity: TYPING_ACTIVITY, ...extra });
+			if (action.logFlag !== null) flagEvents.push(event('flag', { value: action.logFlag }));
+			if (action.finish) flagEvents.push(event('finished', { manual: true }));
+			if (action.requeue) flagEvents.push(event('requeued'));
+			if (action.clearInNote) clear.push(f.file);
+		}
+		for (const file of clear) {
+			try {
+				await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+					fm[DONE_PROPERTY] = false;
+				});
+			} catch (error) {
+				console.error('[type-to-remember] could not reset the done property in a note', error);
+			}
+		}
+		if (flagEvents.length > 0) {
+			await this.log.append(flagEvents);
+			events = await this.log.loadAll();
+			notes = computeQueue(found.map((f) => f.input), this.context(settings, events, sessions, resolve));
+			for (const e of flagEvents) {
+				const after = e.kind === 'finished' ? notes.find((n) => n.path === e.path) : undefined;
+				if (after) for (const listener of this.finishListeners) listener(after);
+			}
+		}
+
 		// Record notes whose every chunk has now been typed.
 		const complete = notes.filter((n) => n.complete);
 		if (complete.length > 0) {
@@ -224,8 +275,9 @@ export class QueueService {
 	private async mirror(file: TFile, note: QueueNote, finishedDay: string): Promise<void> {
 		const due = nextDueDay(note.spec.repeat, finishedDay);
 		try {
+			await this.log.append([{ path: file.path, kind: 'flag', at: this.deps.now(), activity: TYPING_ACTIVITY, value: true }]);
 			await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-				fm[`queue_${TYPING_ACTIVITY}_done`] = true;
+				fm[DONE_PROPERTY] = true;
 				fm[`queue_${TYPING_ACTIVITY}_last`] = finishedDay;
 				if (due) fm[`queue_${TYPING_ACTIVITY}_next`] = due;
 				else delete fm[`queue_${TYPING_ACTIVITY}_next`];

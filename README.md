@@ -31,9 +31,14 @@ Put a note in the queue with a property (or the **Add current note to queue** co
 ```yaml
 queue: true          # or a number to set the order (1 comes first), or [typing, recall]
 queue_repeat: weekly # never | daily | weekly | monthly | a number of days | auto
+queue_due: 2026-11-15 # optional fixed date: the note waits until then
 ```
 
 A queued note is finished when every chunk of it has been typed in sessions that count, after it entered the queue. Edited chunks must be typed again. A finished note with a repeat rests until its day comes round, then returns; without one it is marked done until you choose **Queue again**. **Practise next in queue** picks the first note waiting, and **Skip** moves one to the back. `queue_repeat: auto` is treated as never until spaced repetition arrives.
+
+**Fixed dates.** With `queue_due`, a note is *Scheduled* until that day (listed greyed, left out of "Practise next"), then *To do*, and *Overdue* once the day has passed. Only typing from the due day on counts towards finishing it. Without a repeat it is a one-time note: finishing makes it done. With a repeat, the repeat takes over from the day you finish. Setting a later date on a finished note schedules a new round.
+
+**Marking done yourself.** `queue_typing_done: true` in a note finishes it (shown as "marked done"); changing it back to `false`, or deleting it, starts the round again. This works whether or not "Write queue status to notes" is on. The plugin remembers the last value it saw, so a `true` left over from an earlier round does not finish a new one: set it to false and true again to mark a new round done. **Queue again** clears it for you.
 
 Finished notes are recorded in the plugin's own folder, not in your notes. If you want the status in your notes (for Bases or Dataview), turn on **Write queue status to notes** in the settings (off by default). A finished note then gets `queue_typing_done`, `queue_typing_last` and `queue_typing_next`. The property names are `typing`-specific so another plugin can follow the same `queue` and `queue_repeat` convention and keep its own `queue_<name>_*` results.
 

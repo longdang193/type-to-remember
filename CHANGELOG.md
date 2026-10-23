@@ -13,6 +13,8 @@
 ### Queue (owner request)
 - Notes with `queue: true` (or a number for order, or `[typing, recall]`) and optional `queue_repeat` (never, daily, weekly, monthly, N days, auto) form a queue. New "Queue" tab on the home page, commands to add, remove, skip and practise next, and note-panel buttons. A finish notice offers "Practise next".
 - Finished state is kept in the plugin's own per-device log, not in your notes. Optional setting "Write queue status to notes" (off by default) writes `queue_typing_done`, `queue_typing_last` and `queue_typing_next`. Property names are configurable.
+- Fixed dates (`queue_due`, configurable): a note is Scheduled until the day, then To do, Overdue after it. Typing counts from the due day. A later date on a finished note schedules a new round; with a repeat, the repeat takes over from the finish.
+- Two-way done flag: `queue_typing_done: true` in a note finishes it ("marked done"); false or deleted starts the round again. The plugin remembers the last value it saw (a `flag` event), so a stale true does not finish a later round; its own writes are given 30 seconds to show up. "Queue again" clears the flag.
 - Pure `src/core/queue` takes an activity name so another plugin can follow the same convention.
 - Hover tooltips from aria-labels on the typing input, chip groups and calendar grid are gone (named with hidden text instead).
 - Deviation from the plan: the "next in queue" prompt is a notice with a button, not part of the results screen.

@@ -53,7 +53,7 @@ export class QueueLog {
 		const seen = new Map<string, QueueEvent>();
 		for (const path of files.filter((f) => /\/queue\.[\w-]+\.json$/.test(f))) {
 			for (const event of (await this.readFile(path)).events) {
-				seen.set(`${event.activity}|${event.kind}|${event.path}|${event.at}`, event);
+				seen.set(`${event.activity}|${event.kind}|${event.path}|${event.at}|${event.value ?? ''}`, event);
 			}
 		}
 		this.cached = [...seen.values()].sort((a, b) => a.at - b.at);

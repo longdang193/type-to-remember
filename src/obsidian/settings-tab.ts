@@ -167,8 +167,13 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 						control: { type: 'text', key: 'queueRepeatProperty', validate: (value: string) => (isPropertyName(value.trim()) ? undefined : 'Use letters, digits, dashes and underscores.') },
 					},
 					{
+						name: 'Date property',
+						desc: 'A fixed date, such as 2026-11-15. A queued note waits until then and is listed as scheduled.',
+						control: { type: 'text', key: 'queueDueProperty', validate: (value: string) => (isPropertyName(value.trim()) ? undefined : 'Use letters, digits, dashes and underscores.') },
+					},
+					{
 						name: 'Write queue status to notes',
-						desc: 'When you finish a queued note, add queue_typing_done, queue_typing_last and queue_typing_next to its properties, for use in Bases or Dataview. This changes your notes, so it is off by default. Without it, finished notes are only recorded in the plugin folder.',
+						desc: 'When you finish a queued note, add queue_typing_done, queue_typing_last and queue_typing_next to its properties, for use in Bases or Dataview. This changes your notes, so it is off by default. Either way you can mark a note finished yourself by setting queue_typing_done to true, and undo it by setting it to false.',
 						control: { type: 'toggle', key: 'queueMirror' },
 					},
 				],

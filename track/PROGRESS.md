@@ -77,3 +77,4 @@
 
 ## Queue
 - Core, log, service, home tab, commands, panel buttons and optional mirror built. 389 tests. Real app: queue order, a queued-for-recall note excluded, finish recorded after a qualifying session, resting until the next week, notice with Practise next, notes untouched with mirroring off and status properties written with it on. Not verified: sync merge across two real devices, light/dark theme, Windows/Linux.
+- Queue dates and two-way done flag: 404 tests. Real app: scheduled, overdue and numbered notes list in the right order; marking done in YAML finishes a note ("marked done"), setting it false after the grace period starts it again. Harness note: the launch script's trust-prompt reload creates a second device id, so two queue files appear in the scratch vault; reading merges them.

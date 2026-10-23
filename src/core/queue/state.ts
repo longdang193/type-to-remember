@@ -41,25 +41,38 @@ export function typedSince(sessions: readonly SessionSummary[], resolve: (path: 
 
 /** Where one note stands in the queue. */
 export function queueNote(input: QueuedInput, own: readonly QueueEvent[], ctx: QueueContext): QueueNote {
-	const base = { path: input.path, spec: input.spec, total: input.chunkIds?.length ?? 0 };
+	const { due } = input.spec;
+	const total = input.chunkIds?.length ?? 0;
+	const base = { path: input.path, spec: input.spec, total, overdue: false, marked: false };
+	const scheduled = due !== null && ctx.todayKey < due;
 	const entered = latest(own, ['entered', 'requeued']);
 	if (entered === null) {
-		return { ...base, state: 'waiting', dueDay: null, cycleStart: null, typed: 0, complete: false };
+		const state = scheduled ? 'scheduled' : 'waiting';
+		return { ...base, state, dueDay: scheduled ? due : null, cycleStart: null, typed: 0, complete: false, overdue: !scheduled && due !== null };
 	}
 
 	let cycleStart = entered;
-	const finished = latest(own.filter((e) => e.at >= entered), ['finished']);
-	if (finished !== null) {
-		const due = nextDueDay(input.spec.repeat, ctx.dayOf(finished));
-		if (due === null) return { ...base, state: 'done', dueDay: null, cycleStart, typed: base.total, complete: false };
-		if (ctx.todayKey < due) return { ...base, state: 'resting', dueDay: due, cycleStart, typed: base.total, complete: false };
+	let finishedAt = latest(own.filter((e) => e.at >= entered), ['finished']);
+	// A fixed date later than the finish starts a new round on that date.
+	if (due !== null && (finishedAt === null || due > ctx.dayOf(finishedAt))) {
+		if (finishedAt !== null) finishedAt = null;
 		cycleStart = Math.max(cycleStart, ctx.dayStartMs(due));
+	}
+	if (scheduled) return { ...base, state: 'scheduled', dueDay: due, cycleStart, typed: 0, complete: false };
+
+	if (finishedAt !== null) {
+		const marked = own.some((e) => e.kind === 'finished' && e.at === finishedAt && e.manual === true);
+		const next = nextDueDay(input.spec.repeat, ctx.dayOf(finishedAt));
+		if (next === null) return { ...base, marked, state: 'done', dueDay: null, cycleStart, typed: total, complete: false };
+		if (ctx.todayKey < next) return { ...base, marked, state: 'resting', dueDay: next, cycleStart, typed: total, complete: false };
+		cycleStart = Math.max(cycleStart, ctx.dayStartMs(next));
 	}
 
 	const typed = input.chunkIds ? typedSince(ctx.sessions, ctx.resolvePath, input.path, cycleStart) : new Set<string>();
 	const count = input.chunkIds ? input.chunkIds.filter((id) => typed.has(id)).length : 0;
 	const complete = input.chunkIds !== null && input.chunkIds.length > 0 && count === input.chunkIds.length;
-	return { ...base, state: 'waiting', dueDay: null, cycleStart, typed: count, complete };
+	const overdue = due !== null && ctx.todayKey > due && finishedAt === null;
+	return { ...base, state: 'waiting', dueDay: null, cycleStart, typed: count, complete, overdue };
 }
 
 /** Skipped notes go behind the others; then numbered notes by number, then the rest by path. */
@@ -89,8 +102,9 @@ export function computeQueue(inputs: readonly QueuedInput[], ctx: QueueContext):
 		.filter((e) => e.activity === ctx.activity)
 		.map((e) => ({ ...e, path: ctx.resolvePath(e.path, e.at) }));
 	const notes = inputs.map((input) => queueNote(input, mine.filter((e) => e.path === input.path), ctx));
+	const scheduledNotes = notes.filter((n) => n.state === 'scheduled').sort((a, b) => (a.dueDay ?? '').localeCompare(b.dueDay ?? '') || a.path.localeCompare(b.path));
 	const waiting = sortWaiting(notes.filter((n) => n.state === 'waiting'), mine, ctx.activity);
 	const resting = notes.filter((n) => n.state === 'resting').sort((a, b) => (a.dueDay ?? '').localeCompare(b.dueDay ?? '') || a.path.localeCompare(b.path));
 	const done = notes.filter((n) => n.state === 'done').sort((a, b) => a.path.localeCompare(b.path));
-	return [...waiting, ...resting, ...done];
+	return [...waiting, ...scheduledNotes, ...resting, ...done];
 }

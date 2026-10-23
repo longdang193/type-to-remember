@@ -71,6 +71,8 @@ export interface PluginSettings {
 	queueProperty: string;
 	/** Frontmatter property that says how often a finished note returns. */
 	queueRepeatProperty: string;
+	/** Frontmatter property with a fixed date before which a queued note waits. */
+	queueDueProperty: string;
 	/** Write queue status (done, last, next) into the note's frontmatter. Off by default. */
 	queueMirror: boolean;
 }
@@ -104,6 +106,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	weekStartsOn: 'monday',
 	queueProperty: 'queue',
 	queueRepeatProperty: 'queue_repeat',
+	queueDueProperty: 'queue_due',
 	queueMirror: false,
 };
 
@@ -193,6 +196,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		weekStartsOn: source.weekStartsOn === 'sunday' ? 'sunday' : d.weekStartsOn,
 		queueProperty: propertyName(source.queueProperty, d.queueProperty),
 		queueRepeatProperty: propertyName(source.queueRepeatProperty, d.queueRepeatProperty),
+		queueDueProperty: propertyName(source.queueDueProperty, d.queueDueProperty),
 		queueMirror: bool(source.queueMirror, d.queueMirror),
 	};
 }
