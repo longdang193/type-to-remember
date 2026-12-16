@@ -82,7 +82,7 @@ The details of how a note is finished, rests and returns are in [Queue](#queue) 
 
 ## Reference
 
-More options are in **Settings > Type to Remember**: where the typing line sits (under the active line or below all lines), matching rules (case, punctuation, backspace, stop on error), what counts towards streaks, and when your day starts.
+More options are in **Settings > Type to Remember**: where the typing input sits (inline in Copy, under the active line, or below all lines), matching rules (case, punctuation, backspace, stop on error), what counts towards streaks, and when your day starts. Inline keeps the practice document in place with character feedback; at Fade and Hint levels, Inline uses the existing under-line layout to keep answers concealed. Completed Inline Copy sessions can be reviewed from the results view.
 
 Typing the text with the prompt in view builds fluency; it is not a test of recall.
 

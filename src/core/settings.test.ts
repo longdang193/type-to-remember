@@ -79,11 +79,17 @@ describe('normaliseSettings', () => {
 		expect(bad).toMatchObject({ heatmapMetric: 'minutes', heatmapRangeMonths: 12, streakFreeze: true, weekStartsOn: 'monday' });
 	});
 
-	it('validates the typing line position', () => {
-		expect(normaliseSettings({}).inputPosition).toBe('under');
+	it('defaults the typing line position to inline, preserves saved values, and repairs invalid ones', () => {
+		expect(DEFAULT_SETTINGS.inputPosition).toBe('inline');
+		expect(normaliseSettings({}).inputPosition).toBe('inline');
+		expect(normaliseSettings({ inputPosition: 'inline' }).inputPosition).toBe('inline');
+		expect(normaliseSettings({ inputPosition: 'under' }).inputPosition).toBe('under');
 		expect(normaliseSettings({ inputPosition: 'below' }).inputPosition).toBe('below');
-		expect(normaliseSettings({ inputPosition: 'above' }).inputPosition).toBe('under');
-		expect(normaliseSettings({ inputPosition: 3 }).inputPosition).toBe('under');
+		expect(settingsFromData({ schemaVersion: 1, settings: { inputPosition: 'under' } }).inputPosition).toBe('under');
+		expect(settingsFromData({ schemaVersion: 1, settings: { inputPosition: 'below' } }).inputPosition).toBe('below');
+		for (const bad of ['above', '', 3, null, undefined]) {
+			expect(normaliseSettings({ inputPosition: bad }).inputPosition).toBe('inline');
+		}
 	});
 
 	it('validates the line width settings', () => {

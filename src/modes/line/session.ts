@@ -1,5 +1,6 @@
 import { layoutLines, lineCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
+import type { CharState } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { createKeyRecorder } from '../../core/keys/keystats';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
@@ -63,7 +64,27 @@ export interface LineSnapshot extends TypingSnapshot {
 	typed: string;
 }
 
+export interface LineDocumentLine {
+	/** Stable within the selected session content, even when chunk IDs or text repeat. */
+	id: string;
+	chunkIndex: number;
+	lineIndex: number;
+	text: string;
+	status: 'completed' | 'active' | 'pending';
+	typed: string;
+	cursor: number;
+	charStates: CharState[];
+}
+
+export interface LineDocumentChunk {
+	chunk: Chunk;
+	chunkIndex: number;
+	lines: LineDocumentLine[];
+}
+
 export interface LineSession extends TypingSession<LineSnapshot> {
+	/** Cached ordered presentation state for every selected chunk occurrence. */
+	document(): readonly LineDocumentChunk[];
 	/**
 	 * Re-cut the lines for a new width. The line being typed on keeps its words once any have been
 	 * typed; every line after it, and an untouched active line, is laid out again.
@@ -77,7 +98,9 @@ export interface LineSession extends TypingSession<LineSnapshot> {
 
 interface ChunkRun {
 	chunk: Chunk;
+	chunkIndex: number;
 	lines: string[];
+	presentation: LineDocumentLine[];
 	/** Where each line starts in the chunk text, so the rest can be laid out again. */
 	starts: number[];
 	lineIndex: number;
@@ -94,11 +117,13 @@ interface ChunkRun {
 	activeAtStart: number;
 }
 
-function newRun(chunk: Chunk, activeAtStart: number, layout: LineLayout): ChunkRun {
+function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout: LineLayout, match: MatchOptions): ChunkRun {
 	const laid = layoutLines(chunk.text, layout);
-	return {
+	const run: ChunkRun = {
 		chunk,
+		chunkIndex,
 		lines: laid.map((line) => line.text),
+		presentation: [],
 		starts: laid.map((line) => line.start),
 		lineIndex: 0,
 		typed: [],
@@ -111,6 +136,17 @@ function newRun(chunk: Chunk, activeAtStart: number, layout: LineLayout): ChunkR
 		mistakes: new Map<string, number>(),
 		activeAtStart,
 	};
+	run.presentation = run.lines.map((text, lineIndex) => ({
+		id: `${chunkIndex}:${lineIndex}`,
+		chunkIndex,
+		lineIndex,
+		text,
+		status: 'pending',
+		typed: '',
+		cursor: 0,
+		charStates: evaluateLine(text, '', match),
+	}));
+	return run;
 }
 
 function wordAt(chars: string[], index: number): string {
@@ -133,7 +169,9 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	const done: ChunkRun[] = [];
 	const keys = createKeyRecorder();
 	let layout = config.layout;
-	let run: ChunkRun | null = chunks[0] ? newRun(chunks[0], 0, layout) : null;
+	const runs = chunks.map((chunk, index) => newRun(chunk, index, 0, layout, config.match));
+	const document: LineDocumentChunk[] = runs.map((r) => ({ chunk: r.chunk, chunkIndex: r.chunkIndex, lines: r.presentation }));
+	let run: ChunkRun | null = runs[0] ?? null;
 	let phase: Phase = run ? 'ready' : 'finished';
 	let startedAt: number | null = null;
 	let endedAt: number | null = null;
@@ -188,6 +226,16 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		return evaluateLine(line, r.typed.join(''), config.match).filter((s) => s === 'correct').length;
 	};
 
+	const refreshActivePresentation = (r: ChunkRun): void => {
+		const line = r.presentation[r.lineIndex];
+		if (!line) return;
+		line.status = 'active';
+		line.typed = r.typed.join('');
+		line.cursor = line.typed.length;
+		line.charStates = evaluateLine(line.text, line.typed, config.match);
+	};
+	if (run) refreshActivePresentation(run);
+
 	const allRuns = (): ChunkRun[] => (run ? [...done, run] : done);
 
 	const totals = (): { chars: number; correctChars: number; keystrokes: number; correct: number } => {
@@ -204,21 +252,35 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		return { chars, correctChars, keystrokes, correct };
 	};
 
+	const completeChunk = (r: ChunkRun): void => {
+		done.push(r);
+		const next = runs[done.length];
+		if (next) {
+			next.activeAtStart = activeMs;
+			run = next;
+			refreshActivePresentation(next);
+		} else {
+			run = null;
+			finishNow();
+		}
+	};
+
 	const lockLine = (r: ChunkRun, line: string, correctChars: number): void => {
+		const presented = r.presentation[r.lineIndex];
+		if (presented) {
+			presented.status = 'completed';
+			presented.typed = r.typed.join('');
+			presented.cursor = presented.typed.length;
+			presented.charStates = evaluateLine(line, presented.typed, config.match);
+		}
 		r.lockedChars += Array.from(line).length;
 		r.lockedCorrect += correctChars;
 		r.lockedWords += countWords(line);
 		r.lineIndex += 1;
 		r.typed = [];
+		refreshActivePresentation(r);
 		if (r.lineIndex < r.lines.length) return;
-		done.push(r);
-		const next = chunks[done.length];
-		if (next) {
-			run = newRun(next, activeMs, layout);
-		} else {
-			run = null;
-			finishNow();
-		}
+		completeChunk(r);
 	};
 
 	/**
@@ -232,7 +294,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const from = r.starts[r.lineIndex] ?? 0;
 		const rest = layoutLines(r.chunk.text.slice(from), to).map((line) => ({ text: line.text, start: line.start + from }));
 		let typedChars = r.typed.slice();
-		const locks: { text: string; correct: number; length: number }[] = [];
+		const locks: { text: string; typed: string; correct: number; length: number }[] = [];
 		let index = 0;
 		while (index < rest.length) {
 			const line = rest[index];
@@ -241,7 +303,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			if (typedChars.length < length) break;
 			const correct = evaluateLine(line.text, typedChars.slice(0, length).join(''), config.match).filter((s) => s === 'correct').length;
 			if (config.match.stopOnError && correct !== length) return false;
-			locks.push({ text: line.text, correct, length });
+			locks.push({ text: line.text, typed: typedChars.slice(0, length).join(''), correct, length });
 			typedChars = typedChars.slice(length);
 			index += 1;
 		}
@@ -250,10 +312,29 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			r.lockedCorrect += lock.correct;
 			r.lockedWords += countWords(lock.text);
 		}
-		r.lines = [...r.lines.slice(0, r.lineIndex), ...rest.map((line) => line.text)];
-		r.starts = [...r.starts.slice(0, r.lineIndex), ...rest.map((line) => line.start)];
+		const completedCount = r.lineIndex;
+		r.lines = [...r.lines.slice(0, completedCount), ...rest.map((line) => line.text)];
+		r.starts = [...r.starts.slice(0, completedCount), ...rest.map((line) => line.start)];
+		const replacement = rest.map((line, index): LineDocumentLine => {
+			const locked = locks[index];
+			const isActive = index === locks.length;
+			const value = locked?.typed ?? (isActive ? typedChars.join('') : '');
+			return {
+				id: `${r.chunkIndex}:${completedCount + index}`,
+				chunkIndex: r.chunkIndex,
+				lineIndex: completedCount + index,
+				text: line.text,
+				status: locked ? 'completed' : isActive ? 'active' : 'pending',
+				typed: value,
+				cursor: value.length,
+				charStates: evaluateLine(line.text, value, config.match),
+			};
+		});
+		r.presentation.splice(completedCount, r.presentation.length - completedCount, ...replacement);
 		r.lineIndex += locks.length;
 		r.typed = typedChars;
+		refreshActivePresentation(r);
+		if (r.lineIndex >= r.lines.length) completeChunk(r);
 		return true;
 	};
 
@@ -278,7 +359,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const isExtension = next.length > prev.length && prev.every((ch, i) => ch === next[i]);
 		const isTruncation = next.length < prev.length && next.every((ch, i) => ch === prev[i]);
 		if (isTruncation) {
-			if (config.match.backspace || config.match.stopOnError) r.typed = next;
+			if (config.match.backspace || config.match.stopOnError) {
+				r.typed = next;
+				refreshActivePresentation(r);
+			}
 			return;
 		}
 		if (!isExtension) return;
@@ -298,6 +382,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			}
 		}
 		r.typed = next;
+		refreshActivePresentation(r);
 
 		if (next.length === expected.length) {
 			const states = evaluateLine(line, next.join(''), config.match);
@@ -395,6 +480,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 
 	return {
 		style: 'lines',
+		document: () => document,
 		snapshot,
 		typed,
 		pause(): void {
@@ -411,7 +497,15 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		restartChunk(): void {
 			if (!run || phase === 'finished') return;
 			activeMs = run.activeAtStart;
-			run = newRun(run.chunk, activeMs, layout);
+			const index = run.chunkIndex;
+			const previousLines = document[index]?.lines;
+			run = newRun(run.chunk, index, activeMs, layout, config.match);
+			if (previousLines) {
+				previousLines.splice(0, previousLines.length, ...run.presentation);
+				run.presentation = previousLines;
+			}
+			runs[index] = run;
+			refreshActivePresentation(run);
 			if (phase === 'paused') {
 				phase = 'typing';
 			}
@@ -421,6 +515,22 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			layout = next;
 			const r = run;
 			if (!r || phase === 'finished') return;
+			for (const future of runs.slice(r.chunkIndex + 1)) {
+				const laidFuture = layoutLines(future.chunk.text, next);
+				future.lines = laidFuture.map((line) => line.text);
+				future.starts = laidFuture.map((line) => line.start);
+				future.lineIndex = 0;
+				future.presentation.splice(0, future.presentation.length, ...future.lines.map((text, lineIndex) => ({
+					id: `${future.chunkIndex}:${lineIndex}`,
+					chunkIndex: future.chunkIndex,
+					lineIndex,
+					text,
+					status: 'pending' as const,
+					typed: '',
+					cursor: 0,
+					charStates: evaluateLine(text, '', config.match),
+				})));
+			}
 			// A line that no longer fits is cut again too, carrying what has been typed onto the new lines.
 			const active = r.lines[r.lineIndex];
 			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && lineCells(active.trimEnd(), next.spaceCells ?? 1) > next.maxCells) {
@@ -437,6 +547,18 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const laid = layoutLines(from === undefined ? '' : r.chunk.text.slice(from), layout);
 			r.lines = [...head, ...laid.map((line) => line.text)];
 			r.starts = [...headStarts, ...laid.map((line) => line.start + (from ?? 0))];
+			const replacement = laid.map((line, index): LineDocumentLine => ({
+				id: `${r.chunkIndex}:${keep + index}`,
+				chunkIndex: r.chunkIndex,
+				lineIndex: keep + index,
+				text: line.text,
+				status: 'pending',
+				typed: '',
+				cursor: 0,
+				charStates: evaluateLine(line.text, '', config.match),
+			}));
+			r.presentation.splice(keep, r.presentation.length - keep, ...replacement);
+			refreshActivePresentation(r);
 		},
 		tick(): void {
 			syncTime();

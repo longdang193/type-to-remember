@@ -72,13 +72,91 @@ describe('presetId', () => {
 });
 
 describe('line session', () => {
+	it('retains completed character results, including permitted mistakes', () => {
+		const { session } = setup([makeChunk('alpha bravo charlie delta echo')]);
+		typeChars(session, 'alpxa bravo charlie delta echo');
+
+		const [line] = session.document()[0]?.lines ?? [];
+		expect(line).toMatchObject({ status: 'completed', typed: 'alpxa bravo charlie delta echo' });
+		expect(line?.charStates[3]).toBe('wrong');
+		expect(line?.charStates.filter((state) => state === 'pending')).toHaveLength(0);
+	});
+
+	it('keeps earlier content and exposes upcoming content across chunk progression', () => {
+		const { session } = setup([makeChunk('alpha bravo charlie delta echo', 0), makeChunk('foxtrot golf hotel india juliet', 1)]);
+		const originalDocument = session.document();
+		typeChars(session, 'alpha bravo charlie delta echo');
+
+		expect(session.document()).toBe(originalDocument);
+		expect(originalDocument).toHaveLength(2);
+		expect(originalDocument[0]?.lines[0]).toMatchObject({ id: '0:0', status: 'completed' });
+		expect(originalDocument[1]?.lines[0]).toMatchObject({ id: '1:0', status: 'active', typed: '' });
+		expect(originalDocument[1]?.lines[0]?.charStates.every((state) => state === 'pending')).toBe(true);
+	});
+
+	it('retains final matching states for lines completed by resize reflow', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		typeChars(session, 'alpha bravo charlie de');
+		session.setLineLayout(WIDE_20);
+
+		const lines = session.document()[0]?.lines ?? [];
+		expect(lines[0]).toMatchObject({ text: 'alpha bravo charlie ', status: 'completed' });
+		expect(lines[0]?.charStates.every((state) => state === 'correct')).toBe(true);
+		expect(lines[1]).toMatchObject({ text: 'delta echo foxtrot ', status: 'active', typed: 'de' });
+	});
+
+	it('resets only the current chunk presentation on restart', () => {
+		const { session } = setup([makeChunk('alpha bravo charlie delta echo', 0), makeChunk('foxtrot golf hotel india juliet', 1)]);
+		typeChars(session, 'alpha bravo charlie delta echo');
+		typeChars(session, 'foxtrot');
+		session.restartChunk();
+
+		const [first, second] = session.document();
+		expect(first?.lines[0]).toMatchObject({ status: 'completed', typed: 'alpha bravo charlie delta echo' });
+		expect(second?.lines[0]).toMatchObject({ id: '1:0', status: 'active', typed: '' });
+	});
+
+	it('gives duplicate line text separate identities and progress', () => {
+		const repeated = 'alpha bravo charlie delta echo ';
+		const { session } = setup([makeChunk(repeated + repeated + repeated)], { layout: { kind: 'width', maxCells: 30 } });
+		typeChars(session, repeated);
+
+		const lines = session.document()[0]?.lines ?? [];
+		expect(lines[0]?.text).toBe(repeated);
+		expect(lines[1]?.text).toBe(repeated);
+		expect(lines.slice(0, 2).map((line) => line.id)).toEqual(['0:0', '0:1']);
+		expect(lines.slice(0, 2).map((line) => line.status)).toEqual(['completed', 'active']);
+	});
+
+	it('keeps summaries unchanged when document state is read', () => {
+		const plain = setup([makeChunk(TEN)]).session;
+		const withDocument = setup([makeChunk(TEN)]).session;
+		typeChars(plain, 'alpha bravo charlie delta echo ');
+		typeChars(withDocument, 'alpha bravo charlie delta echo ');
+		withDocument.document();
+
+		expect(withDocument.toSummary()).toEqual(plain.toSummary());
+	});
+
 	it('starts ready, with the first line active, and no summary before typing', () => {
 		const { session } = setup([makeChunk(TEN)]);
 		const snap = session.snapshot();
+		const firstLine = session.document()[0]?.lines[0];
 		expect(snap.phase).toBe('ready');
 		expect(snap.lines).toEqual(['alpha bravo charlie delta echo ', 'foxtrot golf hotel india juliet']);
 		expect(snap.lineIndex).toBe(0);
+		expect(firstLine).toMatchObject({ status: 'active', typed: '', cursor: 0 });
+		expect(firstLine?.charStates.every((state) => state === 'pending')).toBe(true);
 		expect(session.toSummary()).toBeNull();
+	});
+
+	it('uses a UTF-16 DOM caret offset after an astral character', () => {
+		const { session } = setup([makeChunk('😀 alpha bravo')]);
+		session.typed('😀');
+
+		const activeLine = session.document()[0]?.lines[0];
+		expect(activeLine).toMatchObject({ typed: '😀', cursor: 2 });
+		expect(activeLine?.charStates[0]).toBe('correct');
 	});
 
 	it('starts the timer on the first keystroke, not before', () => {

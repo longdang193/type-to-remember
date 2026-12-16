@@ -12,7 +12,7 @@ import type { PluginSettings, TypingStyle } from '../core/settings';
 import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
-import type { LineSessionDeps } from '../modes/line/session';
+import type { LineSession, LineSessionDeps } from '../modes/line/session';
 import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
 import type { SessionLog } from '../storage/session-log';
@@ -22,6 +22,7 @@ import { LEVEL_LABELS } from '../core/settings';
 import type { LineLevel } from '../core/settings';
 import { SessionBar } from './session-bar';
 import { createStage } from './stages';
+import { LineStage } from './stages/line-stage';
 import type { Stage, StageHost } from './stages/stage';
 
 export const PRACTICE_VIEW_TYPE = 'type-to-remember-practice';
@@ -54,6 +55,10 @@ const MAX_SAVED_NOTES = 100;
 
 const MIN_LIVE_WPM_SECONDS = 2;
 
+function isLineSession(session: TypingSession | null): session is LineSession {
+	return session !== null && session.style === 'lines';
+}
+
 /** Practice tab. The frame (options bar, stats, pause, results, saving) is shared; the stage draws the prompt and reads input in the chosen typing style. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
 	private path: string | null = null;
@@ -63,6 +68,8 @@ export class PracticeView extends ItemView {
 	private session: TypingSession | null = null;
 	private stage: Stage | null = null;
 	private saved = false;
+	private resultsShown = false;
+	private reviewOpen = false;
 	private composing = false;
 	private startToken = 0;
 	/** The recall level this session runs at; fixed when it starts. */
@@ -185,7 +192,9 @@ export class PracticeView extends ItemView {
 			this.onInput(ev);
 		});
 		this.registerDomEvent(this.contentEl, 'click', (ev) => {
-			if (!(ev.target instanceof HTMLButtonElement)) this.stage?.focus();
+			if (this.session?.snapshot().phase !== 'finished' && !(ev.target instanceof HTMLButtonElement)) {
+				this.stage?.focus();
+			}
 		});
 		// A stage may need to lay out again when the pane changes (window, sidebars, zoom, font).
 		const observer = new ResizeObserver(() => this.stage?.scheduleRelayout());
@@ -206,6 +215,8 @@ export class PracticeView extends ItemView {
 	async onClose(): Promise<void> {
 		// A session left open when the tab closes still counts what was typed.
 		this.startToken++;
+		this.resultsShown = false;
+		this.reviewOpen = false;
 		await this.finalise();
 		this.stage?.destroy();
 	}
@@ -231,7 +242,8 @@ export class PracticeView extends ItemView {
 			const layoutSaved = this.services.settings.update(patch);
 			this.applyingOwnChange = false;
 			layoutSaved.catch((error: unknown) => console.error('[type-to-remember] could not save settings', error));
-			if (!stage.relayout(true)) stage.render();
+			if (this.session?.snapshot().phase === 'finished') this.refreshBar();
+			else if (!stage.relayout(true)) stage.render();
 			return;
 		}
 		await this.finalise();
@@ -253,6 +265,7 @@ export class PracticeView extends ItemView {
 		if (this.applyingOwnChange) return;
 		const phase = this.session?.snapshot().phase;
 		if (!this.session || phase === 'ready') void this.start();
+		else if (phase === 'finished') this.refreshBar();
 		else if (!this.stage?.relayout(true)) this.refreshBar();
 	}
 
@@ -306,6 +319,8 @@ export class PracticeView extends ItemView {
 		this.stage?.destroy();
 		this.stage = null;
 		this.saved = false;
+		this.resultsShown = false;
+		this.reviewOpen = false;
 		this.bar?.expand();
 		this.refreshBar();
 
@@ -513,7 +528,9 @@ export class PracticeView extends ItemView {
 	private showResults(): void {
 		const session = this.session;
 		const body = this.body;
-		if (!session || !body) return;
+		if (!session || !body || this.resultsShown) return;
+		this.resultsShown = true;
+		this.reviewOpen = false;
 		session.finish();
 		const snap = session.snapshot();
 		const summary = session.toSummary();
@@ -536,8 +553,38 @@ export class PracticeView extends ItemView {
 		actions.createEl('button', { text: 'Practise again', cls: another ? '' : 'mod-cta' }).addEventListener('click', () => {
 			void this.start();
 		});
+		const canReview = this.canReviewInlineCopy(session, summary);
 		actions.createEl('button', { text: 'Close' }).addEventListener('click', () => this.leaf.detach());
+		if (canReview) this.attachInlineReview(results, actions, session);
 		if (summary) void this.offerLevelSuggestion(results, summary);
+	}
+
+	private canReviewInlineCopy(session: TypingSession, summary: SessionSummary | null): session is LineSession {
+		return summary !== null
+			&& isLineSession(session)
+			&& this.level === 1
+			&& this.services.settings.get().inputPosition === 'inline'
+			&& session.document().some((chunk) => chunk.lines.length > 0);
+	}
+
+	private attachInlineReview(results: HTMLElement, actions: HTMLElement, session: LineSession): void {
+		const reviewHost = results.createDiv({ cls: 'ttr-weak ttr-hidden' });
+		const toggle = actions.createEl('button', {
+			text: 'Review document',
+			attr: { type: 'button', 'aria-expanded': 'false' },
+		});
+		let rendered = false;
+		toggle.addEventListener('click', () => {
+			this.reviewOpen = !this.reviewOpen;
+			if (this.reviewOpen && !rendered) {
+				const renderer = this.stage instanceof LineStage ? this.stage : new LineStage(this.stageHost);
+				renderer.renderInlineReview(reviewHost, session.document());
+				rendered = true;
+			}
+			reviewHost.toggleClass('ttr-hidden', !this.reviewOpen);
+			toggle.setText(this.reviewOpen ? 'Hide review' : 'Review document');
+			toggle.setAttribute('aria-expanded', String(this.reviewOpen));
+		});
 	}
 
 	/** After the session is saved, suggest a different recall level if the history says so. Never forced. */
