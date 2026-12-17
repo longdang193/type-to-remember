@@ -1,7 +1,9 @@
 import type { Component } from 'obsidian';
 import type { MatchOptions, Chunk } from '../../core/types';
+import type { LineLayout } from '../../core/types';
 import type { PluginSettings, LineLevel } from '../../core/settings';
 import type { TypingSession } from '../../modes/types';
+import type { LineDocumentChunk } from '../../modes/line/session';
 import type { InlineDocumentAnchor } from './inline-document';
 
 /** What a stage may ask of the practice view that hosts it. */
@@ -15,6 +17,12 @@ export interface StageHost {
 	renderChunkOrigin(host: HTMLElement, chunk: Chunk): void;
 	/** Raw Markdown for each note in the session, when available for source-aware Inline rendering. */
 	sourceMarkdown?(notePath: string): string | undefined;
+	/** Stable full-document line surface while a focused typing projection is active. */
+	documentSurface?(): readonly LineDocumentChunk[] | null;
+	/** Keep the stable document surface laid out at the active pane width. */
+	setDocumentSurfaceLayout?(layout: LineLayout): void;
+	/** Canonical chunk occurrence and UTF-16 caret offset for the active projection. */
+	activeCanonicalPosition?(): { chunkIndex: number; offset: number } | null;
 	/** Render read-only Markdown using Obsidian's native renderer and note context. */
 	renderMarkdown?(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
 	/** Notify the host when Inline Copy falls back to Under layout for the current note. */

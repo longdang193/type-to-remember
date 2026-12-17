@@ -43,9 +43,14 @@ Older checkpoints and completed-document review need safe, explicit behavior.
   by extraction order, identify reduced fidelity, and do not invent its source
   position. Sentence markers in fallback use the piece ID and local offset.
 - Keep selected list-item text in the typeable Inline surface while retaining
-  its list structure. A sentence jump SHALL rebase chunk-piece and provenance
-  offsets to the selected text so headings and preceding source text remain in
-  their original blocks with their own feedback state.
+  its list structure. Keep one semantic list item per source item even when
+  Words layout splits its typing text into segments; continuation segments
+  wrap beneath that same bullet. A sentence jump SHALL rebase chunk-piece and
+  provenance offsets to the selected text while the full original document
+  remains the visible presentation surface. Headings, preceding text, all
+  eligible sentence markers, and prior feedback remain in their original
+  blocks; skipped ranges stay pending. Returning to an unfinished sentence
+  restores its partial input.
 - Keep code in its source block. In exact-code practice, a literal tab and a
   pressed Tab key each represent four practice spaces; the source note is not
   rewritten and matching is not described as byte-exact for tabs. Enter and
@@ -69,7 +74,8 @@ Older checkpoints and completed-document review need safe, explicit behavior.
 - Keep the active Inline prompt readable through hover/focus while preserving
   caret, IME, and local focus cues.
 - Make sentence navigation markers easy to target and identify while keeping
-  them clear of the sentence text.
+  them clear of the sentence text, aligned with their source line, and visible
+  when the active row scrolls or clips its prompt text.
 - Preserve code, long paragraphs, document structure, and local fallback.
 - Support one accessible sentence action, range-aware progress, and natural
   whole-note Inline Copy resume.

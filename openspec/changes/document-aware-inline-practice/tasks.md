@@ -37,9 +37,17 @@
   jumps retain their original source block and earlier feedback.
 - [x] Keep text before a focused sentence visible in the source document,
   including the pending prefix in the same paragraph.
+- [ ] Keep the full eligible source document as the presentation source after
+  every jump; retain markers, structure, prior feedback, and partial input for
+  earlier sentences while leaving skipped ranges pending.
 - [x] Render selected list items in the Inline typing surface with sentence
   markers and list structure; retain read-only rendering for unselected items.
+- [ ] Keep one semantic list item per source item when typing segments or
+  visual lines split its text; verify continuation wrapping stays under the
+  original bullet.
 - [x] Give sentence markers a clearer label and a larger, distinct hit target.
+- [ ] Align sentence marker hit targets with their text lines and ensure active
+  row clipping does not hide them.
 - [x] Remove the visible `Practise from here` and focused-attempt controls and
   the forced Under-mode branch. Reuse internal focused-attempt machinery only
   if it serves the single active-session projection.
@@ -48,6 +56,8 @@
   progress, then project the selected sentence through the remaining content.
 - [ ] Preserve partial/completed feedback across forward and backward jumps;
   keep skipped content pending and prevent duplicate unique/chunk credit.
+- [ ] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
+  completed sentence revisit, and all markers remaining available after jumps.
 - [x] Define document completion so the final sentence does not complete a
   document with pending required ranges.
 - [x] Define chunk restart to clear only the active original chunk's ranges

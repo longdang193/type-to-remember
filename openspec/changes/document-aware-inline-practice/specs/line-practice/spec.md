@@ -81,6 +81,25 @@ and a usable hit target without obscuring sentence text.
 - **AND** the selected sentence stays in the same paragraph after that prefix
 - **AND** text before the target is not omitted from the document
 
+#### Scenario: Keep all sentence markers available after a forward jump
+
+- **GIVEN** the learner activates a later sentence while earlier eligible
+  sentences are pending, partial, or complete
+- **WHEN** the active typing position moves forward
+- **THEN** the full source document remains the presentation source
+- **AND** earlier eligible sentences remain visible and navigable
+- **AND** their structure and retained character feedback remain unchanged
+- **AND** skipped ranges remain pending without receiving practice credit
+
+#### Scenario: Return to an earlier sentence with partial input
+
+- **GIVEN** the learner has partially typed one sentence and navigated to a
+  later sentence
+- **WHEN** the learner activates the earlier sentence marker
+- **THEN** the earlier sentence becomes active again
+- **AND** its saved partial input and character feedback are restored
+- **AND** no completion or chunk credit is duplicated
+
 ### Requirement: Keep eligible list items in the Inline typing surface
 
 When list extraction is enabled and a list item's text is selected for
@@ -98,6 +117,15 @@ dropping its list position.
   list order
 - **AND** each item retains a visible list marker
 - **AND** list items outside the active selection remain read-only
+
+#### Scenario: Keep one bullet across multiple typing segments
+
+- **GIVEN** a selected source list item is split across multiple typing
+  segments or visual lines
+- **WHEN** Inline practice renders the item
+- **THEN** all of its segments remain inside one semantic list item
+- **AND** continuation text wraps beneath that same bullet
+- **AND** neighboring source items retain their own single list markers
 
 ### Requirement: Keep sentence markers stable without source mapping
 

@@ -28,8 +28,8 @@ import type { PluginSettings, TypingStyle } from '../core/settings';
 import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
-import type { LineSession, LineSessionDeps } from '../modes/line/session';
-import { focusedAttemptContent } from '../modes/line/focused-attempt';
+import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSessionDeps } from '../modes/line/session';
+import { focusedAttemptContent, lineStartOffsets, utf16OffsetForCodePoints } from '../modes/line/focused-attempt';
 import type { FocusedAttemptContent } from '../modes/line/focused-attempt';
 import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
@@ -195,6 +195,9 @@ export class PracticeView extends ItemView {
 		pace: () => this.paceWpm,
 		renderChunkOrigin: (host, chunk) => this.renderChunkOrigin(host, chunk),
 		sourceMarkdown: (notePath) => this.sourceByPath.get(notePath),
+		documentSurface: () => this.documentSurface(),
+		setDocumentSurfaceLayout: (layout) => this.focusedAttempt?.main.setLineLayout(layout),
+		activeCanonicalPosition: () => this.activeCanonicalPosition(),
 		renderMarkdown: (markdown, el, sourcePath, component) => MarkdownRenderer.render(this.app, markdown, el, sourcePath, component),
 		onInlineFallback: (reason) => {
 			this.inlineFallbackReason = reason;
@@ -867,7 +870,7 @@ export class PracticeView extends ItemView {
 		const activeSentenceId = this.documentProgress?.activeSentenceId;
 		if (activeSentenceId) {
 			const activeAnchor = this.findDocumentAnchor(activeSentenceId, isLineSession(this.session) ? this.session.document() : []);
-			if (activeAnchor) this.startFocusedAttempt(activeAnchor, true);
+			if (activeAnchor) this.startFocusedAttempt(activeAnchor);
 		}
 		this.updateStats();
 	}
@@ -986,7 +989,7 @@ export class PracticeView extends ItemView {
 		this.mainClockFrozenAt = null;
 	}
 
-	private startFocusedAttempt(anchor: InlineDocumentAnchor, restoreProjection = false): void {
+	private startFocusedAttempt(anchor: InlineDocumentAnchor): void {
 		const current = this.session;
 		const main = this.focusedAttempt?.main ?? (isLineSession(current) ? current : null);
 		if (!main || this.resultsShown) return;
@@ -999,7 +1002,7 @@ export class PracticeView extends ItemView {
 
 		const settings = this.services.settings.get();
 		const restore = currentCheckpoint
-			? this.restoreProjection(currentCheckpoint, content, restoreProjection)
+			? this.restoreProjection(currentCheckpoint, content, true)
 			: undefined;
 		const attempt = createTypingSession('lines', content.chunks, {
 			preset: this.preset,
@@ -1022,6 +1025,86 @@ export class PracticeView extends ItemView {
 		this.stage.mount(stageEl);
 		if (!this.stage.relayout(true)) this.stage.render();
 		this.updateStats();
+	}
+
+	private documentSurface(): readonly LineDocumentChunk[] | null {
+		const main = this.focusedAttempt?.main;
+		if (!main) return null;
+		const canonical = main.document();
+		const statesByChunk = new Map<number, Array<LineDocumentLine['charStates'][number]>>();
+		for (let chunkIndex = 0; chunkIndex < canonical.length; chunkIndex++) {
+			const chunk = canonical[chunkIndex]?.chunk;
+			if (chunk) statesByChunk.set(chunkIndex, Array.from(chunk.text, () => 'pending'));
+		}
+		for (const range of this.documentProgress?.ranges ?? []) {
+			const chunkIndex = this.originalChunks.findIndex((chunk) => chunk.id === range.chunkId);
+			const chunk = this.originalChunks[chunkIndex];
+			const states = statesByChunk.get(chunkIndex);
+			if (!chunk || !states) continue;
+			let offset = range.startOffset;
+			for (const typed of Array.from(range.typed)) {
+				const expected = Array.from(chunk.text.slice(offset))[0];
+				const charIndex = Array.from(chunk.text.slice(0, offset)).length;
+				if (expected !== undefined && charIndex < states.length) states[charIndex] = charsMatch(expected, typed, this.matchOptions) ? 'correct' : 'wrong';
+				offset += typed.length;
+			}
+		}
+		const current = this.session;
+		if (this.focusedAttempt && isLineSession(current)) {
+			for (const item of current.document()) {
+				const chunkIndex: number = this.focusedAttempt.content.firstChunkIndex + item.chunkIndex;
+				const sourceChunk: Chunk | undefined = this.originalChunks[chunkIndex];
+				const states = statesByChunk.get(chunkIndex);
+				const starts = lineStartOffsets(item.chunk.text, item.lines);
+				if (!sourceChunk || !states || !starts) continue;
+				const baseOffset: number = item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
+				for (let lineIndex = 0; lineIndex < item.lines.length; lineIndex++) {
+					const line = item.lines[lineIndex];
+					const lineStart = starts[lineIndex];
+					if (!line || lineStart === undefined) continue;
+					let offset: number = baseOffset + lineStart;
+					let codePointIndex = 0;
+					for (const character of line.text) {
+						const state = line.charStates[codePointIndex];
+						const originalIndex = Array.from(sourceChunk.text.slice(0, offset)).length;
+						if (state && state !== 'pending' && originalIndex < states.length) states[originalIndex] = state;
+						offset += character.length;
+						codePointIndex++;
+					}
+				}
+			}
+		}
+		return canonical.map((item, chunkIndex) => {
+			const states = statesByChunk.get(chunkIndex);
+			const starts = lineStartOffsets(item.chunk.text, item.lines);
+			if (!states || !starts) return item;
+			return {
+				...item,
+				lines: item.lines.map((line, lineIndex) => {
+					const lineStart = starts[lineIndex];
+					if (lineStart === undefined) return line;
+					const chunkStartCp = Array.from(item.chunk.text.slice(0, lineStart)).length;
+					const charStates = Array.from(line.text, (_character, index) => states[chunkStartCp + index] ?? 'pending');
+					return { ...line, charStates };
+				}),
+			};
+		});
+	}
+
+	private activeCanonicalPosition(): { chunkIndex: number; offset: number } | null {
+		const current = this.session;
+		if (!this.focusedAttempt || !isLineSession(current)) return null;
+		const snapshot = current.snapshot();
+		const item = current.document()[snapshot.chunksDone];
+		const line = item?.lines[snapshot.lineIndex];
+		if (!item || !line) return null;
+		const starts = lineStartOffsets(item.chunk.text, item.lines);
+		const lineStart = starts?.[snapshot.lineIndex];
+		if (lineStart === undefined) return null;
+		return {
+			chunkIndex: this.focusedAttempt.content.firstChunkIndex + item.chunkIndex,
+			offset: (item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0) + lineStart + utf16OffsetForCodePoints(line.text, line.cursor),
+		};
 	}
 
 	private checkpointForSession(session: LineSession): AttemptCheckpoint | null {

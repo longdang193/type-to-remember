@@ -10,6 +10,7 @@ import type { LineLayout } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
+import { lineStartOffsets } from '../../modes/line/focused-attempt';
 import { buildInlineDocument } from './inline-document';
 import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
 import type {
@@ -58,11 +59,22 @@ interface SegmentSentenceMarker {
 interface SourceRenderState {
 	blocks: Map<string, HTMLElement>;
 	readonlyBlocks: Map<string, HTMLElement>;
+	listItems: Map<string, HTMLElement>;
 	segments: Map<string, InlineSegDom>;
 	prefixes: Map<string, HTMLElement>;
 	gaps: Map<string, HTMLElement>;
 	origins: Map<string, HTMLElement>;
 	component: Component;
+}
+
+function listItemGroupKey(blockKey: string, seg: InlineInputSegment): string {
+	const primarySlice = seg.slices.find((slice) => !slice.synthetic) ?? seg.slices[0];
+	const pieceId = seg.pieceId ?? primarySlice?.pieceId;
+	const occ = seg.blockOccurrence ?? primarySlice?.blockOccurrence;
+	if (pieceId !== undefined && occ !== undefined) return `${blockKey}:item:${pieceId}:${occ}`;
+	if (occ !== undefined) return `${blockKey}:item:occ:${occ}`;
+	if (pieceId !== undefined) return `${blockKey}:item:piece:${pieceId}`;
+	return `${blockKey}:seg:${seg.key}`;
 }
 
 function isLineSession(session: TypingSession | null): session is LineSession {
@@ -102,6 +114,8 @@ export class LineStage implements Stage {
 	private inlineFallbackReason: string | null = null;
 	private inlineFallbackNotified = false;
 	private sourceDoc: InlineDocumentResult | null = null;
+	private projectionDoc: InlineDocumentResult | null = null;
+	private sourceSurfaceChunks: readonly LineDocumentChunk[] = [];
 	private sourceState: SourceRenderState | null = null;
 	private activeSegKey: string | null = null;
 	private activePrefix = '';
@@ -230,6 +244,7 @@ export class LineStage implements Stage {
 		this.layoutKey = key;
 		this.sourceDoc = null;
 		session.setLineLayout(layout);
+		this.host.setDocumentSurfaceLayout?.(layout);
 		return true;
 	}
 
@@ -284,6 +299,8 @@ export class LineStage implements Stage {
 		if (!(single > 0)) return;
 		const rows: HTMLElement[] = this.linesEl ? Array.from(this.linesEl.querySelectorAll<HTMLElement>('.ttr-prompt')) : [];
 		const wrapped = rows.some((row) => {
+			if (window.getComputedStyle(row).display === 'inline') return false;
+			if (row.closest('.ttr-doc-list-item') && !row.closest('.ttr-inline-active')) return false;
 			const limit = row.dataset.heading === '1'
 				? parseFloat(window.getComputedStyle(row).lineHeight) || single * 2
 				: single;
@@ -332,18 +349,27 @@ export class LineStage implements Stage {
 		let position = this.effectiveInputPosition();
 		this.host.column()?.toggleClass('ttr-fit', settings.lineLayout === 'fit');
 		if (position === 'inline') {
-			const built = this.resolveSourceDocument(session.document());
+			const activeChunks = session.document();
+			const surfaceChunks = this.host.documentSurface?.() ?? activeChunks;
+			const built = this.resolveSourceDocument(surfaceChunks);
 			if (built && built.status === 'fallback') {
 				this.triggerInlineFallback(built.reason, false);
 				position = 'under';
 			} else if (built && built.status === 'ready') {
 				this.renderedInputPosition = 'inline';
 				this.sourceDoc = built;
-				this.renderSourceInline(built, session.document(), snap);
+				const projectionSources = surfaceChunks === activeChunks ? null : this.sourceMarkdownByChunks(activeChunks);
+				this.projectionDoc = surfaceChunks === activeChunks
+					? built
+					: projectionSources ? buildInlineDocument(activeChunks, projectionSources) : null;
+				this.sourceSurfaceChunks = surfaceChunks;
+				this.renderSourceInline(built, surfaceChunks, snap);
 				return;
 			} else {
 				this.renderedInputPosition = 'inline';
 				this.sourceDoc = null;
+				this.projectionDoc = null;
+				this.sourceSurfaceChunks = [];
 				this.renderInline(session.document(), snap);
 				return;
 			}
@@ -420,6 +446,8 @@ export class LineStage implements Stage {
 		this.inlineLines.clear();
 		this.inlineOrigins.clear();
 		this.sourceDoc = null;
+		this.projectionDoc = null;
+		this.sourceSurfaceChunks = [];
 		this.sourceState?.component.unload();
 		this.sourceState = null;
 		this.activeSegKey = null;
@@ -431,6 +459,11 @@ export class LineStage implements Stage {
 
 	private resolveSourceDocument(chunks: readonly LineDocumentChunk[]): InlineDocumentResult | null {
 		if (this.sourceDoc) return this.sourceDoc;
+		const sourceByPath = this.sourceMarkdownByChunks(chunks);
+		return sourceByPath ? buildInlineDocument(chunks, sourceByPath) : null;
+	}
+
+	private sourceMarkdownByChunks(chunks: readonly LineDocumentChunk[]): Map<string, string> | null {
 		const hasSource = chunks.some((item) => this.host.sourceMarkdown?.(item.chunk.notePath) !== undefined);
 		const hasProvenance = chunks.some((item) => item.chunk.provenance !== undefined);
 		if (!hasSource && !hasProvenance) return null;
@@ -441,7 +474,7 @@ export class LineStage implements Stage {
 			const md = this.host.sourceMarkdown?.(item.chunk.notePath);
 			if (md !== undefined) sourceByPath.set(item.chunk.notePath, md);
 		}
-		return buildInlineDocument(chunks, sourceByPath);
+		return sourceByPath;
 	}
 
 	private triggerInlineFallback(reason: string, rerender = true): void {
@@ -468,6 +501,7 @@ export class LineStage implements Stage {
 			const state: SourceRenderState = {
 				blocks: new Map(),
 				readonlyBlocks: new Map(),
+				listItems: new Map(),
 				segments: new Map(),
 				prefixes: new Map(),
 				gaps: new Map(),
@@ -511,6 +545,7 @@ export class LineStage implements Stage {
 			this.sourceState = {
 				blocks: new Map(),
 				readonlyBlocks: new Map(),
+				listItems: new Map(),
 				segments: new Map(),
 				prefixes: new Map(),
 				gaps: new Map(),
@@ -588,35 +623,65 @@ export class LineStage implements Stage {
 			return;
 		}
 		const input = this.input;
-		if (active && this.sourceDoc?.status === 'ready' && this.sourceState) {
-			const segs = this.sourceDoc.segmentsByLineId.get(active.id) ?? [];
+		if (active && this.sourceDoc?.status === 'ready' && this.sourceState && this.projectionDoc?.status === 'ready') {
 			const typedChars = Array.from(active.typed);
-			const activeSeg = this.activeSegmentFor(segs, typedChars.length);
-			if (activeSeg) {
-				const segDom = this.sourceState.segments.get(activeSeg.key);
-				const row = segDom?.row;
-				if (row && input.parentElement !== row) {
+			const projectionSegments = this.projectionDoc.segmentsByLineId.get(active.id) ?? [];
+			const projectionSeg = this.activeSegmentFor(projectionSegments, typedChars.length);
+			if (!projectionSeg) return;
+			const segTyped = typedChars.slice(projectionSeg.charStart).join('');
+			this.activePrefix = typedChars.slice(0, projectionSeg.charStart).join('');
+			const canonical = this.host.activeCanonicalPosition?.() ?? null;
+			if (!canonical) {
+				const segDom = this.sourceState.segments.get(projectionSeg.key);
+				if (segDom && input.parentElement !== segDom.row) {
 					const hadFocus = input.ownerDocument.activeElement === input;
-					row.appendChild(input);
+					segDom.row.appendChild(input);
 					if (hadFocus) input.focus({ preventScroll: true });
-					if (this.activeSegKey !== null && this.activeSegKey !== activeSeg.key) {
-						this.scrollInlineCaret();
-					}
 				}
-				this.activeSegKey = activeSeg.key;
-				this.activePrefix = typedChars.slice(0, activeSeg.charStart).join('');
-				for (const seg of segs) {
+				this.activeSegKey = projectionSeg.key;
+				for (const seg of projectionSegments) {
 					const dom = this.sourceState.segments.get(seg.key);
-					if (dom) this.updateSourceSegmentProgress(dom, active, seg, seg.key === activeSeg.key);
+					if (dom) this.updateSourceSegmentProgress(dom, active, seg, seg.key === projectionSeg.key);
 				}
-				const segTyped = typedChars.slice(activeSeg.charStart).join('');
 				if (input.value !== segTyped) input.value = segTyped;
-				const prompt = segDom?.prompt;
-				if (prompt) prompt.setCssProps({ '--ttr-inline-scroll': `${input.scrollLeft}px` });
 				input.disabled = snap.phase === 'paused';
-				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
-					input.setSelectionRange(segTyped.length, segTyped.length);
+				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) input.setSelectionRange(segTyped.length, segTyped.length);
+				return;
+			}
+			const surfaceChunk = canonical ? this.sourceSurfaceChunks[canonical.chunkIndex] : undefined;
+			const starts = surfaceChunk ? lineStartOffsets(surfaceChunk.chunk.text, surfaceChunk.lines) : null;
+			const surfaceLineIndex = starts?.findIndex((start, index) => {
+				const line = surfaceChunk?.lines[index];
+				return line !== undefined && start !== undefined && canonical !== null &&
+					canonical.offset >= start && canonical.offset <= start + line.text.length;
+			}) ?? -1;
+			const surfaceLine = surfaceChunk?.lines[surfaceLineIndex];
+			const surfaceLineStart = starts?.[surfaceLineIndex];
+			const lineOffset = canonical && surfaceLineStart !== undefined ? canonical.offset - surfaceLineStart : -1;
+			const lineCharOffset = surfaceLine && lineOffset >= 0
+				? Array.from(surfaceLine.text.slice(0, lineOffset)).length
+				: -1;
+			const surfaceSegments = surfaceLine ? this.sourceDoc.segmentsByLineId.get(surfaceLine.id) ?? [] : [];
+			const surfaceSeg = surfaceSegments.find((seg) => lineCharOffset >= seg.charStart && lineCharOffset <= seg.charEnd);
+			const segDom = surfaceSeg ? this.sourceState.segments.get(surfaceSeg.key) : undefined;
+			if (surfaceLine && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
+				const localOffset = Math.min(segDom.spans.length, lineCharOffset - surfaceSeg.charStart);
+				const reference = segDom.spans[localOffset];
+				if (reference?.parentNode === segDom.prompt) segDom.prompt.insertBefore(input, reference);
+				else segDom.prompt.appendChild(input);
+				if (this.activeSegKey !== null && this.activeSegKey !== surfaceSeg.key) this.scrollInlineCaret();
+				this.activeSegKey = surfaceSeg.key;
+				for (const seg of surfaceSegments) {
+					const dom = this.sourceState.segments.get(seg.key);
+					if (dom) this.updateSourceSegmentProgress(dom, surfaceLine, seg, seg.key === surfaceSeg.key);
 				}
+				const prompt = segDom.prompt;
+				prompt.setCssProps({ '--ttr-inline-scroll': `${input.scrollLeft}px` });
+			}
+			if (input.value !== segTyped) input.value = segTyped;
+			input.disabled = snap.phase === 'paused';
+			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
+				input.setSelectionRange(segTyped.length, segTyped.length);
 			}
 			return;
 		}
@@ -667,6 +732,7 @@ export class LineStage implements Stage {
 		const ordered: HTMLElement[] = [];
 		const wantedBlocks = new Set<string>();
 		const wantedReadonly = new Set<string>();
+		const wantedListItems = new Set<string>();
 		const wantedSegs = new Set<string>();
 		const wantedPrefixes = new Set<string>();
 		const wantedGaps = new Set<string>();
@@ -725,6 +791,11 @@ export class LineStage implements Stage {
 				const hasInlineGaps = segments.some((seg) => seg.trailingGap !== undefined);
 				blockEl.toggleClass('ttr-doc-has-gaps', hasInlineGaps);
 
+				const listGroups = block.kind === 'list' ? this.groupListSegments(block.key, segments, lineLookup) : null;
+				const gutterSegKeys = listGroups
+					? new Set(listGroups.map((group) => group.segments[0]?.key).filter((key): key is string => key !== undefined))
+					: null;
+
 				const markersBySeg = new Map<string, SegmentSentenceMarker[]>();
 				const firstSegKey = segments[0]?.key;
 				for (const anchor of interactiveMarkers ? (block.markers ?? []) : []) {
@@ -734,7 +805,11 @@ export class LineStage implements Stage {
 					list.push({
 						anchor,
 						localCharStart: firstRange.segmentCharStart,
-						isGutter: firstRange.segmentCharStart === 0 && (!hasInlineGaps || firstRange.segmentKey === firstSegKey),
+						isGutter: firstRange.segmentCharStart === 0 && (
+							gutterSegKeys
+								? gutterSegKeys.has(firstRange.segmentKey)
+								: (!hasInlineGaps || firstRange.segmentKey === firstSegKey)
+						),
 					});
 					markersBySeg.set(firstRange.segmentKey, list);
 				}
@@ -753,16 +828,16 @@ export class LineStage implements Stage {
 					blockChildren.push(prefix);
 					wantedPrefixes.add(block.key);
 				}
-				for (const seg of segments) {
+				const renderSegmentNodes = (parentEl: HTMLElement, seg: InlineInputSegment, out: HTMLElement[]): void => {
 					const line = lineLookup.get(seg.lineId);
-					if (!line) continue;
+					if (!line) return;
 					wantedSegs.add(seg.key);
 					let segDom = state.segments.get(seg.key);
 					if (!segDom) {
-						const rowCls = hasInlineGaps ? 'ttr-inline-line ttr-inline-seg ttr-line' : 'ttr-inline-line ttr-line';
-						const row = block.kind === 'list'
-							? blockEl.createEl('li', { cls: rowCls })
-							: blockEl.createSpan({ cls: rowCls });
+						const rowCls = hasInlineGaps || block.kind === 'list'
+							? 'ttr-inline-line ttr-inline-seg ttr-line'
+							: 'ttr-inline-line ttr-line';
+						const row = parentEl.createSpan({ cls: rowCls });
 						const prompt = row.createSpan({ cls: 'ttr-prompt' });
 						if (block.kind === 'heading') prompt.dataset.heading = '1';
 						segDom = {
@@ -788,17 +863,38 @@ export class LineStage implements Stage {
 						: null;
 					this.updateSourceSegment(segDom, line, seg, activeSeg?.key === seg.key, host, markersBySeg.get(seg.key) ?? []);
 					segDom.row.toggleClass('ttr-hard-break-after', Boolean(seg.hardBreakAfter));
-					blockChildren.push(segDom.row);
+					out.push(segDom.row);
 
 					if (seg.trailingGap) {
 						wantedGaps.add(seg.key);
 						let gapEl = state.gaps.get(seg.key);
 						if (!gapEl) {
-							gapEl = blockEl.createSpan({ cls: 'ttr-doc-readonly-inline' });
+							gapEl = parentEl.createSpan({ cls: 'ttr-doc-readonly-inline' });
 							this.renderReadonlyMarkdown(seg.trailingGap.rawMarkdown, gapEl, seg.trailingGap.notePath, state.component, allowFallback);
 							state.gaps.set(seg.key, gapEl);
 						}
-						blockChildren.push(gapEl);
+						out.push(gapEl);
+					}
+				};
+
+				if (listGroups) {
+					for (const group of listGroups) {
+						wantedListItems.add(group.key);
+						let liEl = state.listItems.get(group.key);
+						if (!liEl) {
+							liEl = blockEl.createEl('li', { cls: 'ttr-doc-list-item' });
+							state.listItems.set(group.key, liEl);
+						}
+						const liChildren: HTMLElement[] = [];
+						for (const seg of group.segments) {
+							renderSegmentNodes(liEl, seg, liChildren);
+						}
+						this.reconcileChildren(liEl, liChildren);
+						blockChildren.push(liEl);
+					}
+				} else {
+					for (const seg of segments) {
+						renderSegmentNodes(blockEl, seg, blockChildren);
 					}
 				}
 				this.reconcileChildren(blockEl, blockChildren);
@@ -825,6 +921,12 @@ export class LineStage implements Stage {
 				state.gaps.delete(key);
 			}
 		}
+		for (const [key, liEl] of state.listItems) {
+			if (!wantedListItems.has(key)) {
+				liEl.remove();
+				state.listItems.delete(key);
+			}
+		}
 		for (const [key, blockEl] of state.blocks) {
 			if (!wantedBlocks.has(key)) {
 				blockEl.remove();
@@ -844,6 +946,22 @@ export class LineStage implements Stage {
 			}
 		}
 		this.reconcileChildren(host, ordered);
+	}
+
+	private groupListSegments(
+		blockKey: string,
+		segments: readonly InlineInputSegment[],
+		lineLookup: ReadonlyMap<string, LineDocumentLine>,
+	): Array<{ key: string; segments: InlineInputSegment[] }> {
+		const groups = new Map<string, InlineInputSegment[]>();
+		for (const seg of segments) {
+			if (!lineLookup.has(seg.lineId)) continue;
+			const key = listItemGroupKey(blockKey, seg);
+			const existing = groups.get(key);
+			if (existing) existing.push(seg);
+			else groups.set(key, [seg]);
+		}
+		return [...groups.entries()].map(([key, itemSegs]) => ({ key, segments: itemSegs }));
 	}
 
 	private reconcileChildren(parent: HTMLElement, ordered: readonly HTMLElement[]): void {

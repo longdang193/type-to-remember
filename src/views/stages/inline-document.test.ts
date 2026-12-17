@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { chunkSections } from '../../core/chunk/chunk';
+import type { ExtractedChunk } from '../../core/chunk/chunk';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
 import { extractSections } from '../../core/extract/extract';
 import type { ExtractedSection } from '../../core/extract/pieces';
@@ -172,6 +173,54 @@ describe('buildInlineDocument', () => {
 		expect(secondParagraph.leadingText).toBe('First sentence.');
 	});
 
+	it('keeps the complete source prefix before a focused sentence in a real Markdown paragraph', () => {
+		const md = [
+			'---',
+			'type-to-remember: true',
+			'---',
+			'',
+			'# Networking',
+			'',
+			'## TCP',
+			'',
+			'TEST is a **connection-oriented** protocol. It uses a three-way handshake: SYN, SYN-ACK, then ACK, so both sides agree on initial sequence numbers before any data flows. See [[UDP|the other protocol]] for contrast.',
+			'',
+			'- Reliable delivery through acknowledgements',
+			'- Ordered delivery through sequence numbers',
+			'- Congestion control to protect the network',
+		].join('\n');
+		const chunks = chunkSections(extractSections(md, opts()), 'note.md');
+		const config = {
+			preset: { kind: 'none' as const },
+			layout: { kind: 'words' as const },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note' as const,
+			level: 1 as const,
+		};
+		const main = createLineSession(chunks, config, makeDeps());
+		const mainDoc = buildInlineDocument(main.document(), new Map([['note.md', md]]));
+		expect(mainDoc.status).toBe('ready');
+		if (mainDoc.status !== 'ready') return;
+		const target = mainDoc.markers.find((anchor) => anchor.blockKind === 'paragraph' && anchor.text.startsWith('It uses'));
+		expect(target).toBeDefined();
+		if (!target) return;
+
+		const focused = focusedAttemptContent(chunks, main.document(), target);
+		expect(focused).not.toBeNull();
+		if (!focused) return;
+		expect((focused.chunks[0] as ExtractedChunk).pieces[0]?.focusedPrefixText).toBe('TEST is a connection-oriented protocol. ');
+		const projection = createLineSession(focused.chunks, config, makeDeps());
+		const result = buildInlineDocument(projection.document(), new Map([['note.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+		const paragraph = result.sections.flatMap((section) => section.blocks).find((block) => block.kind === 'paragraph');
+		expect(paragraph?.kind).toBe('paragraph');
+		if (paragraph?.kind !== 'paragraph') return;
+		expect(paragraph.leadingText).toBe('TEST is a connection-oriented protocol.');
+	});
+
 	it('maps headings and paragraphs once in source order with excluded blocks in place', () => {
 		const md = [
 			'# Heading One',
@@ -334,6 +383,103 @@ describe('buildInlineDocument', () => {
 		expect(list.segments?.length).toBeGreaterThan(0);
 		expect(list.markers?.length).toBe(3);
 		expect(isTypeableInlineBlock(list)).toBe(true);
+	});
+
+	it('preserves shared pieceId and blockOccurrence across typing segments of a split list item', () => {
+		const md = [
+			'- Reliable delivery through acknowledgements',
+			'- Ordered delivery through sequence numbers',
+			'- Congestion control to protect the network',
+		].join('\n');
+		const session = makeSession(md, 'note.md', { lists: true });
+		const result = buildInlineDocument(session.document(), new Map([['note.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+
+		const list = result.sections[0]?.blocks.find((block) => block.kind === 'list');
+		expect(list?.kind).toBe('list');
+		if (list?.kind !== 'list') return;
+
+		// Words layout cuts 15 words into 8 + 7, splitting item 2 across two typing lines/segments.
+		expect(list.segments).toHaveLength(4);
+		const segText = (idx: number): string => list.segments[idx]?.slices.map((s) => s.text).join('') ?? '';
+		expect(segText(0)).toBe('Reliable delivery through acknowledgements ');
+		expect(segText(1)).toBe('Ordered delivery through sequence ');
+		expect(segText(2)).toBe('numbers ');
+		expect(segText(3)).toBe('Congestion control to protect the network');
+
+		expect(list.segments[1]?.pieceId).toBeTruthy();
+		expect(list.segments[1]?.pieceId).toBe(list.segments[2]?.pieceId);
+		expect(list.segments[1]?.blockOccurrence).toBe(list.segments[2]?.blockOccurrence);
+		expect(list.segments[0]?.pieceId).not.toBe(list.segments[1]?.pieceId);
+		expect(list.segments[2]?.pieceId).not.toBe(list.segments[3]?.pieceId);
+
+		// Legacy mapped provenance-only chunks (without extracted pieces) still split distinct list items by blockOccurrence.
+		const itemTexts = [
+			'Reliable delivery through acknowledgements',
+			'Ordered delivery through sequence numbers',
+			'Congestion control to protect the network',
+		];
+		const baseChunk = session.document()[0]!.chunk;
+		const spans = [];
+		let pCursor = 0;
+		let fCursor = 0;
+		for (let i = 0; i < itemTexts.length; i++) {
+			const item = itemTexts[i]!;
+			const lineStart = md.indexOf(item);
+			spans.push({
+				practiceStart: pCursor,
+				practiceEnd: pCursor + item.length,
+				feedbackStart: fCursor,
+				feedbackEnd: fCursor + item.length,
+				sourceStart: lineStart,
+				sourceEnd: lineStart + item.length,
+				block: { occurrence: i, kind: 'list-item' as const },
+			});
+			pCursor += item.length;
+			fCursor += item.length;
+			if (i < itemTexts.length - 1) {
+				spans.push({
+					practiceStart: pCursor,
+					practiceEnd: pCursor + 1,
+					feedbackStart: fCursor,
+					feedbackEnd: fCursor + 1,
+					sourceStart: lineStart + item.length,
+					sourceEnd: lineStart + item.length,
+					block: { occurrence: i, kind: 'list-item' as const },
+					synthetic: true,
+				});
+				pCursor += 1;
+				fCursor += 1;
+			}
+		}
+		const legacyChunk = {
+			...baseChunk,
+			provenance: { status: 'mapped' as const, spans },
+		};
+		delete (legacyChunk as { pieces?: unknown }).pieces;
+		const legacySession = createLineSession(
+			[legacyChunk],
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const legacyDoc = buildInlineDocument(legacySession.document(), new Map([['note.md', md]]));
+		expect(legacyDoc.status).toBe('ready');
+		if (legacyDoc.status !== 'ready') return;
+		const legacyList = legacyDoc.sections[0]?.blocks.find((block) => block.kind === 'list');
+		if (legacyList?.kind !== 'list') throw new Error('Expected legacy list block');
+		expect(legacyList.segments).toHaveLength(4);
+		expect(legacyList.segments[1]?.blockOccurrence).toBe(legacyList.segments[2]?.blockOccurrence);
+		expect(legacyList.segments[0]?.blockOccurrence).not.toBe(legacyList.segments[1]?.blockOccurrence);
+		expect(legacyList.segments[2]?.blockOccurrence).not.toBe(legacyList.segments[3]?.blockOccurrence);
 	});
 
 	it('splits long paragraphs without whole-note fallback or repeated-text guessing', () => {

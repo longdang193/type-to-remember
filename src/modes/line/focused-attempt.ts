@@ -11,6 +11,22 @@ export interface FocusedAttemptContent {
 	startOffset: number;
 }
 
+export function lineStartOffsets(chunkText: string, lines: readonly { text: string }[]): number[] | null {
+	const offsets: number[] = [];
+	let cursor = 0;
+	for (const line of lines) {
+		while (chunkText[cursor] === '\n') cursor++;
+		if (!chunkText.startsWith(line.text, cursor)) return null;
+		offsets.push(cursor);
+		cursor += line.text.length;
+	}
+	return offsets;
+}
+
+export function utf16OffsetForCodePoints(text: string, count: number): number {
+	return Array.from(text).slice(0, count).join('').length;
+}
+
 function sliceProvenance(map: ProvenanceMap, start: number, end: number, text: string): ProvenanceMap {
 	if (map.status !== 'mapped') return map;
 	const spans: ProvenanceSpan[] = [];
@@ -60,6 +76,7 @@ function sliceChunk(chunk: Chunk, start: number): Chunk {
 				text: piece.text.slice(pieceStart, pieceEnd),
 				chunkStart: chunkStart - start,
 				chunkEnd: chunkEnd - start,
+				...(chunkStart === start && pieceStart > 0 ? { focusedPrefixText: piece.text.slice(0, pieceStart) } : {}),
 				provenance: sliceProvenance(piece.provenance, pieceStart, pieceEnd, piece.text),
 			});
 		}
@@ -73,20 +90,20 @@ export function focusedAttemptContent(
 	chunks: readonly Chunk[],
 	document: readonly LineDocumentChunk[],
 	anchor: Pick<SentenceAnchor, 'ranges'>,
+	projection?: Pick<FocusedAttemptContent, 'firstChunkIndex' | 'startOffset'>,
 ): FocusedAttemptContent | null {
 	const range = anchor.ranges[0];
 	if (!range) return null;
 	const docChunk = document.find((item) => item.chunkIndex === range.chunkIndex);
-	const sourceChunk = chunks[range.chunkIndex];
 	const line = docChunk?.lines.find((item) => item.id === range.lineId);
-	if (!docChunk || !sourceChunk || !line) return null;
+	if (!docChunk || !line) return null;
 
 	let cursor = 0;
 	let lineStart = -1;
 	for (let index = 0; index <= line.lineIndex; index++) {
 		const current = docChunk.lines[index];
 		if (!current) return null;
-		const found = sourceChunk.text.indexOf(current.text, cursor);
+		const found = docChunk.chunk.text.indexOf(current.text, cursor);
 		if (found < 0) return null;
 		if (current.id === line.id) lineStart = found;
 		cursor = found + current.text.length;
@@ -95,12 +112,16 @@ export function focusedAttemptContent(
 
 	const codePointOffset = range.lineCharStart;
 	const utf16Offset = Array.from(line.text).slice(0, codePointOffset).join('').length;
-	const start = lineStart + utf16Offset;
+	const localStart = lineStart + utf16Offset;
+	const firstChunkIndex = (projection?.firstChunkIndex ?? 0) + range.chunkIndex;
+	const start = localStart + (range.chunkIndex === 0 ? (projection?.startOffset ?? 0) : 0);
+	const sourceChunk = chunks[firstChunkIndex];
+	if (!sourceChunk || sourceChunk.id !== docChunk.chunk.id) return null;
 	if (start < 0 || start >= sourceChunk.text.length) return null;
 
-	const focused = chunks.slice(range.chunkIndex).map((chunk, offset) => offset === 0 ? sliceChunk(chunk, start) : chunk);
+	const focused = chunks.slice(firstChunkIndex).map((chunk, offset) => offset === 0 ? sliceChunk(chunk, start) : chunk);
 	if (focused.length === 0 || focused[0]?.text === '') return null;
-	return { chunks: focused, firstChunkIndex: range.chunkIndex, firstChunkIsPartial: start > 0, startOffset: start };
+	return { chunks: focused, firstChunkIndex, firstChunkIsPartial: start > 0, startOffset: start };
 }
 
 /** Keep in-memory focused results tied to their original chunk occurrences and credit rules. */

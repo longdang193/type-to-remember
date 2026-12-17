@@ -261,6 +261,34 @@
 	display: inline-block;
 }
 
+/* One semantic <li> per original list item; its segments flow inline and wrap naturally across lines. */
+.ttr-doc-list > .ttr-doc-list-item {
+	padding-left: 1.4rem;
+	margin-bottom: var(--size-2-1);
+}
+
+.ttr-doc-list-item > .ttr-inline-line {
+	display: inline;
+	margin-bottom: 0;
+}
+
+.ttr-doc-list-item > .ttr-inline-line.ttr-inline-active {
+	display: inline-block;
+	max-width: 100%;
+	overflow: clip;
+	vertical-align: baseline;
+}
+
+.ttr-doc-list-item > .ttr-inline-line.ttr-inline-active .ttr-prompt {
+	display: inline-block;
+}
+
+.ttr-inline-doc .ttr-doc-list-item > .ttr-inline-line .ttr-prompt,
+.ttr-practice .ttr-inline-doc .ttr-doc-list-item > .ttr-inline-line .ttr-inline-input {
+	padding-inline: 0;
+	border-inline-width: 0;
+}
+
 .ttr-inline-leading-pending {
 	font-family: var(--font-monospace);
 	font-size: var(--ttr-line-size);
@@ -279,7 +307,7 @@
 /* Leave a subtle left gutter inside source-aware blocks while keeping prompt and input character-aligned. */
 .ttr-inline-doc .ttr-doc-block .ttr-prompt,
 .ttr-practice .ttr-inline-doc .ttr-doc-block .ttr-inline-input {
-	padding-left: 1.4rem;
+	padding-left: 1.75rem;
 }
 
 .ttr-sentence-anchor {
@@ -293,40 +321,39 @@
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn {
 	position: absolute;
 	z-index: 2;
+	top: calc(50% - 0.3em);
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 1.4rem;
-	height: 1.4rem;
-	min-width: 1.4rem;
-	min-height: 1.4rem;
+	width: 1.6rem;
+	height: 1.6rem;
+	min-width: 1.6rem;
+	min-height: 1.6rem;
 	padding: 0;
 	margin: 0;
-	border: 0;
-	border-radius: var(--radius-s);
-	background: transparent;
-	color: var(--text-muted);
-	opacity: 0.65;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 50%;
+	background: var(--background-secondary);
+	color: var(--interactive-accent);
+	opacity: 1;
+	transform: translateY(-50%);
 	cursor: pointer;
 	box-shadow: none;
 }
 
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn-gutter {
-	left: -1.6rem;
-	top: -0.35em;
+	left: -1.75rem;
 }
 
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn-inline {
-	left: -1.4rem;
-	top: -0.35em;
+	left: -1.65rem;
 }
 
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:hover,
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:focus-visible {
-	opacity: 1;
 	color: var(--text-normal);
 	background: var(--background-modifier-hover);
-	border-color: transparent;
+	border-color: var(--interactive-accent);
 }
 
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:focus-visible {
@@ -335,8 +362,8 @@
 }
 
 .ttr-sentence-btn svg {
-	width: 0.85rem;
-	height: 0.85rem;
+	width: 1.1rem;
+	height: 1.1rem;
 	pointer-events: none;
 }
 

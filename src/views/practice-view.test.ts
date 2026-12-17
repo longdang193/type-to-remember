@@ -1511,6 +1511,140 @@ describe('Source-aware Inline sentence practice markers', () => {
 		// Second duplicate sentence is now mid-line on the same segment as the first duplicate sentence.
 		expect(wideButtons[2]?.classList.contains('ttr-sentence-btn-inline')).toBe(true);
 	});
+
+	it('renders one <li> per source list item and keeps continuation segments under the same bullet', async () => {
+		const markdown = [
+			'### Main features',
+			'',
+			'- Reliable delivery through acknowledgements',
+			'- Ordered delivery through sequence numbers',
+			'- Congestion control to protect the network',
+		].join('\n');
+
+		const { view, doc, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, includeLists: true, typeHeadings: false },
+		});
+
+		const session = getActiveSession(view);
+		expect(session.snapshot().chunk?.text).toBe(
+			'Reliable delivery through acknowledgements Ordered delivery through sequence numbers Congestion control to protect the network',
+		);
+		expect(session.snapshot().lines).toEqual([
+			'Reliable delivery through acknowledgements Ordered delivery through sequence ',
+			'numbers Congestion control to protect the network',
+		]);
+
+		const listEl = root.querySelector('.ttr-doc-list');
+		expect(listEl?.tagName).toBe('UL');
+		const items = listEl?.querySelectorAll('li') ?? [];
+		expect(items).toHaveLength(3);
+
+		const itemTexts = items.map((li) =>
+			li.querySelectorAll('.ttr-char').map((c) => c.textContent).join(''),
+		);
+		expect(itemTexts).toEqual([
+			'Reliable delivery through acknowledgements ',
+			'Ordered delivery through sequence numbers ',
+			'Congestion control to protect the network',
+		]);
+
+		// Item 2 spans two typing segments, both grouped inside the second <li>.
+		const item2Segs = items[1]?.querySelectorAll('.ttr-inline-line') ?? [];
+		expect(item2Segs).toHaveLength(2);
+		expect(item2Segs[0]?.querySelectorAll('.ttr-char').map((c) => c.textContent).join('')).toBe('Ordered delivery through sequence ');
+		expect(item2Segs[1]?.querySelectorAll('.ttr-char').map((c) => c.textContent).join('')).toBe('numbers ');
+
+		// Each source list item has one gutter sentence marker; continuation segment does not get a second gutter button.
+		const listButtons = listEl?.querySelectorAll('.ttr-sentence-btn') ?? [];
+		expect(listButtons).toHaveLength(3);
+		expect(listButtons.every((btn) => btn.classList.contains('ttr-sentence-btn-gutter'))).toBe(true);
+		expect(items[1]?.querySelectorAll('.ttr-sentence-btn')).toHaveLength(1);
+
+		// Typing across the Words line boundary keeps the active input inside item 2's second segment under the same <li>.
+		const input = root.querySelector('input')!;
+		expect(items[0]?.querySelector('input')).toBe(input);
+		input.value = 'Reliable delivery through acknowledgements ';
+		input.dispatch('input');
+		expect(item2Segs[0]?.querySelector('input')).toBe(input);
+		expect(item2Segs[0]?.classList.contains('ttr-inline-active')).toBe(true);
+
+		input.value = 'Ordered delivery through sequence ';
+		input.dispatch('input');
+		expect(item2Segs[1]?.querySelector('input')).toBe(input);
+		expect(items[1]?.querySelector('input')).toBe(input);
+		expect(item2Segs[1]?.classList.contains('ttr-inline-active')).toBe(true);
+		expect(item2Segs[0]?.classList.contains('ttr-inline-done')).toBe(true);
+
+		input.value = 'num';
+		input.dispatch('input');
+		expect(item2Segs[1]?.querySelectorAll('.ttr-char').slice(0, 3).every((c) => c.classList.contains('ttr-correct'))).toBe(true);
+
+		// Complete remaining text and verify completed review also keeps 3 <li> items.
+		input.value = 'numbers ';
+		input.dispatch('input');
+		input.value = 'Congestion control to protect the network';
+		input.dispatch('input');
+		expect(session.snapshot().phase).toBe('finished');
+
+		const toggle = findButton(root, 'Review document')!;
+		toggle.click();
+		const reviewList = root.querySelector('.ttr-results')?.querySelector('.ttr-doc-list');
+		const reviewItems = reviewList?.querySelectorAll('li') ?? [];
+		expect(reviewItems).toHaveLength(3);
+		expect(reviewItems[1]?.querySelectorAll('.ttr-inline-line')).toHaveLength(2);
+		expect(reviewItems[1]?.querySelectorAll('.ttr-char').map((c) => c.textContent).join('')).toBe(
+			'Ordered delivery through sequence numbers ',
+		);
+		expect(doc.activeElement).toBe(toggle);
+	});
+
+	it('keeps one <li> per source list item across Fit width reflow and preserves sentence activation', async () => {
+		const markdown = [
+			'- First list item stays together',
+			'- Ordered delivery through sequence numbers continues under the second bullet',
+		].join('\n');
+
+		const { view, doc, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'fit', level: 1, includeLists: true },
+		});
+
+		const probe = root.querySelector('.ttr-probe')!;
+		const probeChar = probe.querySelector('span')!;
+		probe.rectHeight = 20;
+		probeChar.rectWidth = 640; // 10px per char
+		probe.clientWidthValue = 220; // ~18 cells -> splits each list item across multiple typing segments
+		(window as unknown as { requestAnimationFrame: (cb: () => void) => number }).requestAnimationFrame = (cb) => {
+			cb();
+			return 1;
+		};
+		const stage = (view as unknown as { stage: LineStage }).stage;
+		stage.scheduleRelayout();
+
+		const listEl = root.querySelector('.ttr-doc-list')!;
+		const narrowItems = listEl.querySelectorAll('li');
+		expect(narrowItems).toHaveLength(2);
+		expect(narrowItems[1]?.querySelectorAll('.ttr-inline-line').length).toBeGreaterThan(1);
+
+		// Reflow back to wide keeps the same 2 <li> elements without stale list rows.
+		probe.clientWidthValue = 1600;
+		stage.scheduleRelayout();
+		const wideItems = listEl.querySelectorAll('li');
+		expect(wideItems).toHaveLength(2);
+		expect(wideItems[1]?.querySelectorAll('.ttr-char').map((c) => c.textContent).join('')).toBe(
+			'Ordered delivery through sequence numbers continues under the second bullet',
+		);
+
+		// Sentence marker on the second list item still activates a focused attempt at item 2.
+		const item2Btn = wideItems[1]?.querySelector('.ttr-sentence-btn');
+		expect(item2Btn).not.toBeNull();
+		item2Btn!.click();
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe(
+			'Ordered delivery through sequence numbers continues under the second bullet',
+		);
+		expect(doc.activeElement).toBe(root.querySelector('input'));
+	});
 });
 
 describe('Exact-code keyboard controls', () => {
@@ -1565,6 +1699,61 @@ describe('focused sentence attempts', () => {
 		expect(doc.activeElement).toBe(root.querySelector('input'));
 		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 		expect(appended).toHaveLength(0);
+	});
+
+	it('keeps every sentence marker available when jumping forward and back before the later sentence is complete', async () => {
+		const markdown = 'First sentence. Second sentence. Third sentence. Fourth sentence. Fifth sentence.';
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const main = getActiveSession(view);
+		typeChars(main, 'First sentence. ');
+		root.querySelectorAll('.ttr-sentence-btn')[4]!.click();
+		typeChars(getActiveSession(view), 'Fifth');
+
+		const afterForwardJump = root.querySelectorAll('.ttr-sentence-btn');
+		expect(afterForwardJump).toHaveLength(5);
+		expect(root.querySelectorAll('.ttr-doc-paragraph')).toHaveLength(1);
+		afterForwardJump[1]!.click();
+
+		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Second sentence\./);
+		expect(root.querySelectorAll('.ttr-sentence-btn')).toHaveLength(5);
+		expect(root.querySelectorAll('.ttr-doc-paragraph')).toHaveLength(1);
+	});
+
+	it('restores partial input when returning to an unfinished sentence', async () => {
+		const markdown = 'First sentence. Second sentence. Third sentence. Fourth sentence. Fifth sentence.';
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]!.click();
+		typeChars(getActiveSession(view), 'Second');
+		root.querySelectorAll('.ttr-sentence-btn')[4]!.click();
+		typeChars(getActiveSession(view), 'Fifth');
+		root.querySelectorAll('.ttr-sentence-btn')[1]!.click();
+
+		expect(root.querySelector('input')?.value).toBe('Second');
+		expect(root.querySelectorAll('.ttr-sentence-btn')).toHaveLength(5);
+	});
+
+	it('keeps completed feedback and does not duplicate credit when revisiting a completed sentence', async () => {
+		const markdown = 'First sentence. Second sentence. Third sentence. Fourth sentence. Fifth sentence.';
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const firstId = root.querySelectorAll('.ttr-sentence-btn')[0]?.dataset.sentenceAnchorId;
+		typeChars(getActiveSession(view), 'First sentence. ');
+		root.querySelectorAll('.ttr-sentence-btn')[4]!.click();
+		root.querySelectorAll('.ttr-sentence-btn')[0]!.click();
+
+		const viewState = view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } };
+		expect(viewState.documentProgress.ranges.filter((range) => range.typed === 'First sentence.' && range.completed)).toHaveLength(1);
+		expect(root.querySelectorAll('.ttr-sentence-btn').map((button) => button.dataset.sentenceAnchorId)).toContain(firstId);
+		const surface = (view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
+		expect(surface[0]?.lines.flatMap((line) => line.charStates).slice(0, 15).every((state) => state === 'correct')).toBe(true);
 	});
 
 	it('keeps completed and skipped sentence ranges distinct across a jump and reopen', async () => {

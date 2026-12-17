@@ -55,6 +55,11 @@ value, completion state, and the original chunk's counters needed for summary
 and scheduling, plus one active range/sentence identity. Renderer, navigation,
 LineSession projection, and checkpoint restore all consume and update this
 record. Do not keep a second checkpoint-only or renderer-only progress model.
+Build the visible document from the original ordered chunks and source Markdown,
+not the active focused projection. A projection supplies only the active input
+position and its live typing state. Keep every eligible sentence marker
+available after forward or backward jumps; render prior partial and completed
+feedback from the canonical range record and leave skipped ranges pending.
 
 Define the user-visible transitions as follows:
 
@@ -87,10 +92,18 @@ and chunk provenance maps while preserving original source offsets and block
 ownership. Without this rebasing, the selected sentence can map onto a heading
 or earlier text in the source renderer. List blocks use the same source-aware
 input segments and sentence markers as paragraphs, rendered inside list items;
-unselected list blocks continue through the read-only Markdown renderer.
+unselected list blocks continue through the read-only Markdown renderer. Group
+segments by their original list-item piece identity and source-block occurrence
+so line layout never creates additional bullets. Typing-line boundaries may
+split an item's prompt, but its segments flow inside the same semantic `<li>`
+and wrap under that bullet.
 When a projection begins inside a paragraph, the source renderer also displays
 the omitted leading practice text in that paragraph as pending text before the
 active suffix; it must not drop the prefix.
+
+Sentence markers use a line-aligned hit target in the source block's gutter.
+The marker remains visible and pointer/keyboard accessible when its sentence
+is active; active-row text clipping must not clip the marker.
 
 ## Source mapping and recovery
 

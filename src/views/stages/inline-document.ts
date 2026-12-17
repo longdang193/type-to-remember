@@ -73,6 +73,10 @@ export interface InlineInputSegment {
 	/** Half-open Unicode code-point offsets within the parent LineDocumentLine. */
 	charStart: number;
 	charEnd: number;
+	/** Source piece identity when backed by extracted pieces (omitted for whole-chunk legacy provenance). */
+	pieceId?: string;
+	/** 0-based source block occurrence when block ownership is known. */
+	blockOccurrence?: number;
 	slices: InlineTextSlice[];
 	trailingGap?: InlineExcludedGap;
 	hardBreakAfter?: boolean;
@@ -934,7 +938,7 @@ function ensureSegments(block: InlineSourceBlock): InlineInputSegment[] {
 function leadingPracticeText(block: InlineParagraphBlock): string | undefined {
 	const first = block.segments
 		.flatMap((segment) => segment.slices)
-		.find((slice) => !slice.synthetic && !slice.coarseOnly && slice.sourceStart !== undefined);
+		.find((slice) => !slice.synthetic && slice.sourceStart !== undefined);
 	if (!first?.sourceStart || first.sourceStart <= block.sourceStart) return undefined;
 	const sourceEnd = Math.min(first.sourceStart, block.sourceEnd);
 	const prefix = simplifyInline(block.rawMarkdown.slice(0, sourceEnd - block.sourceStart), { math: false });
@@ -1144,6 +1148,7 @@ export function buildInlineDocument(
 						);
 						let currentSeg: InlineInputSegment | null = null;
 						let currentBlock: InlineSourceBlock | null = null;
+						let currentBlockOccurrence: number | undefined;
 						let prevNonSyntheticSpan: ProvenanceSpan | null = null;
 
 						const finalizeSeg = (): void => {
@@ -1152,6 +1157,7 @@ export function buildInlineDocument(
 								lineSegments.push(currentSeg);
 							}
 							currentSeg = null;
+							currentBlockOccurrence = undefined;
 						};
 
 						for (const span of overlapping) {
@@ -1187,10 +1193,17 @@ export function buildInlineDocument(
 								}
 							}
 
-							if (currentBlock !== targetBlock) {
+							const splitsListItem =
+								targetBlock.kind === 'list' &&
+								!span.synthetic &&
+								currentBlock === targetBlock &&
+								currentBlockOccurrence !== undefined &&
+								span.block.occurrence !== currentBlockOccurrence;
+							if (currentBlock !== targetBlock || splitsListItem) {
 								finalizeSeg();
 								currentBlock = targetBlock;
 							}
+							if (!span.synthetic) currentBlockOccurrence = span.block.occurrence;
 							if (!currentSeg) {
 								currentSeg = {
 									key: `${line.id}:${segOrdinal++}`,
@@ -1199,6 +1212,8 @@ export function buildInlineDocument(
 									lineIndex: line.lineIndex,
 									charStart,
 									charEnd,
+									pieceId: entry.useSpanTarget ? undefined : piece.pieceId,
+									blockOccurrence: span.synthetic ? (currentBlockOccurrence ?? piece.sourceBlock?.occurrence) : span.block.occurrence,
 									slices: [],
 								};
 							}
@@ -1360,6 +1375,9 @@ export function buildInlineDocument(
 							// Tier 2: Known coarse block ownership, incomplete fine provenance.
 							lastTargetSourceBlock = targetBlock;
 							recordBlockOrder(targetBlock, piece, piece.sourceBlock.occurrence);
+			if (targetBlock.kind === 'paragraph' && piece.focusedPrefixText) {
+				targetBlock.leadingText = piece.focusedPrefixText.trimEnd();
+			}
 							targetBlock.reducedFidelity = true;
 							if (targetBlock.kind === 'code' && piece.sourceBlock.codeMode) {
 								targetBlock.codeMode = piece.sourceBlock.codeMode;
@@ -1410,6 +1428,8 @@ export function buildInlineDocument(
 								lineIndex: line.lineIndex,
 								charStart: tCharStart,
 								charEnd: tCharEnd,
+								pieceId: entry.useSpanTarget ? undefined : piece.pieceId,
+								blockOccurrence: piece.sourceBlock.occurrence,
 								slices,
 							};
 							ensureSegments(targetBlock).push(seg);
@@ -1453,6 +1473,7 @@ export function buildInlineDocument(
 								lineIndex: line.lineIndex,
 								charStart: tCharStart,
 								charEnd: tCharEnd,
+								pieceId: entry.useSpanTarget ? undefined : piece.pieceId,
 								slices,
 							};
 							fb.segments.push(seg);
@@ -1483,7 +1504,7 @@ export function buildInlineDocument(
 		// Finalize anchors & markers on mapped source blocks.
 		for (const block of blocks) {
 			if (block.kind === 'paragraph' && block.segments.length > 0) {
-				block.leadingText = leadingPracticeText(block);
+				block.leadingText ??= leadingPracticeText(block);
 			}
 			if ((block.kind === 'heading' || block.kind === 'paragraph') && block.segments.length > 0) {
 				const anchorSegments: Array<{

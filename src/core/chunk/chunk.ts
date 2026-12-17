@@ -18,6 +18,8 @@ export interface ChunkPiece {
 	/** Half-open UTF-16 offsets inside the owning `Chunk.text`. */
 	chunkStart: number;
 	chunkEnd: number;
+	/** Canonical practice-text prefix before a focused sentence when exact source mapping is unavailable. */
+	focusedPrefixText?: string;
 	sourceBlock?: CoarseSourceBlock;
 	provenance: ProvenanceMap;
 }

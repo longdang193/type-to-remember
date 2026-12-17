@@ -100,6 +100,62 @@ describe('focused sentence attempts', () => {
 		expect(content?.chunks.map((item) => item.id)).toEqual([first.id, second.id]);
 	});
 
+	it('resolves successive projected jumps to canonical chunk occurrences after reflow', () => {
+		const originals = [
+			chunk('Opening. Repeated sentence.', 0),
+			chunk('Repeated sentence. Chapter two.', 1),
+			chunk('Repeated sentence. Chapter three.', 2),
+			chunk('Target sentence. Final line.', 3),
+		];
+		const firstDoc: LineDocumentChunk[] = originals.map((item, index) => ({
+			chunk: item,
+			chunkIndex: index,
+			lines: [line(item.text, index)],
+		}));
+		const firstProjection = focusedAttemptContent(originals, firstDoc, anchor('Repeated sentence.', 0, originals[0]!.text, 9));
+		expect(firstProjection?.firstChunkIndex).toBe(0);
+		if (!firstProjection) return;
+
+		const firstReflow: LineDocumentChunk[] = firstProjection.chunks.map((item, index) => ({
+			chunk: item,
+			chunkIndex: index,
+			lines: index === 2
+				? [
+					{ ...line('Repeated sentence.', index), id: `${index}:0`, lineIndex: 0 },
+					{ ...line('Chapter three.', index), id: `${index}:1`, lineIndex: 1 },
+				]
+				: [line(item.text, index)],
+		}));
+		const secondJump = focusedAttemptContent(
+			originals,
+			firstReflow,
+			anchor('Repeated sentence.', 2, 'Repeated sentence.', 0, 0, '2:0'),
+			firstProjection,
+		);
+		expect(secondJump?.firstChunkIndex).toBe(2);
+		expect(secondJump?.chunks[0]?.text).toBe('Repeated sentence. Chapter three.');
+		if (!secondJump) return;
+
+		const secondReflow: LineDocumentChunk[] = secondJump.chunks.map((item, index) => ({
+			chunk: item,
+			chunkIndex: index,
+			lines: index === 1
+				? [
+					{ ...line('Target sentence.', index), id: `${index}:0`, lineIndex: 0 },
+					{ ...line('Final line.', index), id: `${index}:1`, lineIndex: 1 },
+				]
+				: [line(item.text, index)],
+		}));
+		const thirdJump = focusedAttemptContent(
+			originals,
+			secondReflow,
+			anchor('Target sentence.', 1, 'Target sentence.', 0, 0, '1:0'),
+			secondJump,
+		);
+		expect(thirdJump?.firstChunkIndex).toBe(3);
+		expect(thirdJump?.chunks[0]?.text).toBe('Target sentence. Final line.');
+	});
+
 	it('omits earlier selected chunks so skipped content stays pending without result credit', () => {
 		const earlier = chunk('Skipped prior text.', 0);
 		const selected = chunk('Begin. Continue.', 1);
