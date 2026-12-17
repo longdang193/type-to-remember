@@ -1,6 +1,6 @@
 import { PluginSettingTab } from 'obsidian';
 import type { App, Plugin, SettingDefinitionItem } from 'obsidian';
-import { INPUT_POSITION_LABELS, PRESET_IDS, SPACE_MARKER_LABELS, STYLE_LABELS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
+import { PRESET_IDS, SPACE_MARKER_LABELS, STYLE_LABELS, isPropertyName, parseDayStart, presetLabel } from '../core/settings';
 import { MAX_RANDOM_CHUNKS, RANDOM_MODE_LABELS } from '../core/random/types';
 import type { PluginSettings } from '../core/settings';
 import type { SettingsStore } from '../storage/settings-store';
@@ -46,12 +46,6 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 						name: 'Default session length',
 						desc: 'How long a new practice session lasts. Word limits end at the end of a line. The options bar changes this too.',
 						control: { type: 'dropdown', key: 'preset', options: PRESET_OPTIONS },
-					},
-					{
-						name: 'Typing line position',
-						desc: 'Line style only. Type inline in the text, directly under the active prompt line, or below all the prompt lines.',
-						visible: () => this.store.get().typingStyle === 'lines',
-						control: { type: 'dropdown', key: 'inputPosition', options: INPUT_POSITION_LABELS },
 					},
 					{
 						name: 'Default width',

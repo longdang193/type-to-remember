@@ -25,10 +25,12 @@ export interface StageHost {
 	activeCanonicalPosition?(): { chunkIndex: number; offset: number } | null;
 	/** Render read-only Markdown using Obsidian's native renderer and note context. */
 	renderMarkdown?(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
-	/** Notify the host when Inline Copy falls back to Under layout for the current note. */
+	/** Notify the host when source-aware Inline mapping needs a local Inline text view. */
 	onInlineFallback?(reason: string): void;
 	/** Activate the exact sentence occurrence, including a piece-local fallback anchor. */
 	onActivateSentence?(anchor: InlineDocumentAnchor): void;
+	/** Accepted document progress is authoritative for completed marker state. */
+	isSentenceComplete?(anchor: InlineDocumentAnchor): boolean;
 	/** Speed of the race's pace marker, in words per minute. */
 	pace(): number;
 	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */

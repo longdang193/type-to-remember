@@ -5,7 +5,7 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 ## Comparison
 | | Inline (Monkeytype) | Line-by-line (TypingTest "Normal") | Chat / bottom input |
 |---|---|---|---|
-| Input capture | Hidden input, global listener while view focused | One real input per line | One text box |
+| Input capture | Hidden input, global listener while view focused | One mounted real input over the Inline prompt | One text box |
 | Matching unit | Character | Character within line, then line | Word, then whole chunk |
 | Backspace | Current word only (configurable) | Free within current line | Free until submit |
 | Judged when | Every keystroke | Every keystroke, line locks on completion | On submit |
@@ -18,10 +18,10 @@ The three modes have **genuinely different core logic**. They share the chunk-in
 - A chunk is broken into display lines of 5–8 words (by word count, never by pane width). Single long tokens (URLs) get their own line.
 - The space where a line breaks belongs to the line before it: it is shown as a dot at the line's right end and is typed (owner decision, Phase 6 review). A newline is not typed, and the last line of a chunk has no trailing space. A word counts when its last letter is typed.
 - Line length: lines fill the pane by default and re-flow when it resizes (see 06); the typing line stays exactly as wide as the active prompt line. A word-limit preset ends at the exact word, even mid-line.
-- Visible window: one finished line, the active line and four upcoming lines (owner decision; the first draft said 3–4 lines). Upcoming lines fade with distance. The typing line sits directly beneath the active prompt line by default, or in one place below all the prompt lines (setting `inputPosition`, also a chip in the bar's gear panel; owner request). Changing it never restarts a session. Completed lines collapse upward.
+- The prompt and typing input share one Inline surface. Sentence markers navigate to pending content; completed markers are disabled. The input and document stay mounted while the sentence changes.
 - Prompt in muted grey. Every space in the prompt is drawn as a centre dot (·), over a real space. Characters you have typed correctly turn the normal text colour; a wrong character, or a wrong space (its dot), turns the error colour. There is no background box or underline (owner decision, Phase 3 review). The input line is exactly as wide as the prompt line and uses the same font and padding, so typed characters sit under the prompt characters. A caret on the active input.
 - Line completes when its character count is reached (and, if "block on error" is set, only when all characters match).
-- A line locks automatically when its length is reached (and every character matches, if "block on error" is on). There is no early skip. Esc pauses. Tab restarts the chunk. Settings control these bindings.
+- A line locks automatically when its length is reached (and every character matches, if "block on error" is on). Esc pauses. Tab moves to the next unfinished sentence; Shift+Tab moves to the previous. Use the explicit Restart chunk control to clear the active chunk.
 - Timer: starts on first keystroke. Presets: time (15/30/60/120 s), words (25/50/100), none. When time ends, session ends mid-chunk and records partial progress.
 - At level 2 (Fade) finished lines are hidden and letters typed correctly fade (mistakes stay visible); at level 3 (Hint) the prompt shows only the first letter of each word, the rest as underscores of the same width, while the input line is blank (owner approved in Phase 6).
 

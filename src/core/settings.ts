@@ -28,13 +28,11 @@ export type CodeBlockChoice = 'exact' | 'comments';
 /** How the prompt is cut into lines: to fill the window width, or a few words per line. */
 export type LineWidthMode = 'fit' | 'words';
 
-/** Where you type in line style: inline in the prompt, directly under the active line, or below all lines. */
-export const INPUT_POSITIONS = ['inline', 'under', 'below'] as const;
+/** Where you type in line style: inline in the prompt. */
+export const INPUT_POSITIONS = ['inline'] as const;
 export type InputPosition = (typeof INPUT_POSITIONS)[number];
-export const INPUT_POSITION_LABELS: Record<InputPosition, string> = {
+export const INPUT_POSITION_LABELS: Record<(typeof INPUT_POSITIONS)[number], string> = {
 	inline: 'Inline',
-	under: 'Under the active line',
-	below: 'Below all lines',
 };
 
 export const HEATMAP_RANGES = [3, 6, 12] as const;

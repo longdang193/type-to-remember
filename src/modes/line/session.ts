@@ -9,7 +9,7 @@ import type {
 } from '../../core/checkpoint';
 import { syntheticStructuralJoinOffsets } from '../../core/chunk/chunk';
 import { layoutLines, layoutLiteralLines, lineCells } from '../../core/chunk/lines';
-import { charsMatch, evaluateLine } from '../../core/match/match';
+import { alignOptionalPunctuation, charsMatch, evaluateLine } from '../../core/match/match';
 import type { CharState } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { createKeyRecorder } from '../../core/keys/keystats';
@@ -74,6 +74,9 @@ export interface LineSnapshot extends TypingSnapshot {
 	lineIndex: number;
 	/** Text typed on the active line. */
 	typed: string;
+	/** Raw characters in the active input, excluding automatically consumed source punctuation. */
+	inputValue: string;
+	autoConsumedOffsets: number[];
 }
 
 export interface LineDocumentLine {
@@ -84,6 +87,8 @@ export interface LineDocumentLine {
 	text: string;
 	status: 'completed' | 'active' | 'pending';
 	typed: string;
+	inputValue?: string;
+	autoConsumedOffsets?: number[];
 	cursor: number;
 	charStates: CharState[];
 }
@@ -123,6 +128,8 @@ interface ChunkRun {
 	starts: number[];
 	lineIndex: number;
 	typed: string[];
+	inputValue: string;
+	autoConsumedOffsets: number[];
 	lockedChars: number;
 	lockedCorrect: number;
 	lockedWords: number;
@@ -161,11 +168,17 @@ function countSegmentProgress(
 	match: MatchOptions,
 ): { nonSyntheticCount: number; nonSyntheticCorrect: number; mask: boolean[] } {
 	const mask = syntheticMaskForText(r, lineStart, lineText);
-	const states = evaluateLine(lineText, typedText, match);
+	const effectiveMatch = matchForRun(r, match);
+	const typedChars = Array.from(typedText);
+	const states = Array.from(lineText, (want, index): CharState => {
+		const actual = typedChars[index];
+		return actual === undefined ? 'pending' : charsMatch(want, actual, effectiveMatch) ? 'correct' : 'wrong';
+	});
 	let nonSyntheticCount = 0;
 	let nonSyntheticCorrect = 0;
 	for (let i = 0; i < states.length; i++) {
-		if (mask[i]) continue;
+		const absoluteOffset = (lineStart ?? 0) + Array.from(lineText).slice(0, i).join('').length;
+		if (mask[i] || r.autoConsumedOffsets.includes(absoluteOffset)) continue;
 		nonSyntheticCount += 1;
 		if (states[i] === 'correct') nonSyntheticCorrect += 1;
 	}
@@ -175,6 +188,10 @@ function countSegmentProgress(
 function isExactCodeChunk(chunk: Chunk): boolean {
 	const pieces = (chunk as Chunk & { pieces?: { sourceBlock?: { codeMode?: string } }[] }).pieces;
 	return pieces?.some((piece) => piece.sourceBlock?.codeMode === 'exact') ?? false;
+}
+
+function matchForRun(r: ChunkRun, match: MatchOptions): MatchOptions {
+	return r.exactCode && !match.punctuationStrict ? { ...match, punctuationStrict: true } : match;
 }
 
 function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout: LineLayout, match: MatchOptions): ChunkRun {
@@ -188,6 +205,8 @@ function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout:
 		starts: laid.map((line) => line.start),
 		lineIndex: 0,
 		typed: [],
+		inputValue: '',
+		autoConsumedOffsets: [],
 		lockedChars: 0,
 		lockedCorrect: 0,
 		lockedWords: 0,
@@ -208,7 +227,9 @@ function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout:
 		status: 'pending',
 		typed: '',
 		cursor: 0,
-		charStates: evaluateLine(text, '', match),
+		charStates: evaluateLine(text, '', exactCode && !match.punctuationStrict ? { ...match, punctuationStrict: true } : match),
+		inputValue: '',
+		autoConsumedOffsets: [],
 	}));
 	return run;
 }
@@ -264,26 +285,28 @@ function parseIsoOffsetMinutes(iso: string): number | null {
 	return sign * (Number(match[2]) * 60 + Number(match[3]));
 }
 
-function typedAndOffsetForRun(r: ChunkRun, isDone: boolean, isActive: boolean): { typed: string; offset: number } {
-	if (!isDone && !isActive) return { typed: '', offset: 0 };
+function typedAndOffsetForRun(r: ChunkRun, isDone: boolean, isActive: boolean): { typed: string; offset: number; autoConsumedOffsets: number[] } {
+	if (!isDone && !isActive) return { typed: '', offset: 0, autoConsumedOffsets: [] };
 	const limit = isDone ? r.lines.length - 1 : r.lineIndex;
 	let out = '';
 	let posInChunk = 0;
+		const autoConsumedOffsets: number[] = [];
 	for (let i = 0; i <= limit; i++) {
 		const lineText = r.lines[i];
 		const lineStart = r.starts[i];
 		if (lineText === undefined || lineStart === undefined) break;
 		if (lineStart > posInChunk) out += r.chunk.text.slice(posInChunk, lineStart);
 		const lineTyped = i < r.lineIndex || isDone ? (r.presentation[i]?.typed ?? '') : r.typed.join('');
+		autoConsumedOffsets.push(...(r.presentation[i]?.autoConsumedOffsets ?? []));
 		const typedCpLen = Array.from(lineTyped).length;
 		out += lineTyped;
 		posInChunk = lineStart + Array.from(lineText).slice(0, typedCpLen).join('').length;
 	}
 	if (out.length > r.chunk.text.length) out = out.slice(0, r.chunk.text.length);
-	return { typed: out, offset: Math.min(posInChunk, r.chunk.text.length) };
+	return { typed: out, offset: Math.min(posInChunk, r.chunk.text.length), autoConsumedOffsets };
 }
 
-function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, match: MatchOptions, activeLineIndex?: number): void {
+function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, match: MatchOptions, activeLineIndex?: number, autoOffsets: number[] = []): void {
 	const typedChars = Array.from(typedText.normalize('NFC'));
 	let cursorCp = 0;
 	let prevEndUtf16 = 0;
@@ -298,7 +321,18 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 		const lineCpLen = expectedChars.length;
 		const sliceCp = typedChars.slice(cursorCp, cursorCp + lineCpLen);
 		const sliceStr = sliceCp.join('');
-		const states = evaluateLine(lineText, sliceStr, match);
+		const autoForLine = autoOffsets.filter((offset) => offset >= lineStart && offset < lineStart + lineText.length);
+		r.autoConsumedOffsets = autoForLine;
+		const syntheticMask = syntheticMaskForText(r, lineStart, lineText);
+		const rawChars = Array.from(sliceStr);
+		const rawInput: string[] = [];
+		let sourceOffset = lineStart;
+		for (let rawIndex = 0; rawIndex < rawChars.length; rawIndex++) {
+			const ch = rawChars[rawIndex] ?? '';
+			if (!autoForLine.includes(sourceOffset) && !syntheticMask[rawIndex]) rawInput.push(ch);
+		sourceOffset += expectedChars[rawIndex]?.length ?? ch.length;
+		}
+		const states = evaluateLine(lineText, rawInput.join(''), matchForRun(r, match));
 		const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, lineStart, lineText, sliceStr, match);
 		cursorCp += sliceCp.length;
 		prevEndUtf16 = lineStart + lineText.length;
@@ -316,6 +350,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 			r.lockedWords += countWords(lineText);
 			r.lineIndex = r.lines.length;
 			r.typed = [];
+				r.inputValue = '';
+				r.autoConsumedOffsets = [];
 			continue;
 		}
 
@@ -327,6 +363,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 			if (row) {
 				row.status = 'completed';
 				row.typed = sliceStr;
+				row.inputValue = rawInput.join('');
+				row.autoConsumedOffsets = autoForLine;
 				row.cursor = sliceStr.length;
 				row.charStates = states;
 			}
@@ -363,6 +401,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 					typed: '',
 					cursor: 0,
 					charStates: evaluateLine(text, '', match),
+					inputValue: '',
+					autoConsumedOffsets: [],
 				};
 			});
 			r.lineIndex = i;
@@ -372,6 +412,13 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 
 		r.lineIndex = i;
 		r.typed = sliceCp;
+			r.inputValue = rawInput.join('');
+			r.autoConsumedOffsets = autoForLine;
+			const activeRow = r.presentation[i];
+			if (activeRow) {
+				activeRow.inputValue = r.inputValue;
+				activeRow.autoConsumedOffsets = autoForLine;
+			}
 		return;
 	}
 }
@@ -422,7 +469,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const activeLineIndex = r.exactCode && restore.position.chunkIndex === i
 				? r.starts.reduce((found, start, lineIndex) => start <= restore.position.characterOffset ? lineIndex : found, 0)
 				: undefined;
-			applyRestoredEntry(r, entry.typed, entry.completed, config.match, activeLineIndex);
+			applyRestoredEntry(r, entry.typed, entry.completed, config.match, activeLineIndex, entry.autoConsumedOffsets);
 			if (entry.completed) {
 				done.push(r);
 			} else if (!run) {
@@ -510,8 +557,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		if (!line) return;
 		line.status = 'active';
 		line.typed = r.typed.join('');
+		line.inputValue = r.inputValue;
+		line.autoConsumedOffsets = r.autoConsumedOffsets.slice();
 		line.cursor = line.typed.length;
-		line.charStates = evaluateLine(line.text, line.typed, config.match);
+		line.charStates = evaluateLine(line.text, line.inputValue ?? '', matchForRun(r, config.match));
 	};
 	if (run) refreshActivePresentation(run);
 
@@ -564,14 +613,18 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		if (presented) {
 			presented.status = 'completed';
 			presented.typed = r.typed.join('');
+			presented.inputValue = r.inputValue;
+			presented.autoConsumedOffsets = r.autoConsumedOffsets.slice();
 			presented.cursor = presented.typed.length;
-			presented.charStates = evaluateLine(line, presented.typed, config.match);
+			presented.charStates = evaluateLine(line, presented.inputValue ?? '', matchForRun(r, config.match));
 		}
 		r.lockedChars += totalChars ?? countSegmentProgress(r, r.starts[r.lineIndex], line, presented?.typed ?? r.typed.join(''), config.match).nonSyntheticCount;
 		r.lockedCorrect += correctChars;
 		r.lockedWords += countWords(line);
 		r.lineIndex += 1;
 		r.typed = [];
+		r.autoConsumedOffsets = [];
+		r.inputValue = '';
 		refreshActivePresentation(r);
 		if (r.lineIndex < r.lines.length) return;
 		completeChunk(r);
@@ -587,6 +640,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	const reflowActiveLine = (r: ChunkRun, to: LineLayout): boolean => {
 		const from = r.starts[r.lineIndex] ?? 0;
 		const rest = layoutLines(r.chunk.text.slice(from), to).map((line) => ({ text: line.text, start: line.start + from }));
+		const previousAutoConsumedOffsets = r.autoConsumedOffsets.slice();
 		let typedChars = r.typed.slice();
 		const locks: { text: string; typed: string; correct: number; length: number }[] = [];
 		let index = 0;
@@ -610,10 +664,24 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const completedCount = r.lineIndex;
 		r.lines = [...r.lines.slice(0, completedCount), ...rest.map((line) => line.text)];
 		r.starts = [...r.starts.slice(0, completedCount), ...rest.map((line) => line.start)];
+		const rawForLine = (line: string, start: number, value: string): { inputValue: string; autoConsumedOffsets: number[] } => {
+			const lineAuto = previousAutoConsumedOffsets.filter((offset) => offset >= start && offset < start + line.length);
+			const syntheticMask = syntheticMaskForText(r, start, line);
+			const chars = Array.from(value);
+			let offset = start;
+			const raw: string[] = [];
+			for (let index = 0; index < chars.length; index++) {
+				const character = chars[index] ?? '';
+				if (!lineAuto.includes(offset) && !syntheticMask[index]) raw.push(character);
+				offset += character.length;
+			}
+			return { inputValue: raw.join(''), autoConsumedOffsets: lineAuto };
+		};
 		const replacement = rest.map((line, index): LineDocumentLine => {
 			const locked = locks[index];
 			const isActive = index === locks.length;
 			const value = locked?.typed ?? (isActive ? typedChars.join('') : '');
+			const raw = rawForLine(line.text, line.start, value);
 			return {
 				id: `${r.chunkIndex}:${completedCount + index}`,
 				chunkIndex: r.chunkIndex,
@@ -621,6 +689,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				text: line.text,
 				status: locked ? 'completed' : isActive ? 'active' : 'pending',
 				typed: value,
+				inputValue: raw.inputValue,
+				autoConsumedOffsets: raw.autoConsumedOffsets,
 				cursor: value.length,
 				charStates: evaluateLine(line.text, value, config.match),
 			};
@@ -628,6 +698,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		r.presentation.splice(completedCount, r.presentation.length - completedCount, ...replacement);
 		r.lineIndex += locks.length;
 		r.typed = typedChars;
+		const activeLine = rest[locks.length];
+		const activeRaw = activeLine ? rawForLine(activeLine.text, activeLine.start, typedChars.join('')) : null;
+		r.inputValue = activeRaw?.inputValue ?? '';
+		r.autoConsumedOffsets = activeRaw?.autoConsumedOffsets ?? [];
 		refreshActivePresentation(r);
 		if (r.lineIndex >= r.lines.length) completeChunk(r);
 		return true;
@@ -656,38 +730,45 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		if (line === undefined) return;
 		const expected = Array.from(line);
 		const mask = syntheticMaskForText(r, r.starts[r.lineIndex], line);
-		const next = Array.from(value.normalize('NFC')).slice(0, expected.length);
-		const prev = r.typed;
+		const nextInput = Array.from(value.normalize('NFC')).join('');
+		const prevInput = r.inputValue;
+		let sourceUtf16 = 0;
+		const syntheticOffsets: number[] = [];
+		for (let index = 0; index < mask.length; index++) {
+			if (mask[index]) syntheticOffsets.push(sourceUtf16);
+			sourceUtf16 += expected[index]?.length ?? 0;
+		}
+		const aligned = r.exactCode
+			? { typed: Array.from(nextInput).slice(0, expected.length).join(''), autoConsumedOffsets: [], matchedInput: Array.from(nextInput).slice(0, expected.length), syntheticInputOffsets: [] }
+			: alignOptionalPunctuation(line, nextInput, config.match, syntheticOffsets);
+		const next = Array.from(aligned.typed).slice(0, expected.length);
+		const consumedSyntheticInput = new Set(aligned.syntheticInputOffsets);
+		const storedInput = Array.from(nextInput).filter((_character, index) => !consumedSyntheticInput.has(index)).join('');
 
-		const isExtension = next.length > prev.length && prev.every((ch, i) => ch === next[i]);
-		const isTruncation = next.length < prev.length && next.every((ch, i) => ch === prev[i]);
+		const isExtension = storedInput.length > prevInput.length && prevInput === storedInput.slice(0, prevInput.length);
+		const isTruncation = storedInput.length < prevInput.length && storedInput === prevInput.slice(0, storedInput.length);
 		if (isTruncation) {
 			if (config.match.backspace || config.match.stopOnError) {
 				r.typed = next;
+				r.inputValue = storedInput;
+				r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => (r.starts[r.lineIndex] ?? 0) + offset);
 				refreshActivePresentation(r);
 			}
 			return;
 		}
 		if (!isExtension) return;
 
-		const resultTyped = prev.slice();
-		let linePos = prev.length;
-		let typedPos = prev.length;
-		let typedActivity = false;
-
-		while (typedPos < next.length && linePos < expected.length) {
-			if (mask[linePos]) {
-				const sep = expected[linePos] ?? '';
-				resultTyped.push(sep);
-				if (next[typedPos] === sep) typedPos += 1;
-				linePos += 1;
-				continue;
-			}
+		const resultTyped = next;
+		const previousAlignedCount = r.exactCode
+			? Array.from(prevInput).length
+			: alignOptionalPunctuation(line, prevInput, config.match, syntheticOffsets).matchedInput.filter((ch) => ch !== '').length;
+		const newMatches = aligned.matchedInput.map((ch, index) => ({ ch, index }))
+			.filter(({ ch }) => ch !== '').slice(previousAlignedCount);
+		for (const { ch: got, index: linePos } of newMatches) {
 			const want = expected[linePos] ?? '';
-			const got = next[typedPos] ?? '';
+			if (mask[linePos]) continue;
 			r.keystrokes += 1;
-			typedActivity = true;
-			const ok = charsMatch(want, got, config.match);
+			const ok = charsMatch(want, got, matchForRun(r, config.match));
 			keys.record(want, ok, deps.now());
 			if (ok) {
 				r.correct += 1;
@@ -696,20 +777,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				const word = wordAt(expected, linePos);
 				if (word !== '') r.mistakes.set(word, (r.mistakes.get(word) ?? 0) + 1);
 			}
-			resultTyped.push(got);
-			linePos += 1;
-			typedPos += 1;
 		}
-
-		// Automatically advance across any synthetic structural separator immediately following typed input.
-		if (typedActivity || resultTyped.length > prev.length) {
-			while (linePos < expected.length && mask[linePos]) {
-				resultTyped.push(expected[linePos] ?? '');
-				linePos += 1;
-			}
-		}
-
 		r.typed = resultTyped;
+		r.inputValue = storedInput;
+		r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => (r.starts[r.lineIndex] ?? 0) + offset);
 		refreshActivePresentation(r);
 
 		if (r.typed.length === expected.length) {
@@ -735,6 +806,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			lines: current?.lines ?? [],
 			lineIndex: current?.lineIndex ?? 0,
 			typed: current?.typed.join('') ?? '',
+			inputValue: current?.inputValue ?? '',
+			autoConsumedOffsets: current?.autoConsumedOffsets.slice() ?? [],
 			activeSeconds: seconds,
 			netWpm: netWpm(t.correctChars, seconds),
 			rawWpm: rawWpm(t.chars, seconds),
@@ -865,6 +938,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					typed: '',
 					cursor: 0,
 					charStates: evaluateLine(text, '', config.match),
+					inputValue: '',
+					autoConsumedOffsets: [],
 				})));
 			}
 			if (r.exactCode) return;
@@ -893,6 +968,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				typed: '',
 				cursor: 0,
 				charStates: evaluateLine(line.text, '', config.match),
+				inputValue: '',
+				autoConsumedOffsets: [],
 			}));
 			r.presentation.splice(keep, r.presentation.length - keep, ...replacement);
 			refreshActivePresentation(r);
@@ -912,12 +989,13 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const characters: CheckpointCharacterState[] = runs.map((r) => {
 				const isDone = done.includes(r);
 				const isActive = r === run;
-				const { typed: typedStr, offset } = typedAndOffsetForRun(r, isDone, isActive);
+				const { typed: typedStr, offset, autoConsumedOffsets } = typedAndOffsetForRun(r, isDone, isActive);
 				if (isActive) activeOffset = offset;
 				return {
 					chunkId: r.chunk.id,
 					text: r.chunk.text,
 					typed: typedStr,
+					autoConsumedOffsets,
 					completed: isDone,
 					metrics: {
 						keystrokes: r.keystrokes,

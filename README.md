@@ -28,7 +28,7 @@ Or install it with [BRAT](https://github.com/TfTHacker/obsidian42-brat) using `j
 1. Open a note and run **Start on current note** from the command palette (or use the note's three-dot menu and choose **Type to remember**).
 2. Pick a length and what to include (headings, lists, quotes, tables, callouts, code) in the options bar.
 3. Type the grey text. The timer starts on your first keystroke. Spaces are shown as a dot.
-4. **Esc** pauses and **Tab** restarts the current chunk. At the end you see your net and raw WPM, accuracy and the words you mistyped.
+4. **Esc** pauses. **Tab** moves to the next unfinished sentence and **Shift+Tab** to the previous one; use **Restart chunk** to clear the active chunk. At the end you see your net and raw WPM, accuracy and the words you mistyped.
 
 ![The options bar](docs/images/options.png)
 

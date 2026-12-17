@@ -1,7 +1,7 @@
 import { labelBy } from './a11y';
 import { setIcon } from 'obsidian';
 import { LEVEL_LABELS, LINE_LEVELS, PRESET_IDS, STYLE_LABELS, TYPING_STYLES, presetLabel } from '../core/settings';
-import type { InputPosition, PluginSettings } from '../core/settings';
+import type { PluginSettings } from '../core/settings';
 
 type BooleanKey = {
 	[K in keyof PluginSettings]: PluginSettings[K] extends boolean ? K : never;
@@ -150,25 +150,7 @@ export class SessionBar {
 					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
 				})),
 			);
-			// Layout choices stay available while typing and do not restart the session. Only the options a style
-			// actually uses are shown: the typing line position belongs to the line style alone.
-			if (settings.typingStyle === 'lines') {
-				const positions: readonly { label: string; value: InputPosition }[] = [
-					{ label: 'Inline', value: 'inline' },
-					{ label: 'Under line', value: 'under' },
-					{ label: 'Below all', value: 'below' },
-				];
-				this.renderChips(
-					panel,
-					'Typing line',
-					positions.map(({ label, value }) => ({
-						label,
-						active: settings.inputPosition === value,
-						onClick: () => this.handlers.onChange({ inputPosition: value }),
-					})),
-					true,
-				);
-			}
+			// Layout choices stay available while typing and do not restart the session.
 			// Width applies to every style: the whole pane, or a narrow reading column (in the line style, also lines of a few words).
 			this.renderChips(
 				panel,

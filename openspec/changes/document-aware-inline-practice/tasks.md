@@ -17,8 +17,9 @@
 - [x] Emit coarse source-block ownership before simplification, paragraph
   splitting, and chunk merging, alongside stable practice-piece IDs and
   extraction order; retain them through those transformations.
-- [x] Preserve eligible code in its source block for Skip, Exact, and Comments
-  settings; implement literal whitespace layout and the four-space Tab rule.
+- [ ] Preserve eligible code in its source block for Skip, Exact, and Comments
+  settings; implement literal whitespace layout and sentence-navigation Tab
+  behavior while retaining the four-space tab representation.
 - [x] Define code Enter, empty-line, line-completion, and restart behavior;
   add an accessible Restart chunk control in Exact mode; verify the note
   source remains unchanged.
@@ -99,8 +100,8 @@
 - [x] Run targeted automated checks and a short Obsidian smoke check for
   document structure and navigation; no new browser-testing infrastructure or
   comprehensive theme matrix.
-- [x] Preserve existing Copy, Fade, Hint, Under, Below, matching, chunk
-  identity, scheduling, and session-summary behavior.
+- [ ] Preserve Copy, Fade, Hint, matching, chunk identity, scheduling, and
+  session-summary behavior; normalize Under/Below Line positions to Inline.
 
 Phases indicate delivery order, not runtime stages or approval gates. The hover
 correction and Unicode validation can proceed independently of document and
@@ -147,10 +148,10 @@ static-analysis findings; verify the user-visible outcomes in Obsidian.
 
 ### P2 — Reduce navigation churn
 
-- [ ] Retain the mounted document and input during sentence navigation where
-  practical, avoiding unnecessary Markdown rerendering, focus loss, and scroll
-  changes. Keep this secondary to correct caret placement, immediate feedback,
-  and uninterrupted typing.
+- [ ] Keep the document stage and real input mounted during ordinary typing,
+  sentence selection, and automatic progression; update caret, underline,
+  feedback, and markers in place. Recreate them only when the source document,
+  extraction configuration, or practice session changes.
 
 ### Regression proof
 
@@ -214,9 +215,10 @@ the behavior is reproduced or ruled out and the regression checks pass.
   partial progress.
 - [x] Force a checkpoint write failure in the writer test, then verify the next
   explicit flush retries the latest coherent progress without a retry loop.
-- [x] Complete out of order within a document; verify input completion
-  and timer completion both advance to unfinished content and show results
-  only after all required content is complete.
+- [ ] Complete out of order within a document; verify input completion
+  advances to unfinished content and shows results only after required
+  content is complete. A configured time/word limit ends a limited exercise
+  with partial progress and no false document-completion credit.
 - [x] Verify a completed marker is disabled and stale activation leaves the
   active sentence unchanged; verify partial markers restore input.
 - [x] Verify retained range coverage handles overlap, fragments, and
@@ -228,3 +230,94 @@ the behavior is reproduced or ruled out and the regression checks pass.
   cross-chunk completion/resume works through the full workflow.
 - [ ] Verify stage and input continuity during sentence navigation in
   Obsidian.
+
+## Phase 8 — Unified completion, matching, and keyboard navigation
+
+The static review of `1264d55` identifies new behavioral requirements and
+conflicts with the former Tab-as-indentation/restart and alternate Line
+position contracts. The review did not run tests or reproduce the issues in
+Obsidian; verify the user-visible outcomes before closing runtime acceptance.
+
+### P0 — Make completion and recovery consistent
+
+- [x] Use typing-engine accepted progress as the single sentence-completion
+  rule for markers, mouse/keyboard activation, and automatic progression,
+  including accepted errors when Stop on error is disabled.
+- [x] Skip completed sentences as sequential typing reaches them inside an
+  active projection, preserving canonical progress and continuing at the next
+  unfinished sentence without replay.
+- [x] Immediately update only affected marker state on completion/reset; give
+  completed markers muted disabled styling with no interactive hover paint.
+- [x] When required canonical progress remains but an anchor cannot be
+  resolved, continue at the first unfinished canonical position; unresolved
+  or partially resolved ranges must not count as complete.
+
+### P0 — Use Inline and sentence navigation consistently
+
+- [x] Remove Under/Below Line-position selectors and internal fallback modes;
+  normalize legacy saved preferences to Inline without a dialog. Preserve
+  Copy, Fade, Hint, and Words/Race behavior.
+- [x] Make Tab navigate to the next unfinished sentence and Shift+Tab to the
+  previous unfinished sentence, skipping completed sentences and restoring
+  partial input/feedback through the existing activation path, based on the
+  current canonical caret position.
+- [x] Keep manual navigation at the current position when no unfinished
+  sentence exists in that direction; retain automatic wrap to earliest
+  unfinished content.
+- [x] Intercept sentence-navigation keys only while the practice input is
+  active and outside IME composition. Restore normal focus traversal while
+  paused. Remove Tab restart and code-indentation behavior; expose an explicit
+  Restart chunk control in Inline practice.
+- [x] Preserve Copy, Fade, and Hint presentation in Inline and block-local
+  fallback; Hint fallback must not reveal concealed answer text.
+- [x] Keep the stage and real input mounted during ordinary typing, sentence
+  selection, and automatic progression; recreate them only for source,
+  extraction-configuration, or session changes.
+
+### P1 — Preserve matching semantics and checkpoints
+
+- [x] When Strict punctuation is off, consume prose punctuation as optional
+  expected characters while distinguishing source-consumed characters from
+  real typed activity in canonical state and checkpoints; use neutral feedback
+  and accept optional or extraneous typed punctuation deterministically.
+- [x] Ensure punctuation typed after the final required character cannot be
+  inserted into the next sentence; handle punctuation-only ranges without
+  keystrokes or typing, accuracy, mistake, or scheduling credit.
+- [x] Keep word-separating spaces required across internal typing-line splits,
+  resizing, and visual wrapping; treat prose line breaks as ordinary word
+  separators without requiring Enter.
+- [x] Keep punctuation required when Strict punctuation is on and keep exact
+  code punctuation/whitespace required regardless of that setting.
+- [x] Define checkpoint pipeline compatibility for the changed default
+  lenient-punctuation semantics; use the existing version mechanism and start
+  a fresh attempt when old state cannot be restored safely.
+
+### Regression proof
+
+- [x] Test Stop on error on/off completion agreement across marker state,
+  mouse/keyboard activation, and automatic progression; test immediate marker
+  refresh after completion and reset, plus skipping completed sentences within
+  a projection.
+- [ ] Test unresolved and partially resolved sentence anchors with unfinished
+  canonical practice, including continued typing without a finished-projection
+  dead end.
+- [x] Test legacy Under/Below preference normalization and verify no Line
+  position selector or Under/Below fallback remains.
+- [ ] Test Tab/Shift+Tab through pending, partial, and completed sentences,
+  boundary behavior, current-caret behavior after automatic progression,
+  paused focus traversal, IME composition, partial-input restoration, and
+  explicit chunk restart.
+- [x] Test punctuation omitted or entered, backspace across optional
+  punctuation, punctuation-only sentences, Unicode letters, required word
+  spaces across line splits and resizing, prose line breaks, punctuation after
+  sentence completion, checkpoint resume, Strict punctuation, and exact-code
+  matching.
+- [ ] Verify Words and Race continue to follow the shared punctuation setting
+  where applicable.
+- [x] Verify timed and word-count exercises terminate at their configured
+  limits without false document-completion credit.
+- [ ] Verify Copy, Fade, and Hint, including masked Hint fallback, in Obsidian.
+- [x] Verify the document stage and input remain mounted and focused through
+  ordinary typing, navigation, and automatic progression.
+- [ ] Run targeted automated checks and verify the full interaction in
+  Obsidian; the review itself did not execute either.

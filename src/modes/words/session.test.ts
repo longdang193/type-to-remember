@@ -66,6 +66,12 @@ describe('splitWords', () => {
 });
 
 describe('word session', () => {
+	it('uses optional punctuation at word edges in Words and Race with the shared matcher setting', () => {
+		const { session } = setup([makeChunk('hello, world!')]);
+		typeChars(session, 'hello world');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.toSummary()?.accuracy).toBe(1);
+	});
 	it('starts ready on the first word, with no summary before typing', () => {
 		const { session } = setup([makeChunk(FOUR)]);
 		const snap = session.snapshot();
@@ -304,6 +310,13 @@ describe('race rules (strict)', () => {
 		);
 		return { session, clock };
 	}
+
+	it('keeps Race word commits consistent with optional punctuation', () => {
+		const { session } = strict([makeChunk('hello, world!')]);
+		typeChars(session, 'hello world');
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.toSummary()?.accuracy).toBe(1);
+	});
 
 	it('does not move on from a word that is not right, and counts the space as a mistake', () => {
 		const { session } = strict([makeChunk(FOUR)]);

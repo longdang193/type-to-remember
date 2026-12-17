@@ -8,6 +8,8 @@ import {
 } from './defaults';
 import {
 	DEFAULT_SETTINGS,
+	INPUT_POSITIONS,
+	INPUT_POSITION_LABELS,
 	MIN_LINE_CELLS,
 	PRESET_IDS,
 	isPropertyName,
@@ -79,14 +81,50 @@ describe('normaliseSettings', () => {
 		expect(bad).toMatchObject({ heatmapMetric: 'minutes', heatmapRangeMonths: 12, streakFreeze: true, weekStartsOn: 'monday' });
 	});
 
-	it('defaults the typing line position to inline, preserves saved values, and repairs invalid ones', () => {
+	it('defaults the typing line position to inline, normalises legacy under/below preferences to inline, and repairs invalid ones', () => {
 		expect(DEFAULT_SETTINGS.inputPosition).toBe('inline');
+		expect(INPUT_POSITIONS).toEqual(['inline']);
+		expect(INPUT_POSITION_LABELS).toEqual({ inline: 'Inline' });
 		expect(normaliseSettings({}).inputPosition).toBe('inline');
 		expect(normaliseSettings({ inputPosition: 'inline' }).inputPosition).toBe('inline');
-		expect(normaliseSettings({ inputPosition: 'under' }).inputPosition).toBe('under');
-		expect(normaliseSettings({ inputPosition: 'below' }).inputPosition).toBe('below');
-		expect(settingsFromData({ schemaVersion: 1, settings: { inputPosition: 'under' } }).inputPosition).toBe('under');
-		expect(settingsFromData({ schemaVersion: 1, settings: { inputPosition: 'below' } }).inputPosition).toBe('below');
+		expect(normaliseSettings({ inputPosition: 'under' }).inputPosition).toBe('inline');
+		expect(normaliseSettings({ inputPosition: 'below' }).inputPosition).toBe('inline');
+		expect(
+			settingsFromData({
+				schemaVersion: 1,
+				settings: {
+					inputPosition: 'under',
+					preset: 'time-60',
+					typingStyle: 'race',
+					level: 2,
+					lineLayout: 'words',
+					minAccuracyPercent: 85,
+				},
+			}),
+		).toMatchObject({
+			inputPosition: 'inline',
+			preset: 'time-60',
+			typingStyle: 'race',
+			level: 2,
+			lineLayout: 'words',
+			minAccuracyPercent: 85,
+		});
+		expect(
+			settingsFromData({
+				schemaVersion: 1,
+				settings: {
+					inputPosition: 'below',
+					includeCodeBlocks: true,
+					codeBlockMode: 'comments',
+					spaceMarker: 'space',
+				},
+			}),
+		).toMatchObject({
+			inputPosition: 'inline',
+			includeCodeBlocks: true,
+			codeBlockMode: 'comments',
+			spaceMarker: 'space',
+		});
 		for (const bad of ['above', '', 3, null, undefined]) {
 			expect(normaliseSettings({ inputPosition: bad }).inputPosition).toBe('inline');
 		}

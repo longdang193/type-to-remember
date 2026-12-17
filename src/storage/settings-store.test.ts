@@ -30,6 +30,34 @@ describe('SettingsStore', () => {
 		expect(store.get().preset).toBe('time-30');
 	});
 
+	it('normalises legacy under and below inputPosition preferences to inline without prompting while preserving other settings', async () => {
+		for (const legacy of ['under', 'below'] as const) {
+			const data = new FakeData({
+				schemaVersion: 1,
+				settings: {
+					inputPosition: legacy,
+					preset: 'words-50',
+					typingStyle: 'lines',
+					level: 3,
+					lineLayout: 'words',
+					minAccuracyPercent: 88,
+				},
+			});
+			const store = new SettingsStore(data);
+			await store.load();
+			expect(store.get()).toMatchObject({
+				inputPosition: 'inline',
+				preset: 'words-50',
+				typingStyle: 'lines',
+				level: 3,
+				lineLayout: 'words',
+				minAccuracyPercent: 88,
+			});
+			expect(data.saved).toHaveLength(0);
+			expect(store.get().inputPosition).toBe('inline');
+		}
+	});
+
 	it('falls back to defaults when loading throws or the data is corrupt', async () => {
 		const failing: DataStore = { load: () => Promise.reject(new Error('disk')), save: () => Promise.resolve() };
 		const a = new SettingsStore(failing);

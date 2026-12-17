@@ -389,6 +389,15 @@
 	border-color: var(--interactive-accent);
 }
 
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:disabled,
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:disabled:hover {
+	color: var(--text-faint);
+	background: var(--background-primary);
+	border-color: var(--background-modifier-border);
+	opacity: 0.6;
+	cursor: default;
+}
+
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:focus-visible {
 	outline: 2px solid var(--interactive-accent);
 	outline-offset: 1px;

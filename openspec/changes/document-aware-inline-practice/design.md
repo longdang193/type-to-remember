@@ -15,6 +15,17 @@ navigation findings as source-level hazards that require regression coverage
 and runtime acceptance; the generic checkpoint notification and exact CSS
 clipping behavior remain unconfirmed at runtime.
 
+The inline-navigation review of `1264d55` is also static and unverified in
+Obsidian. Treat its completion, fallback, matching, layout, and keyboard
+findings as behavioral requirements and regression targets, not reproduced
+runtime failures.
+
+The Phase 8 proposal review approves the direction with targeted clarifications
+for within-projection completion, punctuation accounting, layout boundaries,
+keyboard escape/IME behavior, mounted presentation, exercise limits, and
+learning-level fallback. It reviewed proposal artifacts only; it did not run
+tests or verify these behaviors in Obsidian.
+
 ## Canonical ownership
 
 Use one representation for each responsibility:
@@ -70,8 +81,8 @@ range record and leave skipped ranges pending.
 
 Define the user-visible transitions as follows:
 
-- Activating any typeable sentence moves the active position and focuses the
-  input immediately.
+- Activating an unfinished sentence moves the active position and focuses the
+  input immediately. Completed sentences cannot be reactivated.
 - A jump preserves the exact partial typed value and feedback at the previous
   range. It neither completes that range nor marks intervening ranges as typed.
 - A completed sentence cannot be reactivated from its marker. Ignore stale
@@ -90,14 +101,17 @@ Define the user-visible transitions as follows:
 ## Whole-document completion and navigation
 
 A focused LineSession reports only whether its current projection is finished.
-The practice view owns the whole-document decision and uses the same transition
-after input and timer ticks: capture the current projection, resolve actual
-completion for each semantic sentence from retained range coverage, activate
-the earliest unfinished eligible sentence, or show results only when every
-required range is complete. A completed target is not an unfinished target.
-Sentence coverage can combine overlapping or fragmented saved ranges and can
-span multiple chunks. Unresolved visual mapping never proves completion; keep
-unresolved eligible text typeable through its existing practice representation.
+The practice view owns document completion: capture the current projection,
+resolve sentence completion from retained range coverage, skip completed
+sentences in the active projection, and activate the next unfinished sentence
+through the existing activation path. When no later unfinished sentence
+remains, wrap to the earliest unfinished one. Show document results only when
+every required range is complete. Sentence coverage can combine overlapping
+or fragmented saved ranges and span chunks. Unresolved visual mapping never
+proves completion; keep eligible text typeable through its practice
+representation. A configured time or word-count limit ends that limited
+exercise with partial progress and without document-completion credit; it
+does not launch another projection.
 
 Checkpoint snapshots are deferred but coherent. Before replacing a projection,
 capture its state against that projection's own range metadata. A scheduled
@@ -135,12 +149,30 @@ so line layout never creates additional bullets. Typing-line boundaries may
 split an item's prompt, but its segments flow inside the same semantic `<li>`
 and wrap under that bullet.
 When a projection begins inside a paragraph, the source renderer also displays
-the omitted leading practice text in that paragraph as pending text before the
-active suffix; it must not drop the prefix.
+the omitted leading practice text before the active suffix; it must not drop
+the prefix or replace its canonical pending, partial, or completed feedback.
 
 Sentence markers use a line-aligned hit target in the source block's gutter.
 The marker remains visible and pointer/keyboard accessible when its sentence
 is active; active-row text clipping must not clip the marker.
+
+Use the typing engine's accepted-progress semantics as the single sentence
+completion authority. With Stop on error disabled, a fully consumed sentence
+may be complete despite incorrect characters; with it enabled, errors still
+block progress. The same completion result drives marker disabled state,
+mouse and keyboard activation, and automatic progression. Refresh the affected
+marker when its sentence completes or is reset. Completed markers are visibly
+muted and have no interactive hover treatment; do not rebuild all markers on
+each keystroke. If source sentence resolution fails while required canonical
+practice remains, continue from the first unfinished canonical practice
+position. Unresolved or partially resolved mapping must never imply sentence
+completion.
+
+Line practice has one input position: Inline. Normalize legacy Under/Below
+preferences to Inline without prompting. Keep Copy, Fade, and Hint learning
+semantics; remove Line-position selectors and internal fallback branches while
+keeping rendering recovery local to the Inline block or piece. This does not
+remove Words or Race typing styles.
 
 ## Active input, caret, and feedback
 
@@ -188,11 +220,12 @@ sentence button accessible, with a tooltip and keyboard focus cue, while
 placing its hit area clear of punctuation and outside clipping. Other practice
 modes retain their current focus styling.
 
-Prefer retaining the mounted document and input during navigation to avoid
-repeated native Markdown rendering, focus changes, and scroll shifts. Treat
-that optimization as secondary to correct caret placement, immediate
-feedback, and uninterrupted typing; do not add another typing engine or
-position-reconciliation layer.
+Keep the document stage and real input mounted during ordinary typing,
+sentence selection, and automatic progression. Update caret, underline,
+feedback, and marker state in place. Recreate them when the source document,
+extraction configuration, or practice session changes. Do not add a lifecycle
+validation subsystem, another typing engine, or a position-reconciliation
+layer.
 
 ## Source mapping and recovery
 
@@ -215,8 +248,9 @@ Mapped markers use stable source anchors where available. Both marker kinds
 activate the corresponding canonical practice range immediately.
 
 Never guess positions from repeated text, duplicate a practice copy, omit
-eligible text, or claim uncertain mappings are exact. A local failure does not
-switch the whole note to Under/Below or change the saved Inline preference.
+eligible text, or claim uncertain mappings are exact. A local failure keeps
+Line practice Inline and uses block-local fallback rather than switching the
+whole note to another input position.
 Native rendering failures replace only the failed read-only block with readable
 source text. Ignore callbacks from destroyed/replaced stages. Use source-note
 context for relative links and clean native renderer resources with the view.
@@ -225,14 +259,13 @@ context for relative links and clean native renderer resources with the view.
 
 Keep eligible code in its original code block and use a literal layout that
 preserves indentation, repeated spaces, and line breaks. The practice
-representation converts each literal tab to four spaces. Pressing Tab types
-the same four-space practice sequence and is not interpreted as the existing
-restart command. The source Markdown remains unchanged, and the feature does
-not claim byte-exact matching when tab conversion occurs. Because the current
-UI has no separate restart button, expose one accessible `Restart chunk`
-control while exact-code practice is active. Outside exact-code practice,
-Tab retains its current chunk-restart behavior. Restarting resets only the
-active original chunk's ranges and counters.
+representation converts each literal tab to four spaces. Tab and Shift+Tab
+are reserved for previous/next unfinished-sentence navigation and never type
+indentation or restart a chunk. Space remains available for code whitespace.
+Expose an accessible `Restart chunk` control in Inline practice; restarting
+resets only the active original chunk's ranges and counters. The source
+Markdown remains unchanged, and the feature does not claim byte-exact matching
+when tab conversion occurs.
 
 Each code line is a logical practice line. A non-empty line advances
 automatically only after all expected characters are typed. Enter on an
@@ -245,6 +278,34 @@ editor, execution, or language parser.
 Skipped code remains visible and read-only. Comment-only mode keeps the code
 container and exposes only eligible comment text. Query-language blocks remain
 static and safe.
+
+## Matching and sentence navigation
+
+The existing Strict punctuation setting retains its name and default. When
+enabled, punctuation remains required. When disabled, punctuation in prose is
+optional: consume expected punctuation without a user keystroke while source
+position advances over the original text. Track consumed source characters
+separately from actual typed activity within the existing canonical progress;
+do not give automatic consumption typing, mistake, or accuracy credit. Render
+automatically consumed punctuation neutrally. If the learner types optional or
+extraneous punctuation, consume or ignore it deterministically without
+shifting subsequent matching, including punctuation typed after the final
+required character of a sentence. Backspace returns to the preceding actual
+typed character. Do not alter visible punctuation or create a normalized
+document. Word spaces remain required across internal typing-line splits and
+reflow; source prose line breaks between words are separators, not an Enter
+requirement. Exact-code punctuation and whitespace remain required. Keep the
+same punctuation semantics in Words and Race where those modes use the shared
+control.
+
+Tab moves to the next unfinished sentence and Shift+Tab to the previous one,
+based on the current canonical caret position. Both skip completed sentences,
+preserve partial values and feedback, and use the existing sentence activation
+path. Manual navigation does not wrap at a boundary; automatic completion
+progression continues to wrap to the earliest unfinished sentence. Intercept
+these shortcuts only during active practice input and outside IME composition.
+When practice is paused, normal Tab focus traversal resumes. Provide an
+explicit Restart chunk control so navigation cannot destroy progress.
 
 ## Checkpoint format and migration
 
@@ -321,8 +382,17 @@ These are delivery priorities, not runtime stages or approval gates.
   its partial input and active position.
 - Verify old-format metrics never produce fabricated scheduling credit and a
   corrupt checkpoint does not block a fresh attempt.
-- Verify code spaces, literal tabs, Tab input, Enter, empty lines, line
-  advancement, restart control, and source-note immutability.
+- Verify code spaces, literal tabs, Tab/Shift+Tab sentence navigation, Enter,
+  empty lines, line advancement, restart control, and source-note immutability.
+- Verify completed sentence skipping within a projection, punctuation source
+  consumption versus actual typing activity, punctuation-only ranges, layout
+  boundary spaces, IME/paused keyboard behavior, and final punctuation after
+  automatic sentence advancement.
+- Verify timed and word-count exercises stop at their configured limits,
+  retain partial progress, and do not award whole-document completion credit.
+- Verify the document stage and input remain mounted during ordinary typing,
+  navigation, and automatic progression; verify Copy, Fade, and Hint behavior
+  in Inline fallback without revealing masked Hint content.
 - Verify live review controls are absent in completed-document review and that
   rendering review does not mutate progress or checkpoint state.
 - Remove the visible focused-attempt controls while retaining internal

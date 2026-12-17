@@ -33,8 +33,9 @@ full active row SHALL NOT be covered by a focus highlight.
 
 Pending, correct, and incorrect characters SHALL remain distinct and readable
 in light and dark themes. Incorrect characters SHALL retain a non-color cue
-where supported. Shared styling for Under, Below, Fade, and Hint SHALL remain
-intact.
+where supported. Fade and Hint semantics SHALL remain intact. Line input
+position controls for Under and Below are deprecated by this change; this
+requirement does not remove Words or Race typing styles.
 
 #### Scenario: Distinguish pending and completed text
 
@@ -53,6 +54,7 @@ and a usable hit target without obscuring sentence text.
 
 #### Scenario: Activate a sentence
 
+- **GIVEN** the sentence has pending or partial required practice input
 - **WHEN** the learner activates a sentence marker by click, Enter, or Space
 - **THEN** the target sentence becomes the active typing position
 - **AND** the real input receives focus for immediate typing
@@ -77,7 +79,8 @@ and a usable hit target without obscuring sentence text.
 
 - **GIVEN** a sentence starts after earlier text in the same paragraph
 - **WHEN** the learner activates that sentence marker
-- **THEN** the earlier paragraph text remains visible as pending practice text
+- **THEN** the earlier paragraph text remains visible with its canonical
+  pending, partial, or completed feedback
 - **AND** the selected sentence stays in the same paragraph after that prefix
 - **AND** text before the target is not omitted from the document
 
@@ -223,6 +226,24 @@ sentence without covering punctuation or being clipped by the active row.
 - **THEN** the paragraph keeps its natural wrapping
 - **AND** markers stay aligned, readable, and operable without obscuring text
 
+### Requirement: Keep the document stage and input mounted during practice
+
+During ordinary typing, sentence selection, and automatic progression, Inline
+practice SHALL keep its document stage and real input mounted and update the
+caret, underline, feedback, and marker state in place. It MAY recreate them
+when the source document, extraction configuration, or practice session
+changes.
+
+#### Scenario: Continue through ordinary sentence navigation
+
+- **GIVEN** an Inline practice session is active
+- **WHEN** the learner types, selects another unfinished sentence, or advances
+  automatically
+- **THEN** the document stage and real input remain mounted
+- **AND** caret, underline, feedback, and marker state follow the active
+  canonical position
+- **AND** the input retains focus for continued typing
+
 ### Requirement: Keep eligible list items in the Inline typing surface
 
 When list extraction is enabled and a list item's text is selected for
@@ -325,11 +346,11 @@ that state, preserving prior ranges and leaving skipped ranges untouched.
 
 ### Requirement: Keep completed sentence markers disabled
 
-A sentence with complete retained practice coverage SHALL remain visible in
-the source document, but its marker SHALL be disabled and distinguishable from
-pending or partial markers. The navigation handler SHALL reject activation of
-a completed target, including stale activation events. Completion SHALL be
-determined from actual retained range coverage, not one exact range ID.
+A sentence SHALL be complete when the typing engine accepts all its required
+practice input, based on actual retained range coverage. Renderer state, mouse
+and keyboard navigation, and automatic progression SHALL use this same
+completion decision. The navigation handler SHALL reject completed targets,
+including stale activation events.
 
 #### Scenario: Ignore a completed sentence marker
 
@@ -337,7 +358,66 @@ determined from actual retained range coverage, not one exact range ID.
   multiple or overlapping retained ranges
 - **WHEN** the learner views or attempts to activate its marker
 - **THEN** the marker remains visible and disabled
+- **AND** its appearance is muted and its hover style does not imply activation
 - **AND** the active practice position does not change
+
+#### Scenario: Complete a sentence with accepted errors
+
+- **GIVEN** Stop on error is disabled and the typing engine accepts the full
+  sentence despite one or more incorrect characters
+- **WHEN** the sentence completes
+- **THEN** its marker immediately becomes disabled and visibly muted
+- **AND** mouse navigation, keyboard navigation, and automatic progression
+  treat it as complete
+
+#### Scenario: Refresh a marker when progress is reset
+
+- **GIVEN** a sentence marker is disabled because its sentence is complete
+- **WHEN** the learner restarts its original chunk
+- **THEN** the affected marker immediately becomes enabled and pending
+- **AND** other chunks' markers retain their completion state
+
+### Requirement: Skip completed sentences inside the active projection
+
+Sequential typing SHALL advance past completed sentences within an active
+LineSession projection. It SHALL preserve progress in the canonical range
+record and continue at the next unfinished sentence without replaying
+completed input or crediting skipped content.
+
+#### Scenario: Continue after a completed sentence inside a projection
+
+- **GIVEN** sentences 1, 3, and 5 are complete, sentence 2 is active, and
+  sentence 4 is pending
+- **WHEN** the learner completes sentence 2 and then sentence 4
+- **THEN** progression advances directly from sentence 2 to sentence 4
+- **AND** completed sentences 3 and 5 are not replayed
+- **AND** document results appear without requiring sentences 3 or 5 again
+
+### Requirement: Respect configured exercise limits
+
+When a timed or word-count exercise reaches its configured limit, the exercise
+SHALL end and retain partial progress. Stopping at a limit SHALL NOT mark
+unfinished document content complete, award document-completion credit, or
+start another projection. Unlimited whole-document practice SHALL continue
+until all required content is complete.
+
+#### Scenario: End a timed exercise with unfinished content
+
+- **GIVEN** a time limit is configured and required document content remains
+  unfinished
+- **WHEN** the time limit is reached
+- **THEN** the exercise ends with its current partial progress
+- **AND** unfinished content remains pending without document-completion
+  credit
+- **AND** no new projection is started
+
+#### Scenario: End a word-count exercise at its target
+
+- **GIVEN** a word-count target is configured and reached before the document
+  is complete
+- **WHEN** the target is reached
+- **THEN** the exercise ends with partial progress and no false document
+  completion
 
 #### Scenario: Keep a partial sentence selectable
 
@@ -374,7 +454,8 @@ determined from actual retained range coverage, not one exact range ID.
 
 - **GIVEN** completed and pending sentences occur before and after the active
   sentence, including a sentence whose eligible text spans multiple chunks
-- **WHEN** the active projection finishes or its timer reaches completion
+- **WHEN** input finishes the active projection or a non-terminal timer tick
+  observes its finished phase
 - **THEN** the next unfinished sentence after the current position becomes
   active when one remains
 - **AND** when no later unfinished sentence remains, the earliest unfinished
@@ -387,7 +468,7 @@ determined from actual retained range coverage, not one exact range ID.
 
 - **GIVEN** a focused projection reports finished while required document text
   remains pending
-- **WHEN** typing or a timer tick observes that finished phase
+- **WHEN** typing or a non-terminal timer tick observes that finished phase
 - **THEN** the shared whole-document completion decision selects unfinished
   content
 - **AND** the results view is not shown
@@ -482,16 +563,19 @@ language blocks SHALL remain static and safe.
 ### Requirement: Define exact-code keyboard input
 
 Exact-code practice SHALL convert each literal tab to four practice spaces.
-Pressing Tab SHALL type the same four-space sequence and SHALL NOT trigger
-chunk restart. Tab conversion is not byte-exact matching and SHALL NOT modify
-the source note.
+Tab and Shift+Tab SHALL navigate unfinished sentences and SHALL NOT insert
+indentation or restart a chunk. Space remains available for code whitespace.
+Tab conversion is not byte-exact matching and SHALL NOT modify the source
+note. Inline practice SHALL expose an accessible Restart chunk control.
 
-#### Scenario: Type indentation with Tab
+#### Scenario: Navigate instead of inserting code indentation
 
-- **GIVEN** the next code input is four practice spaces
-- **WHEN** the learner presses Tab
-- **THEN** the four spaces are entered as practice input
+- **GIVEN** exact-code practice is active and the practice input has focus
+- **WHEN** the learner presses Tab or Shift+Tab
+- **THEN** the next or previous unfinished sentence is activated when one
+  exists in that direction
 - **AND** the chunk is not restarted
+- **AND** no indentation characters are inserted
 - **AND** the source Markdown is unchanged
 
 ### Requirement: Advance exact code by logical lines
@@ -518,7 +602,7 @@ run of consecutive empty lines. Enter SHALL NOT submit or finish the chunk.
 - **WHEN** the learner activates the accessible Restart chunk control
 - **THEN** the active original chunk's progress and counters reset
 - **AND** other chunks' progress and counters remain unchanged
-- **AND** Tab remains available to type code indentation
+- **AND** Tab remains available for sentence navigation
 
 ### Requirement: Preserve coarse source provenance
 
@@ -553,8 +637,8 @@ practice text within its semantic container.
 If block mapping is unavailable, render the content once as a plain Inline
 fallback piece at its extraction-order position among mapped blocks and
 identify reduced fidelity. Do not claim uncertain mappings are exact or
-invent source positions. A local failure SHALL NOT change the saved
-input-position preference or switch the whole note to Under/Below. The system
+invent source positions. A local failure SHALL keep Line practice in Inline
+and use its block-local fallback. The system
 SHALL NOT omit eligible characters, fabricate mappings, mark untyped content
 complete, or duplicate practice text.
 
@@ -768,3 +852,209 @@ checkpoint state. Sentence markers SHALL be hidden in review.
 - **WHEN** the learner views its source structure and character results
 - **THEN** no sentence marker, active input, or caret is shown
 - **AND** progress and checkpoint state remain unchanged
+
+### Requirement: Continue practice when sentence resolution fails
+
+If the active projection finishes while required canonical practice remains,
+and the next sentence anchor cannot be resolved, Inline practice SHALL
+continue at the first unfinished canonical practice position. An unresolved
+or partially resolved anchor SHALL NOT count as completion. Recovery SHALL use
+the existing practice text, range state, and local fallback; it SHALL NOT add
+a retry state machine or discard eligible content.
+
+#### Scenario: Continue at canonical progress after anchor resolution fails
+
+- **GIVEN** the active projection is finished and required canonical practice
+  remains pending
+- **AND** no valid source sentence anchor can be resolved
+- **WHEN** input completion or a timer transition advances practice
+- **THEN** practice continues from the first unfinished canonical position
+- **AND** unresolved or partially mapped ranges remain pending until actually
+  accepted by the typing engine
+- **AND** the session does not remain stuck on a finished projection
+
+### Requirement: Use Inline as the only Line input position
+
+Line practice SHALL use Inline as its only input position. The session bar and
+plugin settings SHALL NOT offer Under or Below as Line input positions.
+Existing Under or Below preferences SHALL normalize to Inline without a
+dialog. Rendering failures SHALL use local Inline fallback behavior and SHALL
+NOT switch to another input position. Copy, Fade, and Hint learning semantics
+and Words or Race typing styles SHALL remain available.
+
+#### Scenario: Normalize a saved alternate Line position
+
+- **GIVEN** a saved Line-practice preference requests Under or Below input
+- **WHEN** plugin settings load or a Line practice session starts
+- **THEN** the effective and saved Line input position is Inline
+- **AND** no migration dialog is shown
+
+#### Scenario: Keep recovery within Inline
+
+- **GIVEN** a source block cannot use precise mapped Inline rendering
+- **WHEN** the learner practises its eligible content
+- **THEN** the block or practice piece uses local plain Inline recovery
+- **AND** the whole document does not switch to Under or Below
+- **AND** Fade and Hint retain their existing learning behavior
+
+#### Scenario: Preserve Fade and Hint presentation in Inline fallback
+
+- **GIVEN** Copy, Fade, or Hint is selected and eligible text uses Inline
+  fallback rendering
+- **WHEN** the learner practises the text
+- **THEN** Copy retains the full reference prompt
+- **AND** Fade retains its typed-character fading behavior
+- **AND** Hint retains its existing masking and does not reveal concealed
+  answer text
+
+### Requirement: Navigate unfinished sentences with Tab keys
+
+With the practice input active, Tab SHALL select the next unfinished sentence
+and Shift+Tab the previous one, using the existing activation path from the
+canonical caret position. Navigation SHALL skip completed sentences and
+preserve partial input and feedback. Manual navigation SHALL NOT wrap. Tab
+SHALL NOT restart a chunk or insert code indentation.
+
+#### Scenario: Skip completed sentences forward and backward
+
+- **GIVEN** sentence 2 is partial, sentence 3 is complete, and sentence 4 is
+  pending
+- **WHEN** the learner presses Tab at sentence 2 and Shift+Tab at sentence 4
+- **THEN** each action activates the other unfinished sentence
+- **AND** completed sentence 3 is skipped
+- **AND** sentence 2's partial input is restored when revisited
+
+#### Scenario: Keep manual navigation within document boundaries
+
+- **GIVEN** no unfinished sentence exists in the requested direction
+- **WHEN** the focused learner presses Tab or Shift+Tab
+- **THEN** the active sentence remains unchanged
+- **AND** its partial input and feedback are preserved
+
+#### Scenario: Navigate from the current canonical position
+
+- **GIVEN** automatic progression moved the canonical caret to a new
+  unfinished sentence
+- **WHEN** the learner presses Tab or Shift+Tab
+- **THEN** navigation starts from that current sentence
+
+### Requirement: Preserve normal focus traversal when navigation is inactive
+
+When practice is paused, the practice input is not active, or IME composition
+is in progress, Tab and Shift+Tab SHALL retain normal focus traversal and
+SHALL NOT activate sentence navigation.
+
+#### Scenario: Preserve normal focus traversal outside active typing
+
+- **GIVEN** the practice input is not active, practice is paused, or IME
+  composition is active
+- **WHEN** the learner presses Tab or Shift+Tab
+- **THEN** the application does not intercept the key for sentence navigation
+- **AND** normal focus traversal remains available
+
+### Requirement: Make prose punctuation optional when strict matching is off
+
+When Strict punctuation is disabled, prose punctuation SHALL be optional
+without shifting later input. When Strict punctuation is enabled, punctuation
+SHALL remain required. Exact code SHALL always require its punctuation and
+whitespace. Visible Markdown and source offsets SHALL remain unchanged.
+
+#### Scenario: Omit punctuation while retaining spaces
+
+- **GIVEN** Strict punctuation is disabled and the expected prose is
+  `Hello, world!`
+- **WHEN** the learner types `Hello world`
+- **THEN** the sequence matches with the original comma and exclamation mark
+  consumed as optional expected characters
+- **AND** the space between the words remains required
+- **AND** punctuation contributes no typing or accuracy credit
+
+#### Scenario: Accept typed optional punctuation without shifting input
+
+- **GIVEN** Strict punctuation is disabled and the expected prose is
+  `Hello, world!`
+- **WHEN** the learner types `Hello, world!`
+- **THEN** subsequent letters remain aligned with their expected source
+  characters
+- **AND** punctuation produces no false mismatch
+
+#### Scenario: Preserve strict prose and exact-code punctuation
+
+- **GIVEN** Strict punctuation is enabled or exact-code practice is active
+- **WHEN** expected punctuation or exact-code whitespace has not been entered
+- **THEN** that required character remains pending
+
+### Requirement: Track automatically consumed punctuation without typing credit
+
+Omitted prose punctuation SHALL advance canonical source progress while
+remaining distinct from actual typed activity in existing progress and
+checkpoint state. It SHALL render neutrally and add no typing, mistake,
+accuracy, or scheduling credit. Optional or extraneous punctuation typed after
+a sentence completes SHALL NOT be attributed to the next sentence.
+
+#### Scenario: Consume punctuation-only prose without credit
+
+- **GIVEN** a required prose range contains only punctuation and Strict
+  punctuation is disabled
+- **WHEN** the range becomes active
+- **THEN** the range advances without a keystroke
+- **AND** no typing activity, mistake, accuracy credit, or scheduling credit
+  is awarded
+
+#### Scenario: Ignore punctuation entered after sentence completion
+
+- **GIVEN** Strict punctuation is disabled and the final required letter
+  automatically advances to the next sentence
+- **WHEN** the learner then types punctuation from the completed sentence
+- **THEN** that punctuation is ignored as optional prose punctuation
+- **AND** it is not inserted into or matched against the next sentence
+
+#### Scenario: Restore automatically consumed punctuation
+
+- **GIVEN** a checkpoint contains progress past automatically consumed
+  punctuation
+- **WHEN** the learner resumes the checkpoint
+- **THEN** the canonical source position is restored without replay
+- **AND** automatic consumption is not counted as typed activity
+
+### Requirement: Preserve word separators while matching prose lines
+
+Spaces that separate prose words SHALL remain required regardless of the
+Strict punctuation setting. A source line break between prose words SHALL
+behave as a word separator and SHALL NOT require Enter. Removing the word
+separator SHALL remain a mismatch. Internal typing-line splits, width changes,
+and visual wrapping SHALL NOT remove or add required separators; matching SHALL
+use canonical practice text rather than presentation segmentation.
+
+#### Scenario: Treat a prose line break as a word separator
+
+- **GIVEN** two prose lines end and begin with words separated by a source
+  line break
+- **WHEN** the learner types the words with one required separating space
+- **THEN** no explicit Enter key is required
+- **AND** removing the word-separating space remains a mismatch
+
+#### Scenario: Retain a word space across a typing-line split
+
+- **GIVEN** a prose word separator lies at an internal typing-line boundary
+- **WHEN** the learner changes the practice width or the text reflows
+- **THEN** exactly the canonical word-separating space remains required
+- **AND** visual layout does not change matching or completion
+
+### Requirement: Restore checkpoints safely across matching semantics
+
+Checkpoint compatibility SHALL distinguish progress created under prior
+punctuation-matching semantics when that progress cannot be safely interpreted
+under optional-punctuation matching. The system SHALL use its existing
+checkpoint pipeline-version mechanism and SHALL offer a fresh attempt when an
+older checkpoint cannot be restored safely. It SHALL NOT add a general
+migration framework.
+
+#### Scenario: Start fresh for incompatible punctuation progress
+
+- **GIVEN** an older checkpoint was created under matching semantics that
+  cannot safely restore its active position or typed ranges
+- **WHEN** the learner resumes after punctuation semantics change
+- **THEN** the checkpoint is rejected using the existing pipeline-version
+  compatibility check
+- **AND** a fresh attempt is available without a migration framework

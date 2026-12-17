@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	CHECKPOINT_PIPELINE_KEY,
 	fingerprintMarkdown,
+	parseAttemptCheckpoint,
 	restoreCheckpointState,
 } from '../../core/checkpoint';
 import type { CheckpointConfig } from '../../core/checkpoint';
@@ -68,11 +69,11 @@ function setup(
 
 /** Type a string one character at a time, as a real input would. */
 function typeChars(session: LineSession, text: string): void {
-	let value = session.snapshot().typed;
+	let value = session.snapshot().inputValue;
 	for (const ch of text) {
 		value += ch;
 		session.typed(value);
-		value = session.snapshot().typed; // a locked line resets the input
+		value = session.snapshot().inputValue; // a locked line resets the input
 	}
 }
 
@@ -94,6 +95,41 @@ describe('presetId', () => {
 });
 
 describe('line session', () => {
+	it('keeps raw input separate while consuming optional punctuation and restoring its offsets', () => {
+		const { session } = setup([makeChunk('café—猫!')]);
+		typeChars(session, 'café猫');
+		expect(session.document()[0]?.lines[0]).toMatchObject({ typed: 'café—猫!', inputValue: 'café猫', autoConsumedOffsets: [4, 6] });
+		expect(session.snapshot().accuracy).toBe(1);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('café—猫!'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.autoConsumedOffsets).toEqual([4, 6]);
+		const parsed = parseAttemptCheckpoint(JSON.stringify(checkpoint))!;
+		const restored = restoreCheckpointState(parsed);
+		expect(restored.characters[0]?.autoConsumedOffsets).toEqual([4, 6]);
+	});
+	it('rewinds raw input across omitted punctuation without treating it as keystroke activity', () => {
+		const { session } = setup([makeChunk('hello, world! again')]);
+		typeChars(session, 'hello world');
+		session.typed('hello worl');
+		expect(session.snapshot()).toMatchObject({ typed: 'hello, worl', inputValue: 'hello worl', autoConsumedOffsets: [5] });
+	});
+	it('keeps exact-code punctuation required regardless of lenient prose matching', () => {
+		const { session } = setup([makeExactCodeChunk('a,b')]);
+		typeChars(session, 'a');
+		expect(session.snapshot().phase).toBe('typing');
+		expect(session.snapshot().typed).toBe('a');
+		expect(session.snapshot().autoConsumedOffsets).toEqual([]);
+		session.typed('a,');
+		session.typed('a,b');
+		expect(session.snapshot().phase).toBe('finished');
+	});
+	it('rejects checkpoint punctuation offsets inside a Unicode surrogate pair', () => {
+		const { session } = setup([makeChunk('a😀,')]);
+		typeChars(session, 'a😀');
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('a😀,'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.autoConsumedOffsets).toEqual([3]);
+		checkpoint.characters[0]!.autoConsumedOffsets = [2];
+		expect(parseAttemptCheckpoint(JSON.stringify(checkpoint))).toBeNull();
+	});
 	it('keeps exact-code indentation and repeated spaces as literal logical lines', () => {
 		const { session } = setup([makeExactCodeChunk('  const  value = 1;\n    return  value;')]);
 		expect(session.snapshot().lines).toEqual(['  const  value = 1;', '    return  value;']);
@@ -1046,18 +1082,18 @@ describe('automatic progression across synthetic structural joins', () => {
 			+ 'charlie two'.length
 			+ 'Deltx.'.length;
 		expect(realChars).toBe(8 + 19 + 11 + 6);
-		expect(summary.accuracy).toBeCloseTo(43 / 44, 6);
+		expect(summary.accuracy).toBeCloseTo(42 / 43, 6);
 		expect(summary.chunks[0]?.errors).toBe(1);
-		expect(summary.chunks[0]?.recallScore).toBeCloseTo(43 / 44, 6);
+		expect(summary.chunks[0]?.recallScore).toBeCloseTo(42 / 43, 6);
 		expect(summary.weakWords).toEqual([{ word: 'delta', errors: 1 }]);
 		// Only real in-sentence/in-item spaces ('Alpha 🌍.', 'bravo one continued', 'charlie two') count as space keystrokes (4, not 7).
 		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown(md), config: cpConfig })!;
-		expect(cp.counters.keystrokes).toBe(44);
-		expect(cp.counters.correctKeystrokes).toBe(43);
+		expect(cp.counters.keystrokes).toBe(43);
+		expect(cp.counters.correctKeystrokes).toBe(42);
 		expect(cp.counters.incorrectKeystrokes).toBe(1);
-		expect(cp.counters.correctCharacters).toBe(43);
-		expect(summary.netWpm).toBeCloseTo((43 / 5) / (10 / 60), 6);
-		expect(summary.rawWpm).toBeCloseTo((44 / 5) / (10 / 60), 6);
+		expect(cp.counters.correctCharacters).toBe(42);
+		expect(summary.netWpm).toBeCloseTo((42 / 5) / (10 / 60), 6);
+		expect(summary.rawWpm).toBeCloseTo((43 / 5) / (10 / 60), 6);
 	});
 
 	it('advances across excluded read-only blocks and excluded headings, and locks wrapped lines ending on a synthetic join', () => {
@@ -1145,9 +1181,9 @@ describe('automatic progression across synthetic structural joins', () => {
 		typeChars(session, 'First sentence. Second sentence.');
 		expect(session.snapshot().typed).toBe('First sentence. Second sentence. ');
 
-		// Backspacing from the boundary moves before the synthetic join without adding mistakes; typing 'i' advances across it cleanly.
+		// The raw input contains no synthetic join, so repeating it leaves the canonical structural separator intact.
 		session.typed('First sentence. Second sentence.');
-		expect(session.snapshot().typed).toBe('First sentence. Second sentence.');
+		expect(session.snapshot().typed).toBe('First sentence. Second sentence. ');
 		typeChars(session, 'i');
 		expect(session.snapshot().typed).toBe('First sentence. Second sentence. i');
 		expect(session.toSummary()?.chunks[0]?.errors).toBe(0);

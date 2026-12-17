@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_MATCH_OPTIONS } from '../defaults';
 import type { MatchOptions } from '../types';
-import { charsMatch, evaluateLine, normaliseText } from './match';
+import { alignOptionalPunctuation, charsMatch, evaluateLine, normaliseText } from './match';
 
 const opts = (over: Partial<MatchOptions> = {}): MatchOptions => ({ ...DEFAULT_MATCH_OPTIONS, ...over });
 
@@ -45,6 +45,25 @@ describe('evaluateLine', () => {
 	it('ignores case by default and honours strict case', () => {
 		expect(evaluateLine('Hi', 'hi', opts())).toEqual(['correct', 'correct']);
 		expect(evaluateLine('Hi', 'hi', opts({ caseSensitive: true }))).toEqual(['wrong', 'correct']);
+	});
+});
+
+describe('optional punctuation alignment', () => {
+	it('consumes omitted punctuation at the start, middle and end without moving later characters', () => {
+		const aligned = alignOptionalPunctuation('“Hello,” world!', 'Hello world', opts());
+		expect(aligned.typed).toBe('“Hello,” world!');
+		expect(aligned.autoConsumedOffsets).toEqual([0, 6, 7, 14]);
+		expect(evaluateLine('“Hello,” world!', 'Hello world', opts())[0]).toBe('pending');
+	});
+	it('accepts entered punctuation and skips extraneous punctuation before required letters', () => {
+		expect(alignOptionalPunctuation('a,b', 'a!b', opts()).typed).toBe('a!b');
+	});
+	it('consumes punctuation-only ranges without requiring a keystroke', () => {
+		expect(alignOptionalPunctuation('?!', '', opts())).toMatchObject({ typed: '?!', autoConsumedOffsets: [0, 1] });
+	});
+	it('keeps strict punctuation and Unicode code-point offsets', () => {
+		expect(alignOptionalPunctuation('é—猫', 'é猫', opts()).autoConsumedOffsets).toEqual([1]);
+		expect(alignOptionalPunctuation('a,b', 'ab', opts({ punctuationStrict: true })).typed).toBe('ab');
 	});
 });
 

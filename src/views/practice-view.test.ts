@@ -413,11 +413,11 @@ function makeChunk(text: string, index = 0, over: Partial<Chunk> = {}): Chunk {
 }
 
 function typeChars(session: LineSession, text: string): void {
-	let value = session.snapshot().typed;
+	let value = session.snapshot().inputValue;
 	for (const ch of text) {
 		value += ch;
 		session.typed(value);
-		value = session.snapshot().typed;
+		value = session.snapshot().inputValue;
 	}
 }
 
@@ -872,11 +872,8 @@ describe('PracticeView Inline Copy results review', () => {
 		expect(gearBtn).not.toBeNull();
 		gearBtn!.click();
 
-		const underChip = findButton(root, 'Under line');
-		expect(underChip).toBeDefined();
-		underChip!.click();
-		await Promise.resolve();
-		await Promise.resolve();
+		expect(findButton(root, 'Under line')).toBeUndefined();
+		expect(findButton(root, 'Below all')).toBeUndefined();
 
 		expect(root.querySelector('.ttr-results')).not.toBeNull();
 		expect(root.querySelector('.ttr-column')?.classList.contains('ttr-fit')).toBe(false);
@@ -912,8 +909,6 @@ describe('PracticeView Inline Copy results review', () => {
 	});
 
 	it.each([
-		{ label: 'Under Copy', settings: { inputPosition: 'under' as const, level: 1 as const } },
-		{ label: 'Below Copy', settings: { inputPosition: 'below' as const, level: 1 as const } },
 		{ label: 'Inline Fade', settings: { inputPosition: 'inline' as const, level: 2 as const } },
 		{ label: 'Inline Hint', settings: { inputPosition: 'inline' as const, level: 3 as const } },
 		{ label: 'Words mode', settings: { typingStyle: 'words' as const, inputPosition: 'inline' as const, level: 1 as const } },
@@ -1085,7 +1080,7 @@ describe('Inline Copy contrast and focus styling', () => {
 		expect(sharedFaded.trim()).toBe('opacity: 0.12;');
 	});
 
-	it('retains character state classes on completed Inline lines and isolates .ttr-inline-doc from Under, Below, Fade, and Hint', async () => {
+	it('retains character state classes on completed Inline lines and keeps Fade and Hint masked in Inline', async () => {
 		const { root } = await setupView({
 			chunks: [makeChunk('alpha bravo charlie delta echo foxtrot golf hotel india juliet')],
 			settings: { inputPosition: 'inline', level: 1 },
@@ -1113,8 +1108,6 @@ describe('Inline Copy contrast and focus styling', () => {
 		expect(activeChars.every((ch) => ch.classList.contains('ttr-pending'))).toBe(true);
 
 		for (const settings of [
-			{ inputPosition: 'under' as const, level: 1 as const },
-			{ inputPosition: 'below' as const, level: 1 as const },
 			{ inputPosition: 'inline' as const, level: 2 as const },
 			{ inputPosition: 'inline' as const, level: 3 as const },
 		]) {
@@ -1122,8 +1115,7 @@ describe('Inline Copy contrast and focus styling', () => {
 				chunks: [makeChunk('alpha bravo charlie delta echo')],
 				settings,
 			});
-			expect(other.root.querySelector('.ttr-inline-doc')).toBeNull();
-			expect(other.root.querySelector('.ttr-inline-line')).toBeNull();
+			expect(other.root.querySelector('.ttr-inline-line')).not.toBeNull();
 		}
 	});
 });
@@ -1282,8 +1274,9 @@ describe('Source-aware Inline Copy document and review', () => {
 		// Backspace at segment 2 start moves back to paragraph 1.
 		input.dispatch('keydown', { key: 'Backspace' });
 		expect(input.parentElement).toBe(inputHost);
-		expect(input.value).toBe('First paragraph.');
-		expect(session.snapshot().typed).toBe('First paragraph.');
+		expect(input.value).toBe('');
+		expect(session.snapshot().typed).toBe('First paragraph. ');
+		expect(session.snapshot().autoConsumedOffsets).toContain(15);
 	});
 
 	it('renders source-aware completed review with structure, feedback, no input, and lifecycle cleanup', async () => {
@@ -1376,10 +1369,9 @@ describe('Source-aware Inline Copy document and review', () => {
 		await Promise.resolve();
 
 		expect(getSettings().inputPosition).toBe('inline');
-		expect(root.querySelector('.ttr-inline-doc')).toBeNull();
-		expect(root.querySelector('.ttr-inline-fallback-notice')?.textContent).toContain('Under the active line');
-		expect(root.querySelector('.ttr-input-wrap')).not.toBeNull();
-		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(true);
+		expect(root.querySelector('.ttr-inline-doc')).not.toBeNull();
+		expect(root.querySelector('.ttr-input')).not.toBeNull();
+		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(false);
 	});
 });
 
@@ -1820,7 +1812,7 @@ describe('Exact-code keyboard controls', () => {
 		expect(state.isAnchorComplete(session, marker)).toBe(true);
 	});
 
-	it('uses Tab for four spaces and exposes an accessible chunk restart control', async () => {
+	it('uses Tab for sentence navigation and exposes an explicit chunk restart control', async () => {
 		const markdown = '```ts\n    let x = 1;\n```';
 		const { view, root } = await setupView({
 			markdown,
@@ -1832,8 +1824,9 @@ describe('Exact-code keyboard controls', () => {
 		expect(restart.getAttribute('aria-label')).toBe('Restart chunk');
 		expect(restart.classList.contains('ttr-hidden')).toBe(false);
 		const restartSpy = vi.spyOn(session, 'restartChunk');
+		const originalInput = input.value;
 		input.dispatch('keydown', { key: 'Tab' });
-		expect(session.snapshot().typed).toBe('    ');
+		expect(session.snapshot().typed).toBe(originalInput);
 		expect(restartSpy).not.toHaveBeenCalled();
 		restart.click();
 		expect(restartSpy).toHaveBeenCalledOnce();
@@ -1873,6 +1866,58 @@ describe('focused sentence attempts', () => {
 		expect(mockState.renderMarkdownCalls).toHaveLength(renderedReadOnlyBlockCount);
 		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 		expect(appended).toHaveLength(0);
+	});
+
+	it('uses Tab and Shift+Tab for unfinished sentences while preserving the mounted input and partial input', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const input = root.querySelector('input')!;
+		const initial = getActiveSession(view);
+		input.dispatch('keydown', { key: 'Tab', shiftKey: true });
+		expect(getActiveSession(view)).toBe(initial);
+
+		input.value = 'Fir';
+		input.dispatch('input');
+		input.dispatch('keydown', { key: 'Tab' });
+		expect(getActiveSession(view)).not.toBe(initial);
+		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('Second sentence.')).toBe(true);
+		expect(root.querySelector('input')).toBe(input);
+
+		input.value = 'Sec';
+		input.dispatch('input');
+		input.dispatch('keydown', { key: 'Tab', shiftKey: true });
+		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('First sentence.')).toBe(true);
+		expect(input.value).toBe('Fir');
+		expect(root.querySelector('input')).toBe(input);
+
+		const paused = getActiveSession(view);
+		paused.pause();
+		const preventDefault = vi.fn();
+		input.dispatch('keydown', { key: 'Tab', preventDefault });
+		expect(preventDefault).not.toHaveBeenCalled();
+		expect(getActiveSession(view)).toBe(paused);
+	});
+
+	it('skips an already completed sentence during sequential typing in a focused projection', async () => {
+		const { view, root } = await setupView({
+			markdown: 'Sentence one. Sentence two. Sentence three. Sentence four. Sentence five.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const input = root.querySelector('input')!;
+		const markers = root.querySelectorAll('.ttr-sentence-btn') as FakeButtonElement[];
+		markers[3]!.click();
+		input.value = 'Sentence four.';
+		input.dispatch('input');
+		markers[1]!.click();
+		input.value = 'Sentence two. Sentence three. ';
+		input.dispatch('input');
+
+		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('Sentence five.')).toBe(true);
+		expect(root.querySelector('input')).toBe(input);
+		expect((view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } })
+			.documentProgress.ranges).toContainEqual(expect.objectContaining({ typed: 'Sentence four.', completed: true }));
 	});
 
 	it('updates canonical character feedback and clears it after backspace in a marker-selected sentence', async () => {
@@ -2006,6 +2051,21 @@ describe('focused sentence attempts', () => {
 		expect(getActiveSession(view)).toBe(main);
 		markers[1]?.click();
 		expect(getActiveSession(view)).not.toBe(main);
+	});
+
+	it.each([
+		{ stopOnError: false, disabled: true },
+		{ stopOnError: true, disabled: false },
+	])('uses accepted progress for marker completion with stopOnError=$stopOnError', async ({ stopOnError, disabled }) => {
+		const { root } = await setupView({
+			markdown: 'First sentence. Second sentence.',
+			settings: { inputPosition: 'inline', level: 1, stopOnError },
+		});
+		const input = root.querySelector('input')!;
+		input.value = 'Xirst sentence.';
+		input.dispatch('input');
+		const first = root.querySelectorAll('.ttr-sentence-btn')[0] as FakeButtonElement;
+		expect(first.disabled).toBe(disabled);
 	});
 
 	it('wraps input and timer completion to the earliest unfinished sentence before showing results', async () => {
@@ -2793,7 +2853,6 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 			{ label: 'timed preset', state: { path: 'a.md' }, settings: { preset: 'time-30' } },
 			{ label: 'word-limit preset', state: { path: 'a.md' }, settings: { preset: 'words-25' } },
 			{ label: 'Fade level', state: { path: 'a.md' }, settings: { level: 2 } },
-			{ label: 'Under input position', state: { path: 'a.md' }, settings: { inputPosition: 'under' } },
 		];
 
 		for (const item of cases) {

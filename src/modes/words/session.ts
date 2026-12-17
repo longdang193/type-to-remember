@@ -1,4 +1,4 @@
-import { charsMatch } from '../../core/match/match';
+import { alignOptionalPunctuation, charsMatch } from '../../core/match/match';
 import { createKeyRecorder } from '../../core/keys/keystats';
 import { toLocalIso, dayKey } from '../../core/stats/day';
 import { accuracy, netWpm, rawWpm } from '../../core/stats/metrics';
@@ -158,8 +158,13 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 
 	const isRight = (expected: string, typedWord: string): boolean => {
 		const e = Array.from(expected);
-		const t = Array.from(typedWord);
+		const aligned = config.match.punctuationStrict ? { typed: typedWord } : alignOptionalPunctuation(expected, typedWord, config.match);
+		const t = Array.from(aligned.typed);
 		return e.length === t.length && e.every((ch, i) => charsMatch(ch, t[i] ?? '', config.match));
+	};
+	const isComplete = (expected: string, input: string): boolean => {
+		const aligned = config.match.punctuationStrict ? input : alignOptionalPunctuation(expected, input, config.match).typed;
+		return Array.from(aligned).length >= Array.from(expected).length;
 	};
 
 	/** Settle the word being typed: it is right or wrong, and the next word is up. */
@@ -238,7 +243,7 @@ export function createWordSession(chunks: Chunk[], config: WordSessionConfig, de
 			r.keystrokes += 1;
 			r.correct += 1;
 			commit(r, next.join(''));
-		} else if (r.index === r.words.length - 1 && next.length >= expected.length) {
+		} else if (r.index === r.words.length - 1 && isComplete(r.words[r.index] ?? '', next.join(''))) {
 			if (!config.strict || isRight(word, next.join(''))) commit(r, next.join(''));
 		}
 		checkLimits();

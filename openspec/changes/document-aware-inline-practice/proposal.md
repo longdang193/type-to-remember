@@ -37,8 +37,9 @@ to-list stall is still unknown.
   remaining practice content. Restarting a chunk clears only that chunk's
   ranges and counters.
 - Jumps preserve partial and completed feedback. The selected sentence becomes
-  typeable immediately when it is pending or partial. Completed sentences
-  remain visible with disabled markers and cannot become active targets.
+  typeable immediately when it is pending or partial; completed sentences
+  remain visible with disabled markers and cannot be selected by marker or
+  keyboard navigation.
   Skipped content stays pending. Reaching the end of one focused projection
   does not complete a document with unfinished required content.
 - Save non-contiguous completed and partial ranges with the active sentence so
@@ -58,13 +59,13 @@ to-list stall is still unknown.
   eligible sentence markers, and prior feedback remain in their original
   blocks; skipped ranges stay pending. Returning to an unfinished sentence
   restores its partial input.
-- Keep code in its source block. In exact-code practice, a literal tab and a
-  pressed Tab key each represent four practice spaces; the source note is not
-  rewritten and matching is not described as byte-exact for tabs. Enter and
-  blank lines follow deterministic code-line behavior without triggering
-  chunk completion. Since Tab is now indentation input in exact-code mode, an
-  accessible Restart chunk control is provided there; Tab retains restart
-  behavior in other modes.
+- Keep code in its source block. In exact-code practice, a literal tab
+  represents four practice spaces; the source note is not rewritten and
+  matching is not described as byte-exact for tabs. Enter and blank lines
+  follow deterministic code-line behavior without triggering chunk
+  completion. Tab and Shift+Tab navigate unfinished sentences in every Line
+  practice style. Provide an accessible Restart chunk control instead of
+  assigning restart or code indentation to Tab.
 - Restore older checkpoints only to the extent their progress and metrics are
   reliable. Missing metrics are never fabricated for scheduling. Start fresh
   when the missing history prevents a safe continuation; corrupted checkpoints
@@ -98,9 +99,10 @@ to-list stall is still unknown.
   subtle underline under the active semantic sentence, with a separate
   character caret; sentence markers remain accessible and do not obscure text
   or get clipped.
-- Prefer retaining the mounted document and input during navigation to reduce
-  focus and scroll disruption, secondary to correct caret placement, feedback,
-  and uninterrupted typing.
+- Keep the document stage and real input mounted during ordinary typing,
+  sentence selection, and automatic progression. Update caret, underline,
+  feedback, and markers in place. Recreate them when the source document,
+  extraction configuration, or practice session changes.
 - Preserve code, long paragraphs, document structure, and local fallback.
 - Support one accessible sentence action, range-aware progress, and natural
   whole-note Inline Copy resume.
@@ -110,14 +112,23 @@ to-list stall is still unknown.
   projection. Navigation first captures the old projection, then replaces any
   pending save with the current state; failed writes retain dirty progress for
   a later ordinary flush or close.
-- Use one whole-document completion decision for input and timer transitions.
-  Resolve the earliest unfinished sentence from actual retained range
-  coverage, including overlapping ranges and sentences spanning chunks; do not
-  treat an unresolved visual mapping as completion.
+- Use one whole-document completion decision for input and projection
+  transitions. Skip already completed sentences inside a projection and
+  resolve the next unfinished sentence from actual retained range coverage,
+  including overlapping ranges and sentences spanning chunks. Explicit time
+  or word-count limits end their exercise with partial progress and no false
+  document-completion credit. Do not treat unresolved visual mapping as
+  completion.
 - Keep Inline word spacing consistent across internal typing-segment
   boundaries. Keep code-block navigation markers visible within horizontally
   scrolling code, and determine multiline code completion from all eligible
   code content.
+- Match word separators from canonical practice text across internal typing
+  line splits, resizing, and visual wrapping. In lenient punctuation mode,
+  distinguish automatically consumed source punctuation from actual typed
+  activity, render it neutrally, preserve that position in the existing
+  checkpoint state, and deterministically ignore optional punctuation typed
+  after a sentence has already advanced.
 - Replace obsolete tests that assert scroll-only navigation or whole-document
   fallback. Verify behavior with targeted automated checks and a short
   Obsidian smoke check. Include real caret placement, immediate typing and
@@ -155,3 +166,20 @@ marker/multiline completion hazards. These are source-level findings, not
 runtime reproductions: the review did not run tests or Obsidian. The exact
 checkpoint exception and code-marker clipping remain runtime checks. Record
 the required behavior and verify it before treating the findings as resolved.
+
+The inline-navigation review of `1264d55` adds requirements for a single
+accepted-progress completion rule and live marker updates; fallback progress
+when sentence/source resolution fails; Inline as the only Line input
+position; optional punctuation when Strict punctuation is off while preserving
+word spaces and exact code; and Tab/Shift+Tab navigation among unfinished
+sentences. These findings are static review observations, not runtime
+reproductions. Preserve Fade and Hint learning behavior, existing canonical
+progress and checkpoint ownership, and provide explicit restart controls
+instead of destructive keyboard shortcuts.
+
+The Phase 8 proposal review approves this direction with targeted
+clarifications for completed-sentence skipping within projections, canonical
+punctuation-consumption accounting, required spaces across layout boundaries,
+paused/IME keyboard behavior, mounted presentation, configured exercise
+limits, and Fade/Hint fallback. It reviewed the proposal artifacts only; tests
+and Obsidian behavior remain unverified.

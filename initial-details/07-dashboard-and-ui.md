@@ -10,11 +10,11 @@
 - **Pre-session bar at the top** (like Monkeytype): time/word presets, "no limit", level selector, mode selector (once multiple exist),
   and toggles for headings, lists, quotes, tables, callouts, code blocks. Collapsible so it stays light.
 - **Gear icon top right** opens the matching options (case, strict punctuation, backspace, stop on error). Everything else is in the plugin's settings tab. The bar and the settings tab edit the same stored settings (decided Phase 2), so there is no separate "last used" layer. Controls are disabled while typing and enabled when paused, on the results screen and before the first keystroke; the bar collapses on the first keystroke.
-- Key rebinding (Esc, Tab) is deferred to Phase 9: Obsidian's hotkey UI cannot bind keys inside the practice input.
-- Prompt text in mild grey with spaces shown as centre dots; correct text normal; errors in the theme's error colour (red letter, or red dot for a wrong space), with no box or underline. The input line matches the prompt line's width, and can be placed under the active line or below all the lines. Caret visible, respects reduced-motion.
+- Esc pauses. Tab moves to the next unfinished sentence; Shift+Tab moves to the previous. Paused input keeps normal focus traversal. Restart chunk is an explicit control.
+- Prompt text in mild grey with spaces shown as centre dots; correct text normal; errors in the theme's error colour (red letter, or red dot for a wrong space), with no box or underline. Line practice uses one Inline prompt and input surface. Caret visible, respects reduced-motion.
 - Live row: time, WPM, accuracy, progress through chunk and note. Minimal and unobtrusive while typing.
 - Results screen: net WPM, raw WPM, accuracy, weak words, "retype mistakes", "next chunk", "back to dashboard". Show per-chunk recall score if applicable.
-- Esc to pause, Tab to restart, Enter on results to continue. Keyboard-first.
+- Esc to pause, Tab/Shift+Tab to navigate sentences, Enter on results to continue. Keyboard-first.
 - Accessibility: sufficient contrast, screen-reader label for progress. The original spec asked for a non-colour error cue (underline or marker). The owner chose a Monkeytype-style look instead, so a wrong letter is marked by colour alone; wrong spaces are also marked by their dot. Revisit if a non-colour cue is wanted (for example a bold or underlined wrong letter, switchable in settings).
 
 ## Dashboard (main tab)

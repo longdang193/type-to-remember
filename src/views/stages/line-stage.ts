@@ -1,11 +1,11 @@
 import { Component, setIcon } from 'obsidian';
 import { lineCells } from '../../core/chunk/lines';
-import { hintText } from '../../core/chunk/hint';
+import { syntheticStructuralJoinOffsets } from '../../core/chunk/chunk';
 import { evaluateLine } from '../../core/match/match';
 import type { CharState } from '../../core/match/match';
 import { MIN_LINE_CELLS, lineCapacity } from '../../core/settings';
 
-import type { InputPosition, PluginSettings } from '../../core/settings';
+import type { PluginSettings } from '../../core/settings';
 import type { LineLayout } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
@@ -26,8 +26,6 @@ import type { Stage, StageHost } from './stage';
 /** Cells a space takes: one character plus the 0.5em of word spacing (`--ttr-word-space` in styles.css). */
 const SPACE_CELLS = 1.5;
 
-const VISIBLE_BEFORE = 1;
-const VISIBLE_AFTER = 4;
 const PROBE_CHARS = 64;
 const MAX_LAYOUT_PENALTY = 3;
 
@@ -81,12 +79,9 @@ function isLineSession(session: TypingSession | null): session is LineSession {
 	return session !== null && session.style === 'lines';
 }
 
-/**
- * The line style: a few lines of the prompt, the active one with a typing line directly under it (or
- * below all of them). Lines fill the pane and are cut again when it changes.
- */
+/** Inline line-practice surface with one mounted input and a source-aware document when available. */
 export class LineStage implements Stage {
-	readonly layoutKeys: readonly (keyof PluginSettings)[] = ['inputPosition', 'lineLayout'];
+	readonly layoutKeys: readonly (keyof PluginSettings)[] = ['lineLayout'];
 
 	private linesEl: HTMLElement | null = null;
 	private probe: HTMLElement | null = null;
@@ -96,7 +91,6 @@ export class LineStage implements Stage {
 	/** The typed text drawn over the real input, so a typed space shows as a dot like the prompt's. */
 	private typedEl: HTMLElement | null = null;
 	private renderedKey = '';
-	private renderedInputPosition: InputPosition = 'under';
 	/** Identifies the layout the session currently has, so an unchanged one is not applied again. */
 	private layoutKey = '';
 	private layoutCapacity = 0;
@@ -157,7 +151,7 @@ export class LineStage implements Stage {
 		if (!match.backspace && !match.stopOnError) return false;
 		const active = session.document()[snap.chunksDone]?.lines[snap.lineIndex];
 		if (!active) return false;
-		const chars = Array.from(active.typed);
+		const chars = Array.from(active.inputValue ?? '');
 		if (chars.length === 0) return false;
 		chars.pop();
 		const before = this.snapshotKey(snap);
@@ -188,18 +182,20 @@ export class LineStage implements Stage {
 		this.followInlineCaret = true;
 	}
 
+	refreshSentenceMarkers(): void {
+		const sourceDoc = this.sourceDoc;
+		if (sourceDoc?.status !== 'ready') return;
+		this.linesEl?.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
+			const anchor = sourceDoc.markers.find((item) => item.id === button.dataset.sentenceAnchorId);
+			if (anchor) button.disabled = this.isSentenceComplete(anchor);
+		});
+	}
+
 	// ---- input -------------------------------------------------------------------------------
 
 	/** Identifies which line is active, so a change means the line rows must be rebuilt. */
 	private snapshotKey(snap: LineSnapshot): string {
 		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunksDone}:${snap.lineIndex}`;
-	}
-
-	private effectiveInputPosition(): InputPosition {
-		const settings = this.host.settings();
-		if (settings.inputPosition === 'inline' && this.host.level() !== 1) return 'under';
-		if (settings.inputPosition === 'inline' && this.inlineFallbackReason !== null) return 'under';
-		return settings.inputPosition;
 	}
 
 	tick(): void {
@@ -265,7 +261,7 @@ export class LineStage implements Stage {
 		}
 		this.retryInlineWordsWhenWider();
 		const recut = this.applyLayout();
-		if (recut || this.effectiveInputPosition() !== this.renderedInputPosition || (this.inlineMode && this.inlineOverflowCheckPending)) {
+		if (recut || (this.inlineMode && this.inlineOverflowCheckPending)) {
 			this.render();
 			return true;
 		}
@@ -339,12 +335,10 @@ export class LineStage implements Stage {
 		if (this.snapshotKey(snap) !== before) {
 			this.followInlineCaret = true;
 			this.render();
-		} else if (this.effectiveInputPosition() === 'inline') {
-			this.updateInlineInput(session, snap);
 		} else {
-			if (this.input && this.input.value !== snap.typed) this.input.value = snap.typed;
-			this.updateActiveLine(snap);
+			this.updateInlineInput(session, snap);
 		}
+		this.refreshSentenceMarkers();
 	}
 
 	render(): void {
@@ -354,98 +348,44 @@ export class LineStage implements Stage {
 		const snap = session.snapshot();
 		const settings = this.host.settings();
 		this.renderedKey = this.snapshotKey(snap);
-		let position = this.effectiveInputPosition();
 		this.host.column()?.toggleClass('ttr-fit', settings.lineLayout === 'fit');
-		if (position === 'inline') {
-			const activeChunks = session.document();
-			const surfaceChunks = this.host.documentSurface?.() ?? activeChunks;
-			const built = this.resolveSourceDocument(surfaceChunks);
-			if (built && built.status === 'fallback') {
-				this.triggerInlineFallback(built.reason, false);
-				position = 'under';
-			} else if (built && built.status === 'ready') {
-				this.renderedInputPosition = 'inline';
-				this.sourceDoc = built;
-				const projectionSources = surfaceChunks === activeChunks ? null : this.sourceMarkdownByChunks(activeChunks);
-				this.projectionDoc = surfaceChunks === activeChunks
-					? built
-					: projectionSources ? buildInlineDocument(activeChunks, projectionSources) : null;
-				this.sourceSurfaceChunks = surfaceChunks;
-				this.renderSourceInline(built, surfaceChunks, snap);
-				return;
-			} else {
-				this.renderedInputPosition = 'inline';
-				this.sourceDoc = null;
-				this.projectionDoc = null;
-				this.sourceSurfaceChunks = [];
-				this.renderInline(session.document(), snap);
-				return;
-			}
-		}
-		this.renderedInputPosition = position;
-		this.resetInlineDocument();
-		linesEl.empty();
-		this.promptSpans = [];
-		this.input = null;
-		this.typedEl = null;
-		let activeChars = 0;
-		let activeRow: HTMLElement | null = null;
-		const level = this.host.level();
 
-		if (this.inlineFallbackReason !== null && settings.inputPosition === 'inline' && level === 1) {
-			linesEl.createDiv({
-				cls: 'ttr-inline-fallback-notice',
-				text: `Inline layout fell back to Under the active line for this note: ${this.inlineFallbackReason}.`,
-				attr: { role: 'status' },
-			});
+		// The source-aware renderer exposes answer text. Fade and Hint therefore use
+		// the established masked Inline surface, which keeps the real input in place.
+		if (this.host.level() !== 1) {
+			this.sourceDoc = null;
+			this.projectionDoc = null;
+			this.sourceSurfaceChunks = [];
+			this.renderInline(session.document(), snap);
+			return;
 		}
 
-		if (snap.chunk) this.host.renderChunkOrigin(linesEl, snap.chunk);
-
-		snap.lines.forEach((line, index) => {
-			const distance = index - snap.lineIndex;
-			if (distance < -VISIBLE_BEFORE || distance > VISIBLE_AFTER) return;
-			// Fade: a line you have finished is gone, so you cannot look back at it.
-			if (level === 2 && distance < 0) return;
-			const row = linesEl.createDiv({ cls: 'ttr-line' });
-			if (distance < 0) row.addClass('ttr-line-done');
-			if (distance > 0) row.addClass('ttr-line-next', `ttr-ahead-${distance}`);
-			const prompt = row.createDiv({ cls: 'ttr-prompt' });
-			prompt.dataset.cells = String(lineCells(line, SPACE_CELLS));
-			// Hint: only the first letter of each word shows. The hint is exactly as wide as the line.
-			const chars = Array.from(level === 3 ? hintText(line) : line);
-			// Every character is its own span so spaces can be drawn as centre dots. The text stays a real space.
-			const spans = chars.map((ch) => prompt.createSpan({ cls: ch === ' ' ? 'ttr-char ttr-space' : 'ttr-char', text: ch }));
-			if (distance !== 0) return;
-			row.addClass('ttr-line-active');
-			activeChars = lineCells(line, SPACE_CELLS);
-			activeRow = row;
-			for (const span of spans) {
-				span.addClass('ttr-pending');
-				this.promptSpans.push(span);
-			}
-		});
-
-		// The typing line goes under the active prompt line, or in a dock below all the lines.
-		// Either way it is exactly as wide as the active prompt line, in characters.
-		const host = position === 'below' ? linesEl.createDiv({ cls: 'ttr-input-dock' }) : activeRow;
-		if (host) {
-			host.setCssProps({ '--ttr-line-chars': String(activeChars) });
-			const wrap = host.createDiv({ cls: 'ttr-input-wrap' });
-			this.input = wrap.createEl('input', {
-				cls: 'ttr-input',
-				attr: { type: 'text', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' },
-			});
-			this.typedEl = wrap.createDiv({ cls: 'ttr-typed', attr: { 'aria-hidden': 'true' } });
-			labelWithHiddenText(this.input, 'Type the active line');
-			this.input.value = snap.typed;
-			this.input.disabled = snap.phase === 'paused';
+		const activeChunks = session.document();
+		const surfaceChunks = this.host.documentSurface?.() ?? activeChunks;
+		const built = this.resolveSourceDocument(surfaceChunks);
+		if (built?.status === 'fallback') {
+			this.triggerInlineFallback(built.reason, false);
+			this.sourceDoc = null;
+			this.projectionDoc = null;
+			this.sourceSurfaceChunks = [];
+			this.renderInline(activeChunks, snap);
+			return;
+		}
+		if (built?.status === 'ready') {
+			this.sourceDoc = built;
+			const projectionSources = surfaceChunks === activeChunks ? null : this.sourceMarkdownByChunks(activeChunks);
+			this.projectionDoc = surfaceChunks === activeChunks
+				? built
+				: projectionSources ? buildInlineDocument(activeChunks, projectionSources) : null;
+			this.sourceSurfaceChunks = surfaceChunks;
+			this.renderSourceInline(built, surfaceChunks, snap);
+			return;
 		}
 
-		this.updateActiveLine(snap);
-		this.host.afterRender();
-		if (snap.phase !== 'paused') this.focus();
-		this.guardOverflow();
+		this.sourceDoc = null;
+		this.projectionDoc = null;
+		this.sourceSurfaceChunks = [];
+		this.renderInline(activeChunks, snap);
 	}
 
 	private resetInlineDocument(): void {
@@ -636,16 +576,31 @@ export class LineStage implements Stage {
 		const input = this.input;
 		if (active && this.sourceDoc?.status === 'ready' && this.sourceState && this.projectionDoc?.status === 'ready') {
 			const typedChars = Array.from(active.typed);
+			const item = session?.document()[snap.chunksDone];
+			const projectionStarts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
+			const lineStart = projectionStarts?.[snap.lineIndex] ?? 0;
+			const auto = new Set(active.autoConsumedOffsets ?? []);
+			const synthetic = item ? syntheticStructuralJoinOffsets(item.chunk) : new Set<number>();
+			const typedPrefix = (end: number): string => {
+				let result = '';
+				for (let index = 0; index < Math.min(end, typedChars.length); index++) {
+					const offset = lineStart + Array.from(active.text).slice(0, index).join('').length;
+					if (!auto.has(offset) && !synthetic.has(offset)) result += typedChars[index] ?? '';
+				}
+				return result;
+			};
 			const projectionSegments = this.projectionDoc.segmentsByLineId.get(active.id) ?? [];
 			const projectionSeg = this.activeSegmentFor(projectionSegments, typedChars.length);
 			if (!projectionSeg) {
-				if (input.value !== active.typed) input.value = active.typed;
+				if (input.value !== (active.inputValue ?? '')) input.value = active.inputValue ?? '';
 				input.disabled = snap.phase === 'paused';
 				this.clearInlineCaret();
 				return;
 			}
-			const segTyped = typedChars.slice(projectionSeg.charStart).join('');
-			this.activePrefix = typedChars.slice(0, projectionSeg.charStart).join('');
+			const rawValue = Array.from(active.inputValue ?? '');
+			const rawPrefix = typedPrefix(projectionSeg.charStart);
+			const segTyped = rawValue.slice(Array.from(rawPrefix).length).join('');
+			this.activePrefix = rawPrefix;
 			const canonical = this.host.activeCanonicalPosition?.() ?? null;
 			if (!canonical) {
 				this.activeSegKey = projectionSeg.key;
@@ -661,7 +616,7 @@ export class LineStage implements Stage {
 				if (input.value !== segTyped) input.value = segTyped;
 				input.disabled = snap.phase === 'paused';
 				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
-					const cursor = Math.max(0, Math.min(segTyped.length, active.cursor - this.activePrefix.length));
+					const cursor = segTyped.length;
 					input.setSelectionRange(cursor, cursor);
 				}
 				return;
@@ -702,7 +657,7 @@ export class LineStage implements Stage {
 			if (input.value !== segTyped) input.value = segTyped;
 			input.disabled = snap.phase === 'paused';
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
-				const selection = Math.max(0, Math.min(segTyped.length, active.cursor - this.activePrefix.length));
+				const selection = segTyped.length;
 				input.setSelectionRange(selection, selection);
 			}
 			return;
@@ -713,10 +668,10 @@ export class LineStage implements Stage {
 			const rendered = this.inlineLines.get(active.id);
 			if (rendered) this.updateInlineProgress(rendered, active);
 			if (rendered) this.setInlineCaret(rendered, Array.from(active.typed.slice(0, active.cursor)).length);
-			if (input.value !== active.typed) input.value = active.typed;
+			if (input.value !== (active.inputValue ?? '')) input.value = active.inputValue ?? '';
 			input.disabled = snap.phase === 'paused';
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
-				input.setSelectionRange(active.cursor, active.cursor);
+				input.setSelectionRange(input.value.length, input.value.length);
 			}
 		} else this.clearInlineCaret();
 	}
@@ -729,6 +684,8 @@ export class LineStage implements Stage {
 	}
 
 	private isSentenceComplete(anchor: InlineDocumentAnchor): boolean {
+		const accepted = this.host.isSentenceComplete?.(anchor);
+		if (accepted !== undefined) return accepted;
 		const surface = this.host.documentSurface?.();
 		if (!surface || anchor.ranges.length === 0) return false;
 		return anchor.ranges.every((range) => {

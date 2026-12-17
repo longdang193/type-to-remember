@@ -110,7 +110,9 @@ export function focusedAttemptContent(
 	}
 	if (lineStart < 0) return null;
 
-	const codePointOffset = range.lineCharStart;
+	const lineChars = Array.from(line.text);
+	let codePointOffset = range.lineCharStart;
+	while (codePointOffset < range.lineCharEnd && /^\s$/u.test(lineChars[codePointOffset] ?? '')) codePointOffset++;
 	const utf16Offset = Array.from(line.text).slice(0, codePointOffset).join('').length;
 	const localStart = lineStart + utf16Offset;
 	const firstChunkIndex = (projection?.firstChunkIndex ?? 0) + range.chunkIndex;
