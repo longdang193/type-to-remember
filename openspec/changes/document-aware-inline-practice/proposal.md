@@ -35,34 +35,51 @@ and regression case below require checking the full sentence range.
 
 ## Required behavior
 
-- Use one authoritative practice state for actual typed ranges and the active
-  source position. Keep the existing sequential engine for the active range;
-  internal reuse of focused-attempt machinery is allowed, but there is one
-  visible document and no separate user-managed attempt workflow.
+- Keep one authoritative practice state in the existing `LineSession` for
+  actual typed ranges, per-chunk counters, and active source position. The
+  active chunk position is the active run's original chunk index; the number
+  of completed chunks remains a count and SHALL NOT select the active or next
+  run. Checkpoints serialize this state for durable Resume.
+- Sentence navigation SHALL move the active position in the existing
+  `LineSession` while retaining the same session, counters, input, and visible
+  document. A caret move SHALL NOT require checkpoint reconstruction or a new
+  session. Reuse existing session and progress mechanisms; do not introduce a
+  second typing engine or persistent progress store.
+- Resolve typed, pending, incorrect, and automatically consumed character
+  state once from the current edit and retained canonical progress. Rendering,
+  sentence completion, whole-document completion, summary credit, and Resume
+  SHALL use compatible results from that resolution. A genuine edit,
+  including Backspace to empty, supersedes retained state only in its edited
+  interval; untouched retained completion and partial input remain intact.
 - Identify each typed range by original chunk ID and canonical practice-text
-  offsets. Keep one active LineSession projection at a time; before a jump,
-  merge its partial/completed values and counters into canonical range state,
-  then build the next projection from the selected sentence through the
-  remaining practice content. Restarting a chunk clears only that chunk's
-  ranges and counters.
+  offsets inside the existing session state. Sentence navigation moves its
+  active position without constructing another session. Restarting a chunk
+  clears only that chunk's ranges and counters.
 - Jumps preserve partial and completed feedback. The selected sentence becomes
   typeable immediately when it is pending or partial; completed sentences
   remain visible with disabled markers and cannot be selected by marker or
   keyboard navigation.
-  Skipped content stays pending. Reaching the end of one focused projection
-  does not complete a document with unfinished required content.
+  Skipped content stays pending. Reaching the end of one active range does not
+  complete a document with unfinished required content.
 - Sentence completion is derived from canonical accepted character coverage.
   Every required character in an anchor must be checked before it is complete;
   accepting one live character cannot complete the sentence. Range completion
   must agree with typed or explicitly auto-consumed character coverage.
+- Missing or partial visual anchor mapping SHALL NOT reduce the required
+  canonical text or count unresolved required text as complete. Keep that text
+  typeable through the existing local fallback. Whole-document completion and
+  summary credit SHALL derive from required canonical practice coverage, not
+  from marker enumeration; an empty or incomplete marker set is not proof of
+  completion.
 - The latest actual input for the active range replaces older partial input,
-  including shorter values produced by backspace. Resume reconstructs the
-  contiguous typed prefix from all relevant retained ranges, not the first
-  matching range.
+  including shorter values produced by backspace. Resume restores the session
+  from its serialized ranges without replaying input or selecting the first
+  matching overlap.
 - Automatic progression cannot leave an unfinished active sentence merely
   because a later sentence is already complete.
-- Save non-contiguous completed and partial ranges with the active sentence so
-  close and resume restore the same state without replaying input.
+- Serialize non-contiguous completed and partial session ranges with the
+  active sentence so close and Resume restore the same state without replaying
+  input.
 - Capture coarse source-block ownership before text simplification, splitting,
   and chunk merging, alongside stable practice-piece IDs and extraction
   order. Fine character provenance remains optional. If ownership cannot be
@@ -143,14 +160,14 @@ and regression case below require checking the full sentence range.
 - Map typed feedback with expected source-character widths in UTF-16 offsets,
   so a mistyped supplementary Unicode character does not shift feedback for
   subsequent source characters.
-- Build each deferred checkpoint from one coherent current session and
-  projection. Navigation first captures the old projection, then replaces any
-  pending save with the current state; failed writes retain dirty progress for
-  a later ordinary flush or close.
-- Use one whole-document completion decision for input and projection
-  transitions. Skip already completed sentences inside a projection and
-  resolve the next unfinished sentence from actual retained range coverage,
-  including overlapping ranges and sentences spanning chunks. Explicit time
+- Build each deferred checkpoint from one coherent current session.
+  Navigation changes its active position; pending saves use the latest session
+  state, and failed writes retain dirty progress for a later ordinary flush or
+  close.
+- Use one whole-document completion decision for input and active-position
+  changes. Skip already completed sentences and resolve the next unfinished
+  sentence from actual retained range coverage, including legacy overlapping
+  ranges and sentences spanning chunks. Explicit time
   or word-count limits end their exercise with partial progress and no false
   document-completion credit. Do not treat unresolved visual mapping as
   completion.
@@ -244,3 +261,17 @@ retained partial precedence, automatic skipping, whole-document whitespace
 coverage, and canonical-position Resume. The review did not reproduce the
 combined sequence in Obsidian. This follow-up tightens the behavioral contract
 and regression targets without adding a new progress or completion subsystem.
+
+The static review of `333135a` confirms that the earlier per-character
+premature-success and stale-marker defects are fixed, but identifies additional
+source-level defects: active chunk position is inferred from completed count;
+the renderer can overwrite retained feedback with pending state; completion,
+restoration, and rendering use different progress precedence; unresolved
+anchor ranges can be omitted from completion; and whole-document completion
+can succeed when eligible content has no resolved markers. The review did not
+run automated tests or reproduce the combined list-item scenario in Obsidian.
+These are implementation and regression targets, while the exact runtime
+trigger and the source-level performance concern remain unverified. The
+recommended single-session navigation direction is recorded as the target
+design; correctness fixes should not add another progress authority or make a
+large-note performance claim without measurement.

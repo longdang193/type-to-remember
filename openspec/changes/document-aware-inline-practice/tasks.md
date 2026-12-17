@@ -437,3 +437,70 @@ runtime symptoms as unconfirmed until the interaction checks below are run.
 The review is static evidence: it did not run tests or reproduce the combined
 runtime sequence. Keep these tasks open until automated and Obsidian checks
 establish the outcomes.
+
+## Phase 11 — Unify progress ownership and active position
+
+The static review of `333135a` confirms that the earlier character-loop and
+stale-marker defects were fixed, but identifies new source-level hazards in
+active chunk indexing, feedback precedence, unresolved range handling, and
+document completion. CodeGraph inspection confirms those code paths. The
+review did not execute automated tests or reproduce the complete Congestion
+list-item sequence in Obsidian; the exact combined runtime trigger remains
+unconfirmed.
+
+### P0 — Correct the session's active position and progress authority
+
+- [ ] Report the active run's original `chunkIndex` independently from
+  `chunksDone`; audit every consumer so counts are not used as document
+  positions.
+- [ ] When a run completes, select the next unfinished run by its actual run
+  state, including restored sessions with later completed chunks; do not use
+  the number of completed runs as an array index.
+- [ ] Move sentence navigation within the existing `LineSession` while
+  retaining the mounted document, focus-managed input, per-chunk counters, and
+  session identity. Keep checkpoint serialization for durable Resume rather
+  than in-memory caret movement.
+- [ ] Resolve current edits, retained partial/completed state, auto-consumed
+  characters, and pending characters once. Make rendering, sentence
+  completion, document completion, summary credit, and Resume consume
+  compatible resolved state; untouched projection-pending state must not
+  overwrite retained feedback.
+- [ ] Preserve the rule that a real edit, including Backspace to empty,
+  supersedes prior input only inside the edited interval. Untouched completed
+  and partial intervals remain intact, and auto-consumed characters do not
+  count as keystrokes or accuracy credit.
+- [ ] Treat missing or partially resolved anchor ranges as unknown required
+  coverage. Do not omit them from completion; preserve local fallback typing
+  without blocking the rest of the session.
+- [ ] Derive whole-document completion and chunk summary credit from the same
+  required canonical coverage. Missing markers and empty marker sets must not
+  make eligible content complete; preserve timed and word-count exercise
+  limits.
+
+### Regression proof
+
+- [ ] Reuse the existing Markdown list fixture to test `Congestion` as an
+  actual list item: type the prefix, navigate away, inspect marker and per-
+  character feedback, return, and verify input and caret restoration. Cover
+  direct selection and sequential arrival, with Stop on error on and off.
+- [ ] Test restored progress with chunk 0 active, chunk 1 unfinished, and a
+  later chunk already completed. Assert snapshot position, displayed caret,
+  next-run selection, counters, and summary all refer to the correct runs.
+- [ ] Test one resolved and one unresolved range within a sentence, plus an
+  eligible chunk with no resolved sentence markers. Confirm neither sentence
+  nor whole-document completion succeeds until required canonical content is
+  covered, and confirm summary credit agrees.
+- [ ] Test progress precedence for correct and incorrect partial text,
+  Backspace to a shorter prefix and to empty, untouched completed neighbors,
+  untouched partial ranges, and automatically consumed punctuation.
+- [ ] Measure ordinary typing on a representative long note before adding
+  performance optimizations. Treat source-level operation counts as a risk to
+  investigate, not as proof of user-visible lag.
+- [ ] In Obsidian, verify the full list-item navigation scenario and the
+  out-of-order restored-chunk scenario. Automated tests alone do not establish
+  native caret placement, marker paint, or retained feedback visibility.
+
+Do not add another progress database, renderer-owned progress cache, revision
+history, transaction framework, or broad navigation engine. Fix the active
+session's ownership and control flow; keep the single-session navigation move
+incremental and retain local rendering fallback.

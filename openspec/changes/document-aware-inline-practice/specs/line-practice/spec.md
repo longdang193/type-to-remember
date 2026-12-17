@@ -403,25 +403,42 @@ but their markers SHALL be disabled and activation SHALL be ignored.
 
 ### Requirement: Keep one canonical range progress state
 
-The system SHALL keep one authoritative state for completed/partial ranges,
-their typed values and chunk counters, and the active sentence/range. A range
-identity SHALL use original chunk ID and canonical practice offsets; an
-unmapped range SHALL also use its stable practice-piece ID.
+The existing `LineSession` SHALL own one authoritative state for
+completed/partial ranges and their typed values. A range identity SHALL use
+original chunk ID and canonical practice offsets; an unmapped range SHALL also
+use its stable practice-piece ID. Checkpoints SHALL serialize session state
+for durable Resume.
 
 #### Scenario: Preserve ranges outside the active session
 
 - **GIVEN** the learner has partially typed one sentence
-- **WHEN** the practice view projects another active sentence
+- **WHEN** the active sentence moves to another range
 - **THEN** the partial value and completion state remain in the canonical
   range state
 - **AND** untyped and skipped ranges remain incomplete
 
+### Requirement: Keep active chunk position separate from completed count
+
+The active chunk position SHALL come from the active run's original chunk
+index. The completed-chunk count SHALL remain a count and SHALL NOT be used as
+an active position or as an index for selecting the next unfinished run.
+
+#### Scenario: Keep active position independent of completion count
+
+- **GIVEN** a restored session has an unfinished active chunk before a later
+  chunk that is already complete
+- **WHEN** the learner types or advances from the active chunk
+- **THEN** the snapshot and caret identify the actual active chunk
+- **AND** the completed-chunk count remains an independent statistic
+- **AND** completion advances to the next unfinished chunk rather than
+  indexing the run list by the number of completed chunks
+
 ### Requirement: Reconcile edits in overlapping progress ranges
 
-When a projection is saved or replaced, its actual edited interval SHALL
-replace superseded partial coverage within that interval while preserving
-coverage outside it. Empty untouched projections SHALL NOT overwrite genuine
-progress. Completed content SHALL remain complete unless explicitly restarted.
+When resolving legacy overlapping ranges or applying an edit, the actual
+edited interval SHALL replace superseded coverage while preserving coverage
+outside it. Backspace to empty replaces the edited interval. Untouched
+completed and partial ranges remain unchanged.
 
 #### Scenario: Restore partial input from overlapping ranges
 
@@ -434,22 +451,84 @@ progress. Completed content SHALL remain complete unless explicitly restarted.
 - **AND** `ox` is not reintroduced
 - **AND** completed progress outside the edited interval remains unchanged
 
-### Requirement: Replace the active LineSession on navigation
+### Requirement: Navigate by moving the active position in the existing session
 
-Only one sequential LineSession SHALL be active at a time. It SHALL cover the
-selected sentence through the remaining practice content. Before a jump
-replaces it, the system SHALL merge its typed values, completion states, and
-counters into canonical range state. The next session SHALL be projected from
-that state, preserving prior ranges and leaving skipped ranges untouched.
+Sentence navigation SHALL move the active position in the existing
+`LineSession`. A navigation action SHALL NOT reconstruct a session or use
+checkpoint serialization to move the caret. The session, per-chunk counters,
+focus-managed input, and mounted document SHALL remain in place. Navigation
+preserves canonical progress and leaves skipped ranges untouched.
 
-#### Scenario: Jump from a partial range
+#### Scenario: Jump from a partial range without replacing the session
 
 - **GIVEN** the learner partially typed one sentence
 - **WHEN** another sentence is activated
 - **THEN** the partial feedback remains available at the first sentence
 - **AND** the selected sentence becomes immediately typeable
-- **AND** the new LineSession covers the selected sentence through the
-  remaining practice content
+- **AND** the existing session and its counters remain in place
+- **AND** the caret moves to the selected sentence in the same document
+
+### Requirement: Resolve progress identically for feedback and completion
+
+Rendering, sentence completion, whole-document completion, summary credit,
+and Resume SHALL use the same resolved session progress. Pending state from an
+untouched range SHALL NOT erase retained feedback. Real edits supersede
+prior state only inside the edited interval. Automatically consumed characters
+remain distinct from typed input and SHALL NOT affect typing statistics.
+
+#### Scenario: Keep partial feedback visible after navigation
+
+- **GIVEN** the learner typed `Congestion` in
+  `Congestion control to protect the network`
+- **WHEN** the learner navigates to another sentence
+- **THEN** the Congestion sentence remains incomplete and its marker remains
+  enabled
+- **AND** the `Congestion` prefix retains correct feedback while the
+  untouched suffix remains pending
+- **AND** returning restores the same partial input and caret position
+
+#### Scenario: Apply a real edit without erasing untouched ranges
+
+- **GIVEN** retained progress contains a completed sentence and a partial
+  sentence in different canonical intervals
+- **WHEN** the learner edits or deletes the partial sentence's current input
+- **THEN** only that edited interval reflects the latest input
+- **AND** untouched completed and partial intervals retain their prior state
+- **AND** backspaced characters do not regain old feedback or input
+
+### Requirement: Treat unresolved mapping as incomplete required coverage
+
+Failure to resolve a visual sentence range SHALL NOT remove canonical
+practice characters from completion requirements. Missing or partial mapping
+SHALL NOT establish sentence or document completion. Eligible unresolved text
+SHALL remain typeable through the existing canonical fallback.
+
+#### Scenario: Keep an unresolved part of a sentence incomplete
+
+- **GIVEN** a sentence contains multiple required canonical ranges and one
+  range cannot be resolved to a rendered line
+- **WHEN** sentence completion is evaluated
+- **THEN** unresolved required characters remain incomplete unless canonical
+  input state proves their coverage
+- **AND** practice continues through the local fallback without dropping the
+  text or disabling its available navigation
+
+### Requirement: Derive whole-document completion and summary from required coverage
+
+Whole-document completion and chunk summary credit SHALL derive from the same
+required canonical practice coverage. Sentence markers SHALL be navigation
+controls and SHALL NOT define which eligible content is required. An empty or
+incomplete resolved marker set SHALL NOT establish document completion.
+
+#### Scenario: Keep eligible content pending when its marker is unavailable
+
+- **GIVEN** an eligible chunk contains required text but no sentence marker
+  can be resolved for some or all of it
+- **WHEN** document completion and summary credit are evaluated
+- **THEN** the missing marker does not make the required text complete
+- **AND** the text remains available through the canonical fallback
+- **AND** document completion and chunk summary credit agree about required
+  coverage
 
 ### Requirement: Keep completed sentence markers disabled
 
@@ -534,14 +613,14 @@ stale activations SHALL be rejected.
 - **THEN** the affected marker immediately becomes enabled and pending
 - **AND** other chunks' markers retain their completion state
 
-### Requirement: Skip completed sentences inside the active projection
+### Requirement: Skip completed sentences inside the active session
 
-Sequential typing SHALL advance past completed sentences within an active
-LineSession projection. It SHALL preserve progress in the canonical range
-record and continue at the next unfinished sentence without replaying
-completed input or crediting skipped content.
+Sequential typing SHALL advance past completed sentences within the active
+`LineSession`. It SHALL preserve session progress and continue at the next
+unfinished sentence without replaying completed input or crediting skipped
+content.
 
-#### Scenario: Continue after a completed sentence inside a projection
+#### Scenario: Continue after a completed sentence inside the active session
 
 - **GIVEN** sentences 1, 3, and 5 are complete, sentence 2 is active, and
   sentence 4 is pending
@@ -567,7 +646,7 @@ completed input or crediting skipped content.
 When a timed or word-count exercise reaches its configured limit, the exercise
 SHALL end and retain partial progress. Stopping at a limit SHALL NOT mark
 unfinished document content complete, award document-completion credit, or
-start another projection. Unlimited whole-document practice SHALL continue
+start another session. Unlimited whole-document practice SHALL continue
 until all required content is complete.
 
 #### Scenario: End a timed exercise with unfinished content
@@ -578,7 +657,7 @@ until all required content is complete.
 - **THEN** the exercise ends with its current partial progress
 - **AND** unfinished content remains pending without document-completion
   credit
-- **AND** no new projection is started
+- **AND** the session remains at its configured exercise limit
 
 #### Scenario: End a word-count exercise at its target
 
@@ -623,7 +702,7 @@ until all required content is complete.
 
 - **GIVEN** completed and pending sentences occur before and after the active
   sentence, including a sentence whose eligible text spans multiple chunks
-- **WHEN** input finishes the active projection or a non-terminal timer tick
+- **WHEN** input or a non-terminal timer tick reaches an exhausted active range
   observes its finished phase
 - **THEN** the next unfinished sentence after the current position becomes
   active when one remains
@@ -633,10 +712,10 @@ until all required content is complete.
 - **AND** all required content must be complete before whole-document results
   are shown
 
-#### Scenario: Do not finish whole-document practice from a projection
+#### Scenario: Do not finish whole-document practice from an active range
 
-- **GIVEN** a focused projection reports finished while required document text
-  remains pending
+- **GIVEN** the active range is finished while required document text remains
+  pending
 - **WHEN** typing or a non-terminal timer tick observes that finished phase
 - **THEN** the shared whole-document completion decision selects unfinished
   content
@@ -644,18 +723,17 @@ until all required content is complete.
 
 ### Requirement: Keep deferred checkpoints coherent across navigation
 
-Deferred checkpoint construction SHALL use a session and projection whose
-range metadata belong to the same navigation state. Before replacing a
-projection, its latest progress SHALL be captured against that projection.
-Pending deferred work SHALL be replaced or resolved against the current
-coherent state while retaining the active writer ownership guard.
+Deferred checkpoint construction SHALL serialize one coherent current
+`LineSession` state. Pending deferred work SHALL be replaced or resolved
+against the latest session state while retaining the active writer ownership
+guard. Checkpoint serialization SHALL NOT be needed to navigate in memory.
 
 #### Scenario: Navigate before a deferred save flushes
 
-- **GIVEN** a checkpoint save is pending for the active sentence projection
+- **GIVEN** a checkpoint save is pending for the active session
 - **WHEN** the learner activates another sentence before the flush
-- **THEN** the old projection is captured with its own offsets and typed value
-- **AND** the deferred save uses one coherent current session/projection
+- **THEN** the session retains its typed values and moves its active position
+- **AND** the deferred save serializes one coherent current session state
 - **AND** checkpoint validation accepts the valid progress
 
 ### Requirement: Retry failed checkpoint writes
@@ -1083,7 +1161,7 @@ checkpoint state. Sentence markers SHALL be hidden in review.
 
 ### Requirement: Continue practice when sentence resolution fails
 
-If the active projection finishes while required canonical practice remains,
+If the active range finishes while required canonical practice remains,
 and the next sentence anchor cannot be resolved, Inline practice SHALL
 continue at the first unfinished canonical practice position. An unresolved
 or partially resolved anchor SHALL NOT count as completion. Recovery SHALL use
@@ -1092,14 +1170,14 @@ a retry state machine or discard eligible content.
 
 #### Scenario: Continue at canonical progress after anchor resolution fails
 
-- **GIVEN** the active projection is finished and required canonical practice
+- **GIVEN** the active range is finished and required canonical practice
   remains pending
 - **AND** no valid source sentence anchor can be resolved
 - **WHEN** input completion or a timer transition advances practice
 - **THEN** practice continues from the first unfinished canonical position
 - **AND** unresolved or partially mapped ranges remain pending until actually
   accepted by the typing engine
-- **AND** the session does not remain stuck on a finished projection
+- **AND** the session advances rather than remaining at a finished range
 
 ### Requirement: Use Inline as the only Line input position
 
@@ -1347,14 +1425,13 @@ or marker node SHALL NOT preserve stale completion state.
 - **WHEN** all required characters become complete
 - **THEN** its marker becomes disabled without requiring navigation away and back
 
-### Requirement: Capture progress across sequential practice
+### Requirement: Preserve progress across sequential practice
 
-When a focused projection is replaced or checkpointed, the system SHALL capture
-actual edits across the outgoing projection, including later sentences reached
-sequentially after the original marker selection. It SHALL use current session
-state and the canonical edited interval. Untouched pending or merely restored
-suffixes SHALL NOT overwrite retained progress. Genuine completed neighboring
-coverage SHALL remain complete until explicit restart.
+The active `LineSession` SHALL retain actual edits across its runs, including
+sentences reached sequentially after marker selection. Untouched pending or
+merely restored content SHALL NOT overwrite retained progress. Genuine
+completed coverage outside a real edited interval SHALL remain complete; a
+current edit may reopen only the interval it changes.
 
 #### Scenario: Retain sequentially reached text and partial progress
 
@@ -1369,9 +1446,9 @@ coverage SHALL remain complete until explicit restart.
 
 A current edit SHALL supersede older partial coverage within its canonical
 edited interval, including a shorter value or deletion to an empty value.
-Retained partial progress applies outside the current edited interval.
-Completed coverage remains complete until explicit restart. Completion,
-rendering, and restoration SHALL use the same precedence.
+Retained partial or completed progress applies outside the current edited
+interval. Completion, rendering, summary credit, and restoration SHALL use the
+same precedence.
 
 #### Scenario: Apply a shorter correction over an older partial
 
