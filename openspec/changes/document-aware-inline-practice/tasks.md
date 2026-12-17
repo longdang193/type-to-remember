@@ -31,8 +31,9 @@
 
 ## Phase 3 — Click-and-type navigation
 
-- [x] Make one sentence action activate the target, restore input focus, and
-  allow immediate typing by pointer or keyboard.
+- [x] Make one sentence action activate the target and focus the real input
+  by pointer or keyboard. Visible caret placement and live typed feedback have
+  separate open acceptance tasks below.
 - [x] Rebase focused chunk-piece and provenance offsets so paragraph sentence
   jumps retain their original source block and earlier feedback.
 - [x] Keep text before a focused sentence visible in the source document,
@@ -54,8 +55,9 @@
 - [x] Keep one sequential LineSession projection at a time; before a jump,
   merge typed values, completion states, and counters into canonical range
   progress, then project the selected sentence through the remaining content.
-- [x] Preserve partial/completed feedback across forward and backward jumps;
-  keep skipped content pending and prevent duplicate unique/chunk credit.
+- [x] Preserve partial/completed feedback in the rendered source after live
+  typing, corrections, and forward/backward jumps; stale canonical snapshots
+  must not delay or omit character feedback.
 - [x] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
   completed sentence revisit, and all markers remaining available after jumps.
 - [x] Define document completion so the final sentence does not complete a
@@ -94,11 +96,75 @@
   piece-local sentence markers.
 - [ ] Verify unsupported provenance handling in `inline-document` and the
   supplied smoke-test document in Obsidian.
-- [x] Run targeted automated checks and a short integrated Obsidian smoke
-  check; no new browser-testing infrastructure or comprehensive theme matrix.
+- [x] Run targeted automated checks and a short Obsidian smoke check for
+  document structure and navigation; no new browser-testing infrastructure or
+  comprehensive theme matrix.
 - [x] Preserve existing Copy, Fade, Hint, Under, Below, matching, chunk
   identity, scheduling, and session-summary behavior.
 
 Phases indicate delivery order, not runtime stages or approval gates. The hover
 correction and Unicode validation can proceed independently of document and
 progress-model work.
+
+## Phase 6 — Caret and uninterrupted typing follow-up
+
+The consolidated review of `1d17f8d` and `86ac1cd` reports visible caret,
+feedback, and paragraph-to-list interaction problems. The reported causes are
+static-analysis findings; verify the user-visible outcomes in Obsidian.
+
+### P0 — Correct caret, feedback, and progression
+
+- [ ] Show the visual caret at the canonical next character immediately after
+  activating a sentence, even when the real input value is empty; handle the
+  document endpoint and IME without losing keyboard input.
+- [x] Keep one focusable input available as the active sentence changes; do
+  not depend on reparenting it beside character spans to place the caret.
+- [x] Apply current typing and backspace states to existing canonical
+  character spans immediately without rebuilding the whole document for each
+  keystroke or adding another progress store.
+- [x] Automatically advance across only synthetic separators known to join
+  distinct eligible source blocks or list items. Preserve ordinary word
+  spaces and exact-code whitespace; structural advancement adds no keystrokes,
+  mistakes, or accuracy credit.
+- [x] Keep input and practice state functional when a source character mapping
+  is unavailable; retain eligible text and progress, use or omit the visual
+  caret locally, and recover when mapping becomes available.
+
+### P1 — Resolve boundaries and keep the document readable
+
+- [x] Resolve shared line and segment boundaries toward the next eligible
+  character, handle the true endpoint, and use consistent Unicode character
+  offsets.
+- [x] Keep paragraph segments inline for natural wrapping without changing
+  wrapping when a sentence becomes active; preserve list-item grouping and
+  exact-code logical lines.
+- [x] Keep sentence markers aligned and accessible without covering
+  punctuation or being clipped; replace the document-aware Inline violet
+  row-start indicator with a subtle active-sentence underline and separate
+  character caret.
+- [ ] Verify wrong-character cues remain visible with the underline and keep
+  other practice-mode focus styling unchanged.
+
+### P2 — Reduce navigation churn
+
+- [ ] Retain the mounted document and input during sentence navigation where
+  practical, avoiding unnecessary Markdown rerendering, focus loss, and scroll
+  changes. Keep this secondary to correct caret placement, immediate feedback,
+  and uninterrupted typing.
+
+### Regression proof
+
+- [x] Add targeted tests for empty-input caret targets, boundary and Unicode
+  positions, immediate typed/backspace feedback, structural auto-advance,
+  mapping failure, and paragraph wrapping. Do not add a browser-test framework
+  solely for these cases.
+- [x] In Obsidian, activate the “See the other protocol for contrast” marker
+  and confirm the caret appears before `S`; type `See` and backspace while
+  confirming immediate feedback and retained input focus.
+- [x] Type continuously from the paragraph through the three list items and
+  into the following paragraph without entering invisible separators; confirm
+  ordinary word spaces remain required and excluded code/math/quotes remain
+  visible but untyped.
+- [ ] Verify marker alignment, active-sentence underline across wrapped text,
+  natural paragraph wrapping, Unicode caret placement, and no obscured or
+  clipped punctuation in the regression note.

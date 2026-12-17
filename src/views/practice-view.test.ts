@@ -522,7 +522,7 @@ describe('Inline Copy layout geometry', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('keeps an oversized Words token on the active input row and follows horizontal input scrolling without per-key geometry reads', async () => {
+	it('keeps one native input stable while an oversized Words prompt progresses without geometry reads', async () => {
 		const oversized = 'oversized-token-that-is-much-wider-than-a-narrow-pane';
 		const { root, getSettings } = await setupView({
 			chunks: [makeChunk(`${oversized} next words keep the line in Words layout`)],
@@ -530,22 +530,22 @@ describe('Inline Copy layout geometry', () => {
 		});
 
 		const input = root.querySelector('input');
-		const row = input?.parentElement;
+		const inputHost = input?.parentElement;
+		const row = root.querySelector('.ttr-inline-active');
 		const prompt = row?.querySelector('.ttr-prompt');
 		expect(row?.classList.contains('ttr-inline-active')).toBe(true);
 		expect(prompt?.querySelectorAll('.ttr-char').map((char) => char.textContent).join('')).toContain(oversized);
 		expect(getSettings().lineLayout).toBe('words');
 
-		if (!input || !row || !prompt) throw new Error('Expected Inline prompt and input');
+		if (!input || !row || !prompt || !inputHost) throw new Error('Expected Inline prompt and input');
 		input.value = 'o';
 		input.dispatch('input');
 		row.rectCalls = 0;
-		input.scrollLeft = 23;
 		input.value = 'over';
 		input.dispatch('input');
 
-		expect(prompt.style['--ttr-inline-scroll']).toBe('23px');
 		expect(row.rectCalls).toBe(0);
+		expect(input.parentElement).toBe(inputHost);
 		expect(getSettings().lineLayout).toBe('words');
 	});
 
@@ -633,22 +633,26 @@ describe('Inline Copy layout geometry', () => {
 		const sync = vi.spyOn(stage as unknown as { syncInlineDocument: (...args: unknown[]) => unknown }, 'syncInlineDocument');
 		const bar = (view as unknown as { bar: SessionBar }).bar;
 		const barRender = vi.spyOn(bar as unknown as { render: () => void }, 'render');
-		const row = input.parentElement;
-		const prompt = row?.querySelector('.ttr-prompt');
+		const inputHost = input.parentElement;
+		const activeRow = root.querySelector('.ttr-inline-active');
+		const prompt = activeRow?.querySelector('.ttr-prompt');
 		const chars = prompt?.querySelectorAll('.ttr-char') ?? [];
 		const firstChar = chars[0];
 		const secondChar = chars[1];
+		const nextChar = chars[2];
 
 		input.value = 'al';
 		input.dispatch('input');
 
 		expect(sync).not.toHaveBeenCalled();
 		expect(barRender).not.toHaveBeenCalled();
-		expect(input.parentElement).toBe(row);
+		expect(input.parentElement).toBe(inputHost);
+		expect(inputHost?.classList.contains('ttr-inline-doc')).toBe(true);
 		expect(prompt?.querySelectorAll('.ttr-char')[0]).toBe(firstChar);
 		expect(prompt?.querySelectorAll('.ttr-char')[1]).toBe(secondChar);
 		expect(firstChar?.classList.contains('ttr-correct')).toBe(true);
 		expect(secondChar?.classList.contains('ttr-correct')).toBe(true);
+		expect(nextChar?.classList.contains('ttr-inline-caret-before')).toBe(true);
 	});
 });
 
@@ -1033,16 +1037,24 @@ describe('Inline Copy contrast and focus styling', () => {
 		expect(plainWrongSpaceRule).toContain('box-shadow:');
 	});
 
-	it('removes the full-width active-row highlight while keeping local focus and caret cues', () => {
+	it('uses a distinct character caret and active-sentence underline without a row-start cue', () => {
 		const css = readStyles();
-		const focusWithinRule = ruleBody(css, '.ttr-inline-line:focus-within');
-		expect(focusWithinRule).not.toMatch(/\bbackground(?:-color)?\s*:/);
-		expect(focusWithinRule).toContain('box-shadow: inset 2px 0 var(--interactive-accent)');
+		const caretRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-inline-caret-before');
+		expect(caretRule).toContain('box-shadow: inset 1px 0 var(--text-accent)');
+		const activeRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-inline-sentence-active');
+		expect(activeRule).toContain('text-decoration: underline');
+		const wrongActiveRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-wrong.ttr-inline-sentence-active');
+		expect(wrongActiveRule).toContain('text-decoration-color: var(--text-error)');
+		expect(css).not.toContain('box-shadow: inset 2px 0 var(--interactive-accent)');
+		const inlineMarker = ruleBody(css, '.ttr-sentence-anchor-inline');
+		expect(inlineMarker).toContain('width: 1.6rem');
+		const inlineMarkerButton = ruleBody(css, '.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn-inline');
+		expect(inlineMarkerButton).toContain('left: 0');
 
 		const inlineInputFocusRule = ruleBody(css, '.ttr-practice .ttr-input.ttr-inline-input:focus');
 		expect(inlineInputFocusRule).toContain('border-color: transparent');
 		expect(inlineInputFocusRule).toContain('outline: none');
-		expect(inlineInputFocusRule).toContain('caret-color: var(--text-accent)');
+		expect(inlineInputFocusRule).toContain('caret-color: transparent');
 
 		const inlineHoverRule = ruleBody(css, '.ttr-practice .ttr-inline-input:hover');
 		expect(inlineHoverRule).toContain('background: transparent');
@@ -1251,22 +1263,25 @@ describe('Source-aware Inline Copy document and review', () => {
 		const paragraphs = root.querySelectorAll('.ttr-doc-paragraph');
 		expect(paragraphs).toHaveLength(2);
 
-		// Type the headingless first paragraph plus the synthetic join space into input inside paragraph 1.
+		// Type the headingless first paragraph plus the synthetic join space through the stable input.
 		const input = root.querySelector('input');
-		expect(input).not.toBeNull();
-		expect(paragraphs[0]?.querySelector('input')).toBe(input);
+		if (!input) throw new Error('Expected Inline input');
+		const inputHost = root.querySelector('.ttr-lines');
+		expect(input.parentElement).toBe(inputHost);
+		expect(paragraphs[0]?.querySelector('input')).toBeNull();
 
-		input!.value = 'First paragraph. ';
-		input!.dispatch('input');
+		input.value = 'First paragraph. ';
+		input.dispatch('input');
 
-		// Caret and input must jump across the read-only code block into paragraph 2, with empty segment input.
-		expect(paragraphs[1]?.querySelector('input')).toBe(input);
-		expect(input!.value).toBe('');
+		// The visual caret advances across the read-only code block while input ownership stays stable.
+		expect(input.parentElement).toBe(inputHost);
+		expect(paragraphs[1]?.querySelector('input')).toBeNull();
+		expect(input.value).toBe('');
 
 		// Backspace at segment 2 start moves back to paragraph 1.
-		input!.dispatch('keydown', { key: 'Backspace' });
-		expect(paragraphs[0]?.querySelector('input')).toBe(input);
-		expect(input!.value).toBe('First paragraph.');
+		input.dispatch('keydown', { key: 'Backspace' });
+		expect(input.parentElement).toBe(inputHost);
+		expect(input.value).toBe('First paragraph.');
 		expect(session.snapshot().typed).toBe('First paragraph.');
 	});
 
@@ -1376,6 +1391,118 @@ describe('Source-aware Inline sentence practice markers', () => {
 
 	afterEach(() => {
 		vi.unstubAllGlobals();
+	});
+
+	it('places the focused caret at a mid-paragraph sentence after reflow and retains surrounding structure', async () => {
+		const targetSentence = 'See the other protocol for contrast.';
+		const paragraph = 'TEST is a **connection-oriented** protocol. It uses a three-way handshake: SYN, SYN-ACK, then ACK, so both sides agree on initial sequence numbers before any data flows. See [[UDP|the other protocol]] for contrast.';
+		const markdown = [
+			'# Networking',
+			'',
+			'## TCP',
+			'',
+			paragraph,
+			'',
+			'- Reliable delivery through acknowledgements',
+			'- Ordered delivery through sequence numbers',
+			'- Congestion control to protect the network',
+			'',
+			'## UDP',
+			'',
+			'TEST2 is connectionless and has no handshake, no ordering and no retransmission, which makes it fast and light. It suits DNS lookups, video calls and games where a late packet is worse than a lost one.',
+		].join('\n');
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'fit', level: 1, includeLists: true },
+		});
+
+		const probe = root.querySelector('.ttr-probe')!;
+		const probeChar = probe.querySelector('span')!;
+		probe.rectHeight = 20;
+		probeChar.rectWidth = 640; // 10px per character
+		probe.clientWidthValue = 1300; // the target shares a wrapped line beginning at "initial sequence"
+		(window as unknown as { requestAnimationFrame: (cb: () => void) => number }).requestAnimationFrame = (cb) => {
+			cb();
+			return 1;
+		};
+		const stage = (view as unknown as { stage: LineStage }).stage;
+		stage.scheduleRelayout();
+		expect(getActiveSession(view).snapshot().lines.length).toBeGreaterThan(1);
+
+		const originalText = getActiveSession(view).snapshot().chunk?.text ?? '';
+		const expectedOffset = originalText.indexOf(targetSentence);
+		const targetButton = root.querySelectorAll('.ttr-sentence-btn')
+			.find((button) => button.getAttribute('aria-label') === `Go to sentence: ${targetSentence}`);
+		expect(expectedOffset).toBeGreaterThan(0);
+		expect(targetButton).toBeDefined();
+		const markers = (stage as unknown as { sourceDoc: { markers: Array<{ id: string; ranges: Array<{ lineId: string; lineIndex: number; lineCharStart: number }> }> } }).sourceDoc.markers;
+		const targetAnchor = markers.find((anchor) => anchor.id === targetButton?.dataset.sentenceAnchorId);
+		expect(targetAnchor?.ranges[0]?.lineIndex).toBeGreaterThan(0);
+		expect(targetAnchor?.ranges[0]?.lineCharStart).toBeGreaterThan(0);
+		const targetLine = getActiveSession(view).document().flatMap((chunk) => chunk.lines).find((line) => line.id === targetAnchor?.ranges[0]?.lineId);
+		expect(targetLine?.text.startsWith('initial sequence')).toBe(true);
+		targetButton?.click();
+
+		// startFocusedAttempt rebuilds the stage; give the projected stage the same measurable pane width.
+		const projectionStage = (view as unknown as { stage: LineStage }).stage;
+		const projectionProbe = root.querySelector('.ttr-probe')!;
+		const projectionProbeChar = projectionProbe.querySelector('span')!;
+		projectionProbe.rectHeight = 20;
+		projectionProbeChar.rectWidth = 640;
+		projectionProbe.clientWidthValue = 1300;
+		projectionStage.scheduleRelayout();
+
+		const focused = (view as unknown as { focusedAttempt: { content: { startOffset: number } } }).focusedAttempt;
+		const position = (view as unknown as { activeCanonicalPosition(): { chunkIndex: number; offset: number } | null }).activeCanonicalPosition();
+		expect(focused.content.startOffset).toBe(expectedOffset);
+		expect(position?.offset).toBe(expectedOffset);
+		const activeSentenceChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
+		expect(activeSentenceChars.map((char) => char.textContent).join('')).toBe(targetSentence);
+		expect(activeSentenceChars[0]?.textContent).toBe('S');
+		expect(activeSentenceChars[0]?.classList.contains('ttr-inline-caret-before')).toBe(true);
+		const visualCaretChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-caret-before'));
+		expect(visualCaretChars.map((char) => char.textContent)).toEqual(['S']);
+		expect(root.querySelectorAll('.ttr-doc-heading')).toHaveLength(3);
+		expect(root.querySelectorAll('.ttr-doc-list-item')).toHaveLength(3);
+	});
+
+	it('does not keep the previous sentence underlined at its exclusive end', async () => {
+		const { root } = await setupView({
+			markdown: 'One. Two.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const input = root.querySelector('input');
+		if (!input) throw new Error('Expected Inline input');
+		input.value = 'One.';
+		input.dispatch('input');
+
+		let activeChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
+		expect(activeChars).toHaveLength(0);
+
+		input.value = 'One. ';
+		input.dispatch('input');
+		activeChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
+		expect(activeChars.map((char) => char.textContent).join('')).toBe('Two.');
+	});
+
+	it('maps a Unicode cursor to the next code point and keeps the native input anchored', async () => {
+		const { root } = await setupView({
+			markdown: 'A🌍B.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const input = root.querySelector('input');
+		const inputHost = input?.parentElement;
+		if (!input) throw new Error('Expected Inline input');
+		input.value = 'A🌍';
+		input.dispatch('input');
+
+		const active = root.querySelector('.ttr-inline-active');
+		const chars = active?.querySelectorAll('.ttr-char') ?? [];
+		expect(chars.map((char) => char.textContent).join('')).toBe('A🌍B.');
+		expect(chars[2]?.classList.contains('ttr-inline-caret-before')).toBe(true);
+		expect(chars[0]?.classList.contains('ttr-correct')).toBe(true);
+		expect(chars[1]?.classList.contains('ttr-correct')).toBe(true);
+		expect(input.parentElement).toBe(inputHost);
 	});
 
 	it('renders subtle accessible sentence buttons with tooltips for German abbreviations, Unicode, and duplicates', async () => {
@@ -1563,16 +1690,20 @@ describe('Source-aware Inline sentence practice markers', () => {
 
 		// Typing across the Words line boundary keeps the active input inside item 2's second segment under the same <li>.
 		const input = root.querySelector('input')!;
-		expect(items[0]?.querySelector('input')).toBe(input);
+		const inputHost = root.querySelector('.ttr-lines');
+		expect(input.parentElement).toBe(inputHost);
+		expect(items[0]?.querySelector('input')).toBeNull();
 		input.value = 'Reliable delivery through acknowledgements ';
 		input.dispatch('input');
-		expect(item2Segs[0]?.querySelector('input')).toBe(input);
+		expect(input.parentElement).toBe(inputHost);
+		expect(item2Segs[0]?.querySelector('input')).toBeNull();
 		expect(item2Segs[0]?.classList.contains('ttr-inline-active')).toBe(true);
 
 		input.value = 'Ordered delivery through sequence ';
 		input.dispatch('input');
-		expect(item2Segs[1]?.querySelector('input')).toBe(input);
-		expect(items[1]?.querySelector('input')).toBe(input);
+		expect(input.parentElement).toBe(inputHost);
+		expect(item2Segs[1]?.querySelector('input')).toBeNull();
+		expect(items[1]?.querySelector('input')).toBeNull();
 		expect(item2Segs[1]?.classList.contains('ttr-inline-active')).toBe(true);
 		expect(item2Segs[0]?.classList.contains('ttr-inline-done')).toBe(true);
 
@@ -1699,6 +1830,39 @@ describe('focused sentence attempts', () => {
 		expect(doc.activeElement).toBe(root.querySelector('input'));
 		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 		expect(appended).toHaveLength(0);
+	});
+
+	it('updates canonical character feedback and clears it after backspace in a marker-selected sentence', async () => {
+		const { root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input');
+		if (!input) throw new Error('Expected Inline input after sentence navigation');
+		const inputHost = input.parentElement;
+
+		input.value = 'S🌍';
+		input.dispatch('input');
+		let sentenceChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
+		expect(sentenceChars.map((char) => char.textContent).join('')).toBe('Second sentence.');
+		expect(sentenceChars).toHaveLength('Second sentence.'.length);
+		expect(sentenceChars[0]?.classList.contains('ttr-correct')).toBe(true);
+		expect(sentenceChars[1]?.classList.contains('ttr-wrong')).toBe(true);
+		expect(sentenceChars[2]?.classList.contains('ttr-inline-caret-before')).toBe(true);
+
+		input.dispatch('keydown', { key: 'Backspace' });
+		input.value = 'S';
+		input.dispatch('input');
+		sentenceChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
+		expect(sentenceChars[0]?.classList.contains('ttr-correct')).toBe(true);
+		expect(sentenceChars[1]?.classList.contains('ttr-pending')).toBe(true);
+		expect(sentenceChars[1]?.classList.contains('ttr-wrong')).toBe(false);
+		expect(sentenceChars[1]?.classList.contains('ttr-inline-caret-before')).toBe(true);
+		input.value = 'Se';
+		input.dispatch('input');
+		expect(sentenceChars[1]?.classList.contains('ttr-correct')).toBe(true);
+		expect(input.parentElement).toBe(inputHost);
 	});
 
 	it('keeps every sentence marker available when jumping forward and back before the later sentence is complete', async () => {

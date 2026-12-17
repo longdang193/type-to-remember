@@ -5,8 +5,11 @@ import {
 	restoreCheckpointState,
 } from '../../core/checkpoint';
 import type { CheckpointConfig } from '../../core/checkpoint';
+import { chunkSections } from '../../core/chunk/chunk';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
-import type { Chunk, LineLayout, MatchOptions } from '../../core/types';
+import { extractSections } from '../../core/extract/extract';
+import type { Chunk, ExtractOptions, LineLayout, MatchOptions } from '../../core/types';
+import { focusedAttemptContent } from './focused-attempt';
 import { createLineSession, presetId } from './session';
 import type { LineSession, LineSessionConfig, LineSessionDeps, Preset } from './session';
 
@@ -1004,5 +1007,186 @@ describe('line session checkpoint export and restore', () => {
 		restored.restartChunk();
 		typeChars(restored, 'charlie delta');
 		expect(restored.toSummary()?.chunks.map((chunk) => chunk.errors)).toEqual([0]);
+	});
+});
+
+describe('automatic progression across synthetic structural joins', () => {
+	function extractedChunks(markdown: string, extractOver: Partial<ExtractOptions> = {}): Chunk[] {
+		return chunkSections(extractSections(markdown, { ...DEFAULT_EXTRACT_OPTIONS, ...extractOver }), 'n.md');
+	}
+
+	it('advances across paragraph-paragraph, paragraph-list, list-list, and list-paragraph joins without extra keystrokes or artificial credit', () => {
+		const md = [
+			'Alpha 🌍.',
+			'',
+			'- bravo one',
+			'  continued',
+			'- charlie two',
+			'',
+			'Delta.',
+		].join('\n');
+		const chunks = extractedChunks(md, { lists: true });
+		const { session, clock } = setup(chunks, { level: 3, layout: { kind: 'width', maxCells: 200 } });
+
+		// Type every visible character across paragraph -> list -> list -> paragraph with no separator spaces between blocks.
+		// Include one real mistake in "Deltx." so accuracy and level-3 recallScore exclude synthetic joins.
+		typeChars(session, 'Alpha 🌍.');
+		expect(session.snapshot().typed).toBe('Alpha 🌍. ');
+		typeChars(session, 'bravo one continued');
+		expect(session.snapshot().typed).toBe('Alpha 🌍. bravo one continued ');
+		typeChars(session, 'charlie two');
+		expect(session.snapshot().typed).toBe('Alpha 🌍. bravo one continued charlie two ');
+		clock.advance(10);
+		typeChars(session, 'Deltx.');
+
+		expect(session.snapshot().phase).toBe('finished');
+		const summary = session.toSummary()!;
+		const realChars = Array.from('Alpha 🌍.').length
+			+ 'bravo one continued'.length
+			+ 'charlie two'.length
+			+ 'Deltx.'.length;
+		expect(realChars).toBe(8 + 19 + 11 + 6);
+		expect(summary.accuracy).toBeCloseTo(43 / 44, 6);
+		expect(summary.chunks[0]?.errors).toBe(1);
+		expect(summary.chunks[0]?.recallScore).toBeCloseTo(43 / 44, 6);
+		expect(summary.weakWords).toEqual([{ word: 'delta', errors: 1 }]);
+		// Only real in-sentence/in-item spaces ('Alpha 🌍.', 'bravo one continued', 'charlie two') count as space keystrokes (4, not 7).
+		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown(md), config: cpConfig })!;
+		expect(cp.counters.keystrokes).toBe(44);
+		expect(cp.counters.correctKeystrokes).toBe(43);
+		expect(cp.counters.incorrectKeystrokes).toBe(1);
+		expect(cp.counters.correctCharacters).toBe(43);
+		expect(summary.netWpm).toBeCloseTo((43 / 5) / (10 / 60), 6);
+		expect(summary.rawWpm).toBeCloseTo((44 / 5) / (10 / 60), 6);
+	});
+
+	it('advances across excluded read-only blocks and excluded headings, and locks wrapped lines ending on a synthetic join', () => {
+		const md = [
+			'## Excluded heading',
+			'',
+			'alpha bravo charlie delta echo.',
+			'',
+			'```ts',
+			'const skipped = true;',
+			'```',
+			'',
+			'- foxtrot golf hotel india juliet',
+		].join('\n');
+		const chunks = extractedChunks(md, { headings: false, lists: true, codeBlocks: 'skip' });
+		const { session, clock } = setup(chunks);
+		clock.advance(5);
+
+		expect(session.snapshot().lines).toEqual([
+			'alpha bravo charlie delta echo. ',
+			'foxtrot golf hotel india juliet',
+		]);
+
+		// Typing the final '.' of line 0 advances past the synthetic trailing join space and locks line 0 immediately.
+		typeChars(session, 'alpha bravo charlie delta echo.');
+		expect(session.snapshot().lineIndex).toBe(1);
+		expect(session.snapshot().typed).toBe('');
+
+		typeChars(session, 'foxtrot golf hotel india juliet');
+		expect(session.snapshot().phase).toBe('finished');
+		const summary = session.toSummary()!;
+		expect(summary.accuracy).toBe(1);
+		expect(summary.chunks[0]?.errors).toBe(0);
+	});
+
+	it('advances across typed heading boundaries and keeps ordinary in-sentence word spaces required', () => {
+		const md = '# Title\n\nFirst word second.';
+		const chunks = extractedChunks(md, { headings: true });
+		const { session } = setup(chunks);
+
+		typeChars(session, 'Title');
+		expect(session.snapshot().lineIndex).toBe(1);
+		expect(session.snapshot().typed).toBe('');
+
+		// Skipping the ordinary space between "First" and "word" must register a mistake on the space position.
+		typeChars(session, 'Firstw');
+		expect(session.snapshot().typed).toBe('Firstw');
+		expect(session.document()[0]?.lines[1]?.charStates[5]).toBe('wrong');
+		expect(session.toSummary()?.chunks[0]?.errors).toBe(1);
+	});
+
+	it('keeps exact-code literal whitespace and empty-line Enter rules required without auto-advancing', () => {
+		const md = [
+			'```ts',
+			'  const  x = 1;',
+			'',
+			'    return  x;',
+			'```',
+		].join('\n');
+		const chunks = extractedChunks(md, { codeBlocks: 'exact' });
+		const { session } = setup(chunks);
+
+		expect(session.snapshot().lines).toEqual(['  const  x = 1;', '', '    return  x;']);
+		typeChars(session, 'c');
+		expect(session.document()[0]?.lines[0]?.charStates[0]).toBe('wrong');
+		session.typed('');
+		typeChars(session, '  const  x = 1;');
+		expect(session.snapshot().lineIndex).toBe(1);
+		expect(session.enter()).toBe(true);
+		expect(session.snapshot().lineIndex).toBe(2);
+		typeChars(session, '    return  x;');
+		expect(session.snapshot().phase).toBe('finished');
+	});
+
+	it('handles Backspace, checkpoint restore, and focused sentence projections across structural joins', () => {
+		const md = [
+			'First sentence. Second sentence.',
+			'',
+			'- item one',
+		].join('\n');
+		const chunks = extractedChunks(md, { lists: true });
+		const { session, clock } = setup(chunks, { layout: { kind: 'width', maxCells: 200 } });
+		clock.advance(5);
+
+		typeChars(session, 'First sentence. Second sentence.');
+		expect(session.snapshot().typed).toBe('First sentence. Second sentence. ');
+
+		// Backspacing from the boundary moves before the synthetic join without adding mistakes; typing 'i' advances across it cleanly.
+		session.typed('First sentence. Second sentence.');
+		expect(session.snapshot().typed).toBe('First sentence. Second sentence.');
+		typeChars(session, 'i');
+		expect(session.snapshot().typed).toBe('First sentence. Second sentence. i');
+		expect(session.toSummary()?.chunks[0]?.errors).toBe(0);
+
+		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown(md), config: cpConfig })!;
+		expect(cp.counters.keystrokes).toBe('First sentence. Second sentence.i'.length);
+		expect(cp.characters[0]?.metrics?.correctCharacters).toBe('First sentence. Second sentence.i'.length);
+
+		const restored = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'width', maxCells: 200 }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note',
+			restore: restoreCheckpointState(cp),
+		}, makeDeps(clock));
+		restored.resume();
+		typeChars(restored, 'tem one');
+		expect(restored.snapshot().phase).toBe('finished');
+		expect(restored.toSummary()?.accuracy).toBe(1);
+
+		// Focused slice starting mid-paragraph also auto-advances into the following list item.
+		const fresh = setup(chunks, { layout: { kind: 'width', maxCells: 200 } }).session;
+		const lineText = fresh.document()[0]!.lines[0]!.text;
+		const focused = focusedAttemptContent(chunks, fresh.document(), {
+			ranges: [{
+				lineId: '0:0',
+				chunkIndex: 0,
+				lineIndex: 0,
+				segmentKey: '0:0:0',
+				lineCharStart: lineText.indexOf('Second sentence.'),
+				lineCharEnd: lineText.length,
+				segmentCharStart: 0,
+				segmentCharEnd: 0,
+			}],
+		});
+		expect(focused).not.toBeNull();
+		const focusedSession = setup(focused!.chunks, { layout: { kind: 'width', maxCells: 200 } }).session;
+		typeChars(focusedSession, 'Second sentence.');
+		expect(focusedSession.snapshot().typed).toBe('Second sentence. ');
+		typeChars(focusedSession, 'item one');
+		expect(focusedSession.snapshot().phase).toBe('finished');
+		expect(focusedSession.toSummary()?.accuracy).toBe(1);
 	});
 });

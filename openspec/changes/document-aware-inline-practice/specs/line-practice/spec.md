@@ -100,6 +100,128 @@ and a usable hit target without obscuring sentence text.
 - **AND** its saved partial input and character feedback are restored
 - **AND** no completion or chunk credit is duplicated
 
+### Requirement: Place the visible caret at the active practice position
+
+In document-aware Inline, the visible caret SHALL identify the next expected
+character in the full source document, including after activating a sentence
+whose real input value is empty. The real input remains available for keyboard
+capture, mobile keyboards, and IME composition.
+
+#### Scenario: Activate a sentence with an empty input
+
+- **GIVEN** a sentence marker targets a later character in a paragraph
+- **WHEN** the learner activates it before typing
+- **THEN** the visible caret appears immediately before the target character
+- **AND** the real input remains focused and ready to receive input
+
+### Requirement: Update character feedback from current typing state
+
+Document-aware Inline SHALL reflect current typing and correction state on the
+corresponding source characters without requiring a full document rerender.
+
+#### Scenario: Type and correct at the active sentence
+
+- **GIVEN** a sentence has just been activated
+- **WHEN** the learner types or backspaces through the real input
+- **THEN** only corresponding characters update their pending, correct, or
+  incorrect feedback immediately
+- **AND** backspace restores the affected character's appropriate prior state
+
+### Requirement: Resolve source character positions consistently
+
+Canonical caret positions SHALL use consistent session character semantics
+when resolving source characters. Shared line and segment boundaries SHALL
+advance to the next eligible character; the actual document endpoint is
+handled explicitly. Supplementary Unicode characters SHALL not displace the
+caret or feedback.
+
+#### Scenario: Advance across boundaries and supplementary characters
+
+- **GIVEN** the active position reaches a line, segment, or supplementary
+  Unicode character boundary
+- **WHEN** typing advances or the caret is rendered
+- **THEN** the position resolves to the next expected character
+- **AND** it does not remain on the preceding segment or shift after Unicode
+  characters
+
+### Requirement: Advance across structural document boundaries
+
+Document-aware Inline practice SHALL advance across synthetic separators used
+only to join distinct eligible source blocks or list items without requiring
+the learner to type invisible structure. It SHALL preserve ordinary spaces
+that separate words within practice text and preserve literal whitespace in
+exact-code practice. Automatically consumed structural separators SHALL NOT
+count as typed characters, mistakes, or additional accuracy credit.
+
+#### Scenario: Continue between paragraphs and list items
+
+- **GIVEN** eligible practice text continues across a paragraph, heading, or
+  list-item boundary
+- **WHEN** the learner completes the final visible character before that
+  boundary
+- **THEN** typing advances to the first eligible character after the boundary
+  without an extra separator keystroke
+- **AND** ordinary spaces within a sentence remain required typing input
+- **AND** list items retain their source order and semantic list structure
+
+#### Scenario: Skip read-only blocks in the typing order
+
+- **GIVEN** excluded code, math, quote, or other read-only content lies between
+  eligible source blocks
+- **WHEN** the learner types continuously through the document
+- **THEN** the read-only content remains visible in its source position
+- **AND** it is not required input or credited practice
+- **AND** exact-code whitespace remains unchanged when code is eligible
+
+### Requirement: Keep keyboard input functional when visual mapping is incomplete
+
+An unavailable or incomplete source-to-render mapping SHALL NOT stop the
+active Inline typing session, discard typed progress, skip eligible text, or
+switch the whole document to another layout. Input synchronization SHALL use
+the active session state independently of whether a precise visual caret
+target can be resolved. The renderer MAY omit the caret temporarily or use a
+nearby reliable visual position, and SHALL recover when a valid mapping is
+available again.
+
+#### Scenario: Continue typing through an unresolved visual mapping
+
+- **GIVEN** the active practice position has no precise source character
+  mapping
+- **WHEN** the learner types the expected text
+- **THEN** the active session continues accepting and matching input
+- **AND** typed progress is retained and rendered in the local fallback
+- **AND** unresolved mapping does not trigger a whole-document downgrade or
+  silently omit eligible text
+
+### Requirement: Identify the active semantic sentence
+
+Document-aware Inline SHALL show a subtle underline under the active semantic
+sentence. The exact next character SHALL use a separate caret cue. A row-start
+focus indicator SHALL NOT substitute for the active-sentence cue, and wrong-
+character feedback SHALL remain distinguishable.
+
+#### Scenario: Follow the active sentence through wrapping
+
+- **GIVEN** an active sentence spans one or more visual lines
+- **WHEN** the document wraps or the learner activates another sentence
+- **THEN** the underline follows only the active semantic sentence
+- **AND** the exact caret remains separate and visible at the next character
+- **AND** wrong-character feedback remains distinguishable
+
+### Requirement: Preserve paragraph wrapping and sentence marker usability
+
+Paragraphs SHALL wrap naturally across internal typing segments without
+changing layout when a sentence becomes active. Sentence markers SHALL keep
+one accessible action, tooltip, keyboard focus cue, and usable hit target per
+sentence without covering punctuation or being clipped by the active row.
+
+#### Scenario: Navigate within a wrapped paragraph
+
+- **GIVEN** a paragraph wraps across visual lines and has sentence markers
+- **WHEN** the learner activates or types a sentence
+- **THEN** the paragraph keeps its natural wrapping
+- **AND** markers stay aligned, readable, and operable without obscuring text
+
 ### Requirement: Keep eligible list items in the Inline typing surface
 
 When list extraction is enabled and a list item's text is selected for

@@ -1101,9 +1101,10 @@ export class PracticeView extends ItemView {
 		const starts = lineStartOffsets(item.chunk.text, item.lines);
 		const lineStart = starts?.[snapshot.lineIndex];
 		if (lineStart === undefined) return null;
+		const cursorCodePoints = Array.from(line.typed.slice(0, line.cursor)).length;
 		return {
 			chunkIndex: this.focusedAttempt.content.firstChunkIndex + item.chunkIndex,
-			offset: (item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0) + lineStart + utf16OffsetForCodePoints(line.text, line.cursor),
+			offset: (item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0) + lineStart + utf16OffsetForCodePoints(line.text, cursorCodePoints),
 		};
 	}
 

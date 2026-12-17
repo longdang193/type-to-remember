@@ -7,6 +7,7 @@ import type {
 	CheckpointRestartBaseline,
 	RestoredCheckpointState,
 } from '../../core/checkpoint';
+import { syntheticStructuralJoinOffsets } from '../../core/chunk/chunk';
 import { layoutLines, layoutLiteralLines, lineCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import type { CharState } from '../../core/match/match';
@@ -134,6 +135,41 @@ interface ChunkRun {
 	activeAtStart: number;
 	metricsKnown: boolean;
 	exactCode: boolean;
+	/** UTF-16 offsets inside `chunk.text` for synthetic structural join spaces between distinct blocks/items. */
+	syntheticJoins: ReadonlySet<number>;
+}
+
+function syntheticMaskForText(r: ChunkRun, lineStart: number | undefined, lineText: string): boolean[] {
+	const chars = Array.from(lineText);
+	if (r.syntheticJoins.size === 0 || lineStart === undefined || !r.chunk.text.startsWith(lineText, lineStart)) {
+		return chars.map(() => false);
+	}
+	const mask: boolean[] = [];
+	let utf16 = lineStart;
+	for (const ch of chars) {
+		mask.push(r.syntheticJoins.has(utf16));
+		utf16 += ch.length;
+	}
+	return mask;
+}
+
+function countSegmentProgress(
+	r: ChunkRun,
+	lineStart: number | undefined,
+	lineText: string,
+	typedText: string,
+	match: MatchOptions,
+): { nonSyntheticCount: number; nonSyntheticCorrect: number; mask: boolean[] } {
+	const mask = syntheticMaskForText(r, lineStart, lineText);
+	const states = evaluateLine(lineText, typedText, match);
+	let nonSyntheticCount = 0;
+	let nonSyntheticCorrect = 0;
+	for (let i = 0; i < states.length; i++) {
+		if (mask[i]) continue;
+		nonSyntheticCount += 1;
+		if (states[i] === 'correct') nonSyntheticCorrect += 1;
+	}
+	return { nonSyntheticCount, nonSyntheticCorrect, mask };
 }
 
 function isExactCodeChunk(chunk: Chunk): boolean {
@@ -162,6 +198,7 @@ function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout:
 		activeAtStart,
 		metricsKnown: true,
 		exactCode,
+		syntheticJoins: syntheticStructuralJoinOffsets(chunk),
 	};
 	run.presentation = run.lines.map((text, lineIndex) => ({
 		id: `${chunkIndex}:${lineIndex}`,
@@ -262,7 +299,7 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 		const sliceCp = typedChars.slice(cursorCp, cursorCp + lineCpLen);
 		const sliceStr = sliceCp.join('');
 		const states = evaluateLine(lineText, sliceStr, match);
-		const correctChars = states.filter((s) => s === 'correct').length;
+		const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, lineStart, lineText, sliceStr, match);
 		cursorCp += sliceCp.length;
 		prevEndUtf16 = lineStart + lineText.length;
 
@@ -274,8 +311,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 				row.cursor = sliceStr.length;
 				row.charStates = states;
 			}
-			r.lockedChars += lineCpLen;
-			r.lockedCorrect += correctChars;
+			r.lockedChars += nonSyntheticCount;
+			r.lockedCorrect += nonSyntheticCorrect;
 			r.lockedWords += countWords(lineText);
 			r.lineIndex = r.lines.length;
 			r.typed = [];
@@ -284,7 +321,7 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 
 		const isBeforeActive = activeLineIndex !== undefined && i < activeLineIndex;
 		const isActiveLine = activeLineIndex !== undefined && i === activeLineIndex;
-		const canLock = isBeforeActive || (activeLineIndex === undefined && (!r.exactCode || lineCpLen > 0) && sliceCp.length === lineCpLen && i + 1 < r.lines.length && (!match.stopOnError || correctChars === lineCpLen));
+		const canLock = isBeforeActive || (activeLineIndex === undefined && (!r.exactCode || lineCpLen > 0) && sliceCp.length === lineCpLen && i + 1 < r.lines.length && (!match.stopOnError || nonSyntheticCorrect === nonSyntheticCount));
 		if (canLock) {
 			const row = r.presentation[i];
 			if (row) {
@@ -293,8 +330,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 				row.cursor = sliceStr.length;
 				row.charStates = states;
 			}
-			r.lockedChars += lineCpLen;
-			r.lockedCorrect += correctChars;
+			r.lockedChars += nonSyntheticCount;
+			r.lockedCorrect += nonSyntheticCorrect;
 			r.lockedWords += countWords(lineText);
 			continue;
 		}
@@ -465,7 +502,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	const partialCorrect = (r: ChunkRun): number => {
 		const line = r.lines[r.lineIndex];
 		if (line === undefined) return 0;
-		return evaluateLine(line, r.typed.join(''), config.match).filter((s) => s === 'correct').length;
+		return countSegmentProgress(r, r.starts[r.lineIndex], line, r.typed.join(''), config.match).nonSyntheticCorrect;
 	};
 
 	const refreshActivePresentation = (r: ChunkRun): void => {
@@ -522,7 +559,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		}
 	};
 
-	const lockLine = (r: ChunkRun, line: string, correctChars: number): void => {
+	const lockLine = (r: ChunkRun, line: string, correctChars: number, totalChars?: number): void => {
 		const presented = r.presentation[r.lineIndex];
 		if (presented) {
 			presented.status = 'completed';
@@ -530,7 +567,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			presented.cursor = presented.typed.length;
 			presented.charStates = evaluateLine(line, presented.typed, config.match);
 		}
-		r.lockedChars += Array.from(line).length;
+		r.lockedChars += totalChars ?? countSegmentProgress(r, r.starts[r.lineIndex], line, presented?.typed ?? r.typed.join(''), config.match).nonSyntheticCount;
 		r.lockedCorrect += correctChars;
 		r.lockedWords += countWords(line);
 		r.lineIndex += 1;
@@ -558,9 +595,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			if (!line) break;
 			const length = Array.from(line.text).length;
 			if (typedChars.length < length) break;
-			const correct = evaluateLine(line.text, typedChars.slice(0, length).join(''), config.match).filter((s) => s === 'correct').length;
-			if (config.match.stopOnError && correct !== length) return false;
-			locks.push({ text: line.text, typed: typedChars.slice(0, length).join(''), correct, length });
+			const typedStr = typedChars.slice(0, length).join('');
+			const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, line.start, line.text, typedStr, config.match);
+			if (config.match.stopOnError && nonSyntheticCorrect !== nonSyntheticCount) return false;
+			locks.push({ text: line.text, typed: typedStr, correct: nonSyntheticCorrect, length: nonSyntheticCount });
 			typedChars = typedChars.slice(length);
 			index += 1;
 		}
@@ -617,6 +655,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const line = r.lines[r.lineIndex];
 		if (line === undefined) return;
 		const expected = Array.from(line);
+		const mask = syntheticMaskForText(r, r.starts[r.lineIndex], line);
 		const next = Array.from(value.normalize('NFC')).slice(0, expected.length);
 		const prev = r.typed;
 
@@ -631,27 +670,53 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		}
 		if (!isExtension) return;
 
-		for (let i = prev.length; i < next.length; i++) {
-			const want = expected[i] ?? '';
-			const got = next[i] ?? '';
+		const resultTyped = prev.slice();
+		let linePos = prev.length;
+		let typedPos = prev.length;
+		let typedActivity = false;
+
+		while (typedPos < next.length && linePos < expected.length) {
+			if (mask[linePos]) {
+				const sep = expected[linePos] ?? '';
+				resultTyped.push(sep);
+				if (next[typedPos] === sep) typedPos += 1;
+				linePos += 1;
+				continue;
+			}
+			const want = expected[linePos] ?? '';
+			const got = next[typedPos] ?? '';
 			r.keystrokes += 1;
+			typedActivity = true;
 			const ok = charsMatch(want, got, config.match);
 			keys.record(want, ok, deps.now());
 			if (ok) {
 				r.correct += 1;
 			} else {
 				r.errors += 1;
-				const word = wordAt(expected, i);
+				const word = wordAt(expected, linePos);
 				if (word !== '') r.mistakes.set(word, (r.mistakes.get(word) ?? 0) + 1);
 			}
+			resultTyped.push(got);
+			linePos += 1;
+			typedPos += 1;
 		}
-		r.typed = next;
+
+		// Automatically advance across any synthetic structural separator immediately following typed input.
+		if (typedActivity || resultTyped.length > prev.length) {
+			while (linePos < expected.length && mask[linePos]) {
+				resultTyped.push(expected[linePos] ?? '');
+				linePos += 1;
+			}
+		}
+
+		r.typed = resultTyped;
 		refreshActivePresentation(r);
 
-		if (next.length === expected.length) {
-			const states = evaluateLine(line, next.join(''), config.match);
-			const correctChars = states.filter((s) => s === 'correct').length;
-			if (!config.match.stopOnError || correctChars === expected.length) lockLine(r, line, correctChars);
+		if (r.typed.length === expected.length) {
+			const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, r.starts[r.lineIndex], line, r.typed.join(''), config.match);
+			if (!config.match.stopOnError || nonSyntheticCorrect === nonSyntheticCount) {
+				lockLine(r, line, nonSyntheticCorrect, nonSyntheticCount);
+			}
 		}
 		checkLimits();
 	};
@@ -858,7 +923,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 						keystrokes: r.keystrokes,
 						correctKeystrokes: r.correct,
 						incorrectKeystrokes: r.errors,
-						correctCharacters: r.lockedCorrect + (isActive ? evaluateLine(r.lines[r.lineIndex] ?? '', r.typed.join(''), config.match).filter((state) => state === 'correct').length : 0),
+						correctCharacters: r.lockedCorrect + (isActive ? partialCorrect(r) : 0),
 						completedWords: r.lockedWords + (isActive ? countWords(r.typed.join('')) : 0),
 					},
 				};

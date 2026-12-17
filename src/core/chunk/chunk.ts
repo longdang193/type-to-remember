@@ -589,3 +589,105 @@ export function totalWords(chunks: Chunk[]): number {
 export function isPractisable(chunks: Chunk[], minWords: number = MIN_NOTE_WORDS): boolean {
 	return totalWords(chunks) >= minWords;
 }
+
+function isValidChunkPiece(piece: Partial<ChunkPiece>, chunkText: string, minStart: number): piece is ChunkPiece {
+	return (
+		typeof piece.pieceId === 'string' &&
+		piece.pieceId !== '' &&
+		typeof piece.text === 'string' &&
+		Number.isInteger(piece.chunkStart) &&
+		Number.isInteger(piece.chunkEnd) &&
+		(piece.chunkStart as number) >= minStart &&
+		(piece.chunkEnd as number) >= (piece.chunkStart as number) &&
+		(piece.chunkEnd as number) <= chunkText.length &&
+		chunkText.slice(piece.chunkStart, piece.chunkEnd) === piece.text
+	);
+}
+
+function isSpacesOnly(text: string): boolean {
+	if (text === '') return false;
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] !== ' ') return false;
+	}
+	return true;
+}
+
+/**
+ * Return UTF-16 offsets inside `chunk.text` that are synthetic structural join spaces
+ * inserted between distinct eligible source blocks or list items. Never marks spaces
+ * inside a block, between split parts of the same block, or inside exact code.
+ */
+export function syntheticStructuralJoinOffsets(chunk: Chunk): ReadonlySet<number> {
+	const offsets = new Set<number>();
+	const maybeExtracted = chunk as Partial<ExtractedChunk>;
+	const rawPieces = Array.isArray(maybeExtracted.pieces) ? maybeExtracted.pieces : null;
+
+	if (rawPieces && rawPieces.length > 0) {
+		let prevEnd = 0;
+		const validPieces: ChunkPiece[] = [];
+		let allValid = true;
+		for (const piece of rawPieces) {
+			if (!isValidChunkPiece(piece, chunk.text, prevEnd)) {
+				allValid = false;
+				break;
+			}
+			validPieces.push(piece);
+			prevEnd = piece.chunkEnd;
+		}
+		if (allValid) {
+			for (let i = 0; i + 1 < validPieces.length; i++) {
+				const prev = validPieces[i]!;
+				const next = validPieces[i + 1]!;
+				if (next.chunkStart <= prev.chunkEnd) continue;
+				if (prev.sourceBlock?.codeMode === 'exact' || next.sourceBlock?.codeMode === 'exact') continue;
+				if (prev.pieceId === next.pieceId) continue;
+				if (
+					prev.sourceBlock !== undefined &&
+					next.sourceBlock !== undefined &&
+					prev.sourceBlock.occurrence === next.sourceBlock.occurrence
+				) {
+					continue;
+				}
+				const gap = chunk.text.slice(prev.chunkEnd, next.chunkStart);
+				if (!isSpacesOnly(gap)) continue;
+				for (let pos = prev.chunkEnd; pos < next.chunkStart; pos++) {
+					offsets.add(pos);
+				}
+			}
+			return offsets;
+		}
+	}
+
+	const map = chunk.provenance;
+	if (!map || map.status !== 'mapped' || !isValidProvenance(map, chunk.text.length)) {
+		return offsets;
+	}
+	const spans = map.spans;
+	for (let i = 0; i < spans.length; i++) {
+		const span = spans[i];
+		if (!span?.synthetic) continue;
+		const gap = chunk.text.slice(span.practiceStart, span.practiceEnd);
+		if (!isSpacesOnly(gap)) continue;
+		let prev: ProvenanceSpan | undefined;
+		for (let j = i - 1; j >= 0; j--) {
+			if (!spans[j]?.synthetic) {
+				prev = spans[j];
+				break;
+			}
+		}
+		let next: ProvenanceSpan | undefined;
+		for (let j = i + 1; j < spans.length; j++) {
+			if (!spans[j]?.synthetic) {
+				next = spans[j];
+				break;
+			}
+		}
+		if (!prev || !next) continue;
+		if (prev.block.kind === 'code' || next.block.kind === 'code') continue;
+		if (prev.block.occurrence === next.block.occurrence) continue;
+		for (let pos = span.practiceStart; pos < span.practiceEnd; pos++) {
+			offsets.add(pos);
+		}
+	}
+	return offsets;
+}

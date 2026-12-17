@@ -10,7 +10,7 @@ import type { LineLayout } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
-import { lineStartOffsets } from '../../modes/line/focused-attempt';
+import { lineStartOffsets, utf16OffsetForCodePoints } from '../../modes/line/focused-attempt';
 import { buildInlineDocument } from './inline-document';
 import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
 import type {
@@ -119,6 +119,9 @@ export class LineStage implements Stage {
 	private sourceState: SourceRenderState | null = null;
 	private activeSegKey: string | null = null;
 	private activePrefix = '';
+	private inlineCaretSpan: HTMLElement | null = null;
+	private inlineCaretPrompt: HTMLElement | null = null;
+	private activeSentenceId: string | null = null;
 
 	constructor(private readonly host: StageHost) {}
 
@@ -452,6 +455,8 @@ export class LineStage implements Stage {
 		this.sourceState = null;
 		this.activeSegKey = null;
 		this.activePrefix = '';
+		this.clearInlineCaret();
+		this.activeSentenceId = null;
 		this.linesEl?.removeClass('ttr-inline-doc');
 		this.input = null;
 		this.typedEl = null;
@@ -556,6 +561,7 @@ export class LineStage implements Stage {
 			this.inlineMode = true;
 		}
 
+		this.clearActiveSentenceDecoration();
 		this.syncSourceDocument(host, built, chunks, this.sourceState, true);
 		if (!this.input) {
 			this.input = host.createEl('input', {
@@ -564,6 +570,7 @@ export class LineStage implements Stage {
 			});
 			labelWithHiddenText(this.input, 'Type the active line');
 		}
+		if (this.input.parentElement !== host) host.appendChild(this.input);
 		this.updateInlineInput(this.line(), snap);
 		this.host.afterRender();
 		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
@@ -600,6 +607,7 @@ export class LineStage implements Stage {
 			});
 			labelWithHiddenText(this.input, 'Type the active line');
 		}
+		if (this.input.parentElement !== host) host.appendChild(this.input);
 		this.updateInlineInput(this.line(), snap);
 		this.host.afterRender();
 		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
@@ -615,8 +623,6 @@ export class LineStage implements Stage {
 
 	/** Update the active line and caret without walking or reconciling the rest of the document. */
 	private updateInlineInput(session: LineSession | null, snap: LineSnapshot): void {
-		const host = this.linesEl;
-		if (!host) return;
 		const active = session?.document()[snap.chunksDone]?.lines[snap.lineIndex] ?? null;
 
 		if (!this.input) {
@@ -627,25 +633,32 @@ export class LineStage implements Stage {
 			const typedChars = Array.from(active.typed);
 			const projectionSegments = this.projectionDoc.segmentsByLineId.get(active.id) ?? [];
 			const projectionSeg = this.activeSegmentFor(projectionSegments, typedChars.length);
-			if (!projectionSeg) return;
+			if (!projectionSeg) {
+				if (input.value !== active.typed) input.value = active.typed;
+				input.disabled = snap.phase === 'paused';
+				this.clearInlineCaret();
+				return;
+			}
 			const segTyped = typedChars.slice(projectionSeg.charStart).join('');
 			this.activePrefix = typedChars.slice(0, projectionSeg.charStart).join('');
 			const canonical = this.host.activeCanonicalPosition?.() ?? null;
 			if (!canonical) {
-				const segDom = this.sourceState.segments.get(projectionSeg.key);
-				if (segDom && input.parentElement !== segDom.row) {
-					const hadFocus = input.ownerDocument.activeElement === input;
-					segDom.row.appendChild(input);
-					if (hadFocus) input.focus({ preventScroll: true });
-				}
 				this.activeSegKey = projectionSeg.key;
 				for (const seg of projectionSegments) {
 					const dom = this.sourceState.segments.get(seg.key);
 					if (dom) this.updateSourceSegmentProgress(dom, active, seg, seg.key === projectionSeg.key);
 				}
+				const segDom = this.sourceState.segments.get(projectionSeg.key);
+				const cursorCodePoints = Array.from(active.typed.slice(0, active.cursor)).length;
+				if (segDom) this.setInlineCaret(segDom, Math.max(0, cursorCodePoints - projectionSeg.charStart));
+				else this.clearInlineCaret();
+				this.updateActiveSentenceAt(active.id, cursorCodePoints);
 				if (input.value !== segTyped) input.value = segTyped;
 				input.disabled = snap.phase === 'paused';
-				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) input.setSelectionRange(segTyped.length, segTyped.length);
+				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
+					const cursor = Math.max(0, Math.min(segTyped.length, active.cursor - this.activePrefix.length));
+					input.setSelectionRange(cursor, cursor);
+				}
 				return;
 			}
 			const surfaceChunk = canonical ? this.sourceSurfaceChunks[canonical.chunkIndex] : undefined;
@@ -662,26 +675,30 @@ export class LineStage implements Stage {
 				? Array.from(surfaceLine.text.slice(0, lineOffset)).length
 				: -1;
 			const surfaceSegments = surfaceLine ? this.sourceDoc.segmentsByLineId.get(surfaceLine.id) ?? [] : [];
-			const surfaceSeg = surfaceSegments.find((seg) => lineCharOffset >= seg.charStart && lineCharOffset <= seg.charEnd);
+			const surfaceSeg = surfaceSegments.find((seg, index) =>
+				lineCharOffset >= seg.charStart && (lineCharOffset < seg.charEnd || index === surfaceSegments.length - 1 && lineCharOffset === seg.charEnd));
 			const segDom = surfaceSeg ? this.sourceState.segments.get(surfaceSeg.key) : undefined;
-			if (surfaceLine && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
+			if (surfaceLine && surfaceLineStart !== undefined && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
 				const localOffset = Math.min(segDom.spans.length, lineCharOffset - surfaceSeg.charStart);
-				const reference = segDom.spans[localOffset];
-				if (reference?.parentNode === segDom.prompt) segDom.prompt.insertBefore(input, reference);
-				else segDom.prompt.appendChild(input);
-				if (this.activeSegKey !== null && this.activeSegKey !== surfaceSeg.key) this.scrollInlineCaret();
-				this.activeSegKey = surfaceSeg.key;
-				for (const seg of surfaceSegments) {
-					const dom = this.sourceState.segments.get(seg.key);
-					if (dom) this.updateSourceSegmentProgress(dom, surfaceLine, seg, seg.key === surfaceSeg.key);
+				this.setInlineCaret(segDom, localOffset);
+				const activeCursorCodePoints = Array.from(active.typed.slice(0, active.cursor)).length;
+				const activeStartOffset = canonical.offset - utf16OffsetForCodePoints(active.text, activeCursorCodePoints);
+				this.updateCanonicalCharacterFeedback(active, activeStartOffset, surfaceLine, surfaceLineStart, surfaceSegments, surfaceSeg.key);
+				this.updateActiveSentenceAt(surfaceLine.id, lineCharOffset);
+				if (this.activeSegKey && this.activeSegKey !== surfaceSeg.key) {
+					this.sourceState.segments.get(this.activeSegKey)?.row.removeClass('ttr-inline-active');
 				}
-				const prompt = segDom.prompt;
-				prompt.setCssProps({ '--ttr-inline-scroll': `${input.scrollLeft}px` });
+				this.activeSegKey = surfaceSeg.key;
+				for (const seg of surfaceSegments) this.sourceState.segments.get(seg.key)?.row.toggleClass('ttr-inline-active', seg.key === surfaceSeg.key);
+			} else {
+				this.clearInlineCaret();
+				this.updateActiveSentenceAt('', -1);
 			}
 			if (input.value !== segTyped) input.value = segTyped;
 			input.disabled = snap.phase === 'paused';
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
-				input.setSelectionRange(segTyped.length, segTyped.length);
+				const selection = Math.max(0, Math.min(segTyped.length, active.cursor - this.activePrefix.length));
+				input.setSelectionRange(selection, selection);
 			}
 			return;
 		}
@@ -689,20 +706,99 @@ export class LineStage implements Stage {
 			this.activeSegKey = null;
 			this.activePrefix = '';
 			const rendered = this.inlineLines.get(active.id);
-			const row = rendered?.row;
-			if (row && input.parentElement !== row) {
-				const hadFocus = input.ownerDocument.activeElement === input;
-				row.appendChild(input);
-				if (hadFocus) input.focus({ preventScroll: true });
-			}
 			if (rendered) this.updateInlineProgress(rendered, active);
+			if (rendered) this.setInlineCaret(rendered, Array.from(active.typed.slice(0, active.cursor)).length);
 			if (input.value !== active.typed) input.value = active.typed;
-			const prompt = rendered?.prompt;
-			if (prompt) prompt.setCssProps({ '--ttr-inline-scroll': `${input.scrollLeft}px` });
 			input.disabled = snap.phase === 'paused';
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
 				input.setSelectionRange(active.cursor, active.cursor);
 			}
+		} else this.clearInlineCaret();
+	}
+
+	private clearInlineCaret(): void {
+		this.inlineCaretSpan?.removeClass('ttr-inline-caret-before');
+		this.inlineCaretPrompt?.removeClass('ttr-inline-caret-end');
+		this.inlineCaretSpan = null;
+		this.inlineCaretPrompt = null;
+	}
+
+	private clearActiveSentenceDecoration(): void {
+		if (this.activeSentenceId && this.sourceDoc?.status === 'ready') {
+			const previous = this.sourceDoc.markers.find((anchor) => anchor.id === this.activeSentenceId);
+			if (previous) this.toggleSentenceDecoration(previous, false);
+		}
+		this.activeSentenceId = null;
+	}
+
+	private updateActiveSentenceAt(lineId: string, charOffset: number): void {
+		if (this.sourceDoc?.status !== 'ready' || !this.sourceState) return;
+		const candidates = this.sourceDoc.markers.flatMap((anchor) => anchor.ranges
+			.filter((range) => range.lineId === lineId)
+			.map((range) => ({ anchor, range })));
+		const finalRangeEnd = Math.max(...candidates.map(({ range }) => range.lineCharEnd), -1);
+		const active = candidates.find(({ range }) => charOffset >= range.lineCharStart && charOffset < range.lineCharEnd)?.anchor
+			?? (charOffset === finalRangeEnd ? candidates.find(({ range }) => range.lineCharEnd === finalRangeEnd)?.anchor : null)
+			?? candidates.filter(({ range }) => range.lineCharEnd < charOffset).sort((a, b) => b.range.lineCharEnd - a.range.lineCharEnd)[0]?.anchor
+			?? null;
+		if (active?.id === this.activeSentenceId) return;
+		this.clearActiveSentenceDecoration();
+		if (!active) return;
+		this.toggleSentenceDecoration(active, true);
+		this.activeSentenceId = active.id;
+	}
+
+	private toggleSentenceDecoration(anchor: InlineDocumentAnchor, on: boolean): void {
+		for (const range of anchor.ranges) {
+			const dom = this.sourceState?.segments.get(range.segmentKey);
+			if (!dom) continue;
+			for (let index = range.segmentCharStart; index < range.segmentCharEnd; index++) {
+				dom.spans[index]?.toggleClass('ttr-inline-sentence-active', on);
+			}
+		}
+	}
+
+	private updateCanonicalCharacterFeedback(
+		active: LineDocumentLine,
+		activeStartOffset: number,
+		surfaceLine: LineDocumentLine,
+		surfaceLineStart: number,
+		segments: readonly InlineInputSegment[],
+		activeSegmentKey: string,
+	): void {
+		const activeEndOffset = activeStartOffset + active.text.length;
+		const activeChars = Array.from(active.text);
+		const sourceOffsets: number[] = [];
+		let sourceOffset = surfaceLineStart;
+		for (const character of surfaceLine.text) {
+			sourceOffsets.push(sourceOffset);
+			sourceOffset += character.length;
+		}
+		const surfaceChars = Array.from(surfaceLine.text);
+		for (const segment of segments) {
+			const dom = this.sourceState?.segments.get(segment.key);
+			if (!dom) continue;
+			for (let local = 0; local < dom.spans.length; local++) {
+				const surfaceCharIndex = segment.charStart + local;
+				const charOffset = sourceOffsets[surfaceCharIndex];
+				if (charOffset === undefined || charOffset < activeStartOffset || charOffset >= activeEndOffset) continue;
+				const activeCharIndex = Array.from(active.text.slice(0, charOffset - activeStartOffset)).length;
+				if (surfaceChars[surfaceCharIndex] !== activeChars[activeCharIndex]) continue;
+				this.setSourceCharacterState(dom, local, active.charStates[activeCharIndex] ?? 'pending');
+			}
+			dom.row.toggleClass('ttr-inline-active', segment.key === activeSegmentKey);
+		}
+	}
+
+	private setInlineCaret(line: Pick<InlineLineDom, 'prompt' | 'spans'>, index: number): void {
+		this.clearInlineCaret();
+		const span = line.spans[index];
+		if (span) {
+			span.addClass('ttr-inline-caret-before');
+			this.inlineCaretSpan = span;
+		} else {
+			line.prompt.addClass('ttr-inline-caret-end');
+			this.inlineCaretPrompt = line.prompt;
 		}
 	}
 
@@ -1049,7 +1145,8 @@ export class LineStage implements Stage {
 		const styleKey = this.sliceStyleKey(seg.slices);
 		const anchorKey = markers.map((m) => `${m.anchor.id}@${m.localCharStart}:${m.isGutter ? 'g' : 'i'}`).join('|');
 		const textChanged = dom.text !== segText || dom.styleKey !== styleKey || dom.anchorKey !== anchorKey;
-		if (!textChanged && dom.status === line.status && dom.typed === line.typed && dom.cursor === line.cursor) {
+		const statesMatch = dom.spans.every((_span, localIndex) => dom.states[localIndex] === (line.charStates[seg.charStart + localIndex] ?? 'pending'));
+		if (!textChanged && statesMatch && dom.status === line.status && dom.typed === line.typed && dom.cursor === line.cursor) {
 			return;
 		}
 		if (textChanged) {
@@ -1067,7 +1164,9 @@ export class LineStage implements Stage {
 					const markersHere = markersByChar.get(localIndex);
 					if (markersHere) {
 						for (const marker of markersHere) {
-							const anchorEl = dom.prompt.createSpan({ cls: 'ttr-sentence-anchor' });
+							const anchorEl = dom.prompt.createSpan({
+								cls: `ttr-sentence-anchor ${marker.isGutter ? 'ttr-sentence-anchor-gutter' : 'ttr-sentence-anchor-inline'}`,
+							});
 							const label = sentenceButtonLabel(marker.anchor.text);
 							const btn = anchorEl.createEl('button', {
 								cls: `ttr-sentence-btn ${marker.isGutter ? 'ttr-sentence-btn-gutter' : 'ttr-sentence-btn-inline'}`,
@@ -1148,9 +1247,12 @@ export class LineStage implements Stage {
 	}
 
 	private updateSourceCharacter(dom: InlineSegDom, line: LineDocumentLine, lineCharIndex: number, localIndex: number): void {
+		this.setSourceCharacterState(dom, localIndex, line.charStates[lineCharIndex] ?? 'pending');
+	}
+
+	private setSourceCharacterState(dom: InlineSegDom, localIndex: number, state: CharState): void {
 		const span = dom.spans[localIndex];
 		if (!span) return;
-		const state = line.charStates[lineCharIndex] ?? 'pending';
 		if (dom.states[localIndex] === state) return;
 		span.toggleClass('ttr-correct', state === 'correct');
 		span.toggleClass('ttr-wrong', state === 'wrong');

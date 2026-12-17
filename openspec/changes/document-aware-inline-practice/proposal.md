@@ -2,11 +2,12 @@
 
 ## Summary
 
-Resolve the remaining behavioral ambiguities identified in the revised
-proposal review of commit `65bd6b45a8a4aacfad471d210a5778ad07c47317`. Keep the
-source document and existing practice engine, and define how sentence jumps,
-non-contiguous progress, local rendering recovery, code input, and checkpoint
-resume work together.
+Resolve the remaining Inline navigation and rendering issues identified by
+the consolidated review of commits `1d17f8d` and `86ac1cd`. Keep the source
+document and existing practice engine, and define how the active caret, live
+feedback, keyboard focus, structural progression, and sentence styling follow
+the canonical practice position. The review's reported symptoms need runtime
+verification; its suspected causes are not treated as reproduced facts.
 
 ## Motivation
 
@@ -16,6 +17,12 @@ but does not fully specify how sentence jumps coexist with a sequential
 lost, or how non-contiguous progress is checkpointed. Exact code also needs
 keyboard rules that do not conflict with the current Tab restart action.
 Older checkpoints and completed-document review need safe, explicit behavior.
+The latest implementation review adds unproven but credible hazards around
+visual caret placement, stale live feedback, input focus during transitions,
+ambiguous source boundaries, Unicode offsets, and synthetic joins between
+source blocks. It also requests natural paragraph wrapping and a light
+active-sentence underline. The exact runtime cause of the reported paragraph-
+to-list stall is still unknown.
 
 ## Required behavior
 
@@ -76,6 +83,24 @@ Older checkpoints and completed-document review need safe, explicit behavior.
 - Make sentence navigation markers easy to target and identify while keeping
   them clear of the sentence text, aligned with their source line, and visible
   when the active row scrolls or clips its prompt text.
+- Keep one real input focusable for keyboard and IME input while a separate
+  visual caret follows the canonical next-character position in the full
+  document. Update character feedback immediately from current session state,
+  including after typing and backspace; visual mapping failures do not stop
+  input or discard progress.
+- Advance across only synthetic separators known to join distinct eligible
+  source blocks or list items. Preserve ordinary word spaces and exact-code
+  whitespace; internal structural advances do not count as typed activity,
+  mistakes, or accuracy credit.
+- Use consistent Unicode character offsets and forward boundary resolution
+  for shared lines and typing segments, including the document endpoint.
+- Keep paragraph wrapping natural across internal typing segments. Show a
+  subtle underline under the active semantic sentence, with a separate
+  character caret; sentence markers remain accessible and do not obscure text
+  or get clipped.
+- Prefer retaining the mounted document and input during navigation to reduce
+  focus and scroll disruption, secondary to correct caret placement, feedback,
+  and uninterrupted typing.
 - Preserve code, long paragraphs, document structure, and local fallback.
 - Support one accessible sentence action, range-aware progress, and natural
   whole-note Inline Copy resume.
@@ -83,7 +108,10 @@ Older checkpoints and completed-document review need safe, explicit behavior.
   the session engine's Unicode character semantics.
 - Replace obsolete tests that assert scroll-only navigation or whole-document
   fallback. Verify behavior with targeted automated checks and a short
-  Obsidian smoke check.
+  Obsidian smoke check. Include real caret placement, immediate typing and
+  backspace feedback, retained focus through structural transitions, and
+  automatic paragraph/list progression; fake-DOM tests alone do not prove
+  browser caret painting or focus behavior.
 
 ## Boundaries
 
@@ -101,3 +129,9 @@ recommendations; it does not report implementation or runtime verification.
 The hover issue, code input behavior, and checkpoint migration remain
 implementation acceptance checks. The review recommends resolving these
 contracts without another architectural redesign.
+
+The consolidated review inspects commits `1d17f8d` and `86ac1cd` and describes
+reported symptoms plus static source hazards. Its author did not run tests or
+reproduce the behavior in Obsidian. In particular, paragraph-to-list stalls
+and actual native caret/focus behavior remain runtime acceptance checks, not
+confirmed root causes or completed fixes.

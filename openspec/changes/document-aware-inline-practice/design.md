@@ -2,12 +2,12 @@
 
 ## Review basis
 
-The consolidated review describes static findings for commit
-`65bd6b45a8a4aacfad471d210a5778ad07c47317`. The revised proposal review finds
-remaining specification ambiguity; it does not verify a new implementation.
-Keep the reported hover, navigation, mapping, code, and checkpoint behavior as
-implementation acceptance targets rather than claims of newly reproduced
-defects.
+The consolidated review of `1d17f8d` and `86ac1cd` identifies source-level
+caret, feedback, boundary, and focus hazards. It reports user-visible symptoms
+but does not reproduce them in Obsidian; the exact cause of the paragraph-to-
+list stall remains unconfirmed. Treat the hazards as implementation targets
+and verify the user-visible outcomes in Obsidian. Do not describe the suspected
+runtime causes as reproduced facts.
 
 ## Canonical ownership
 
@@ -104,6 +104,58 @@ active suffix; it must not drop the prefix.
 Sentence markers use a line-aligned hit target in the source block's gutter.
 The marker remains visible and pointer/keyboard accessible when its sentence
 is active; active-row text clipping must not clip the marker.
+
+## Active input, caret, and feedback
+
+Keep one real, focusable input available for keyboard capture, mobile keyboards,
+and IME composition. Its focus and input synchronization do not depend on
+finding a precise source span. Do not move the input between character spans to
+place the visible caret. Derive a lightweight visual caret from the active
+canonical position and existing source-character spans. Keep keyboard focus
+on the real input while the visible caret moves, including across sentence
+navigation and structural transitions.
+
+Use the active LineSession as the source of current typing state. Apply each
+typing or backspace update to the corresponding existing canonical character
+spans immediately; do not rebuild the full source document or keep a second
+renderer progress cache per keystroke. Retained prior ranges continue to come
+from the canonical document progress record. Resolve shared line and segment
+boundaries with forward, half-open ranges, handle the true document endpoint
+explicitly, and convert session character counts to source offsets using
+consistent Unicode semantics.
+
+If a visual mapping is unresolved, keep keyboard input and matching active.
+Retain all practice text and progress, omit the precise caret or place it at a
+nearby reliable character, and recover the caret when mapping becomes
+available. A local mapping failure does not restart practice or change the
+whole-document layout.
+
+## Structural progression and document presentation
+
+Automatically consume only synthetic join separators whose provenance shows
+they connect distinct eligible semantic blocks or list items. Do not consume
+ordinary spaces inside practice text, and do not alter exact-code whitespace.
+Structural advancement is internal progress: it creates no typed keystroke,
+mistake, or accuracy credit. Excluded content remains visible and read-only
+while typing advances to the next eligible range.
+
+Render paragraph segments inline so browser wrapping follows the source
+paragraph rather than internal typing-line boundaries. Keep list segments
+inside their existing semantic item and preserve code's literal logical lines.
+Sentence activation must not change document wrapping or source structure.
+
+Use the active semantic sentence as the source of a subtle underline across
+wrapped lines; use a separate caret for the exact next character. Remove the
+violet row-start inset indicator from document-aware Inline only. Keep the
+sentence button accessible, with a tooltip and keyboard focus cue, while
+placing its hit area clear of punctuation and outside clipping. Other practice
+modes retain their current focus styling.
+
+Prefer retaining the mounted document and input during navigation to avoid
+repeated native Markdown rendering, focus changes, and scroll shifts. Treat
+that optimization as secondary to correct caret placement, immediate
+feedback, and uninterrupted typing; do not add another typing engine or
+position-reconciliation layer.
 
 ## Source mapping and recovery
 
@@ -214,6 +266,15 @@ These are delivery priorities, not runtime stages or approval gates.
   computed/painted output rather than CSS text alone.
 - Exercise pointer and keyboard sentence activation by checking active range,
   focus, typed feedback, retained partial progress, and pending skipped text.
+- In actual Obsidian, verify the caret appears at the selected sentence, typed
+  characters and backspace update feedback immediately, and focus survives
+  paragraph/list transitions. Automated fake-DOM assertions alone do not prove
+  native caret painting or browser focus retention.
+- Verify paragraph-to-paragraph, paragraph-to-list, list-to-list, and
+  list-to-paragraph progression without a hidden separator keystroke. Confirm
+  word spaces and exact-code whitespace remain required where appropriate.
+- Verify the active-sentence underline follows wrapping, markers do not cover
+  punctuation or clip, and paragraph wrapping is unchanged by activation.
 - Jump to the first sentence in a paragraph after a heading and verify its
   source block, heading structure, and earlier feedback remain unchanged.
 - Type an eligible list item in place, confirm its list marker remains visible,

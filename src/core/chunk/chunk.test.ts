@@ -3,7 +3,7 @@ import { DEFAULT_CHUNK_LIMITS, DEFAULT_EXTRACT_OPTIONS } from '../defaults';
 import { extractSections } from '../extract/extract';
 import type { Section } from '../types';
 import type { ExtractedSection } from '../extract/pieces';
-import { chunkSections, isPractisable, splitLongParagraph, totalWords } from './chunk';
+import { chunkSections, isPractisable, splitLongParagraph, syntheticStructuralJoinOffsets, totalWords } from './chunk';
 import { contentHashOf, hashText, normaliseForHash } from './hash';
 import { isValidProvenance } from '../provenance';
 
@@ -288,5 +288,78 @@ describe('isPractisable', () => {
 		expect(run('# Only a heading')).toBe(false);
 		expect(run('```\ncode only\n```')).toBe(false);
 		expect(run('')).toBe(false);
+	});
+});
+
+describe('syntheticStructuralJoinOffsets', () => {
+	it('identifies synthetic join spaces between paragraphs, list items, and across excluded blocks while ignoring ordinary spaces', () => {
+		const md = [
+			'First para.',
+			'',
+			'- first item',
+			'  continuation line',
+			'- second item',
+			'',
+			'```ts',
+			'const excluded = true;',
+			'```',
+			'',
+			'Trailing para.',
+		].join('\n');
+		const [chunk] = chunkSections(extractSections(md, { ...DEFAULT_EXTRACT_OPTIONS, lists: true, codeBlocks: 'skip' }), 'n.md');
+		expect(chunk).toBeDefined();
+		if (!chunk) return;
+
+		// Continuation list item marks chunk provenance failed, yet pieces still locate every structural join.
+		expect(chunk.provenance?.status).toBe('failed');
+		const joins = [...syntheticStructuralJoinOffsets(chunk)].sort((a, b) => a - b);
+		expect(joins.map((pos) => chunk.text.slice(pos - 5, pos + 6))).toEqual([
+			'para. first',
+			' line secon',
+			' item Trail',
+		]);
+		// Ordinary word spaces inside pieces are not marked.
+		expect(syntheticStructuralJoinOffsets(chunk).has(chunk.text.indexOf('para.') - 1)).toBe(false);
+		expect(syntheticStructuralJoinOffsets(chunk).has(chunk.text.indexOf('continuation') - 1)).toBe(false);
+	});
+
+	it('does not mark spaces between split parts of the same paragraph or inside exact code', () => {
+		const longPara = `${words(35, 'a')}. ${words(35, 'b')}.`;
+		const [sameParaChunk] = chunkSections(
+			extractSections(longPara, DEFAULT_EXTRACT_OPTIONS),
+			'long.md',
+			{ minWords: 50, targetMaxWords: 60, hardCapWords: 120 },
+		);
+		expect(sameParaChunk).toBeDefined();
+		if (sameParaChunk) {
+			expect(sameParaChunk.pieces).toHaveLength(2);
+			expect(sameParaChunk.pieces[0]?.pieceId).toBe(sameParaChunk.pieces[1]?.pieceId);
+			expect(syntheticStructuralJoinOffsets(sameParaChunk).size).toBe(0);
+		}
+
+		const exactMd = 'Lead prose.\n\n```ts\n    const  x = 1;\n```\n\nTrail prose.';
+		const [mixed] = chunkSections(extractSections(exactMd, { ...DEFAULT_EXTRACT_OPTIONS, codeBlocks: 'exact' }), 'code.md');
+		expect(mixed).toBeDefined();
+		if (mixed) {
+			expect(syntheticStructuralJoinOffsets(mixed).size).toBe(0);
+		}
+	});
+
+	it('handles legacy provenance-only chunks and refuses to guess when metadata is absent', () => {
+		const md = 'Alpha one.\n\nBravo two.';
+		const [extracted] = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'n.md');
+		expect(extracted).toBeDefined();
+		if (!extracted) return;
+
+		const legacyMapped = { ...extracted };
+		delete (legacyMapped as { pieces?: unknown }).pieces;
+		const legacyJoins = [...syntheticStructuralJoinOffsets(legacyMapped)];
+		expect(legacyJoins).toEqual(['Alpha one.'.length]);
+
+		const unowned = {
+			...legacyMapped,
+			provenance: { status: 'failed' as const, spans: [], failure: 'missing' },
+		};
+		expect(syntheticStructuralJoinOffsets(unowned).size).toBe(0);
 	});
 });
