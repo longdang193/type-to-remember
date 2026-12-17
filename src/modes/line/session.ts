@@ -1,3 +1,12 @@
+import { CHECKPOINT_SCHEMA_VERSION, checkpointConfigKey } from '../../core/checkpoint';
+import type {
+	AttemptCheckpoint,
+	CheckpointCharacterState,
+	CheckpointConfig,
+	CheckpointCounters,
+	CheckpointRestartBaseline,
+	RestoredCheckpointState,
+} from '../../core/checkpoint';
 import { layoutLines, lineCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import type { CharState } from '../../core/match/match';
@@ -44,6 +53,8 @@ export interface LineSessionConfig {
 	source: Source;
 	/** Recall level: 1 copy, 2 fade, 3 hint. Defaults to 1. */
 	level?: Level;
+	/** Optional checkpoint state to restore into paused mode without replaying keystrokes. */
+	restore?: RestoredCheckpointState;
 }
 
 /** Everything non-deterministic is injected, so sessions replay exactly in tests. */
@@ -92,6 +103,10 @@ export interface LineSession extends TypingSession<LineSnapshot> {
 	setLineLayout(layout: LineLayout): void;
 	tick(): void;
 	finish(): void;
+	/** Stable attempt/session identifier for this run. */
+	attemptId(): string;
+	/** Export full resumable checkpoint state, or null before typing has started. */
+	toCheckpoint(meta: { notePath: string; markdownFingerprint: string; config: CheckpointConfig }): AttemptCheckpoint | null;
 	/** Null when nothing was typed. */
 	toSummary(): SessionSummary | null;
 }
@@ -161,22 +176,249 @@ function wordAt(chars: string[], index: number): string {
 		.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
 }
 
+function zeroCounters(): CheckpointCounters {
+	return {
+		keystrokes: 0,
+		correctKeystrokes: 0,
+		incorrectKeystrokes: 0,
+		correctCharacters: 0,
+		completedChunks: 0,
+		completedWords: 0,
+	};
+}
+
+function cloneBaseline(baseline: CheckpointRestartBaseline): CheckpointRestartBaseline {
+	return {
+		position: { ...baseline.position },
+		activeSeconds: baseline.activeSeconds,
+		counters: { ...baseline.counters },
+		keyTallies: baseline.keyTallies.map((tally) => ({ ...tally })),
+		weakWords: baseline.weakWords.map((word) => ({ ...word })),
+	};
+}
+
+function collectWeakWords(runs: readonly ChunkRun[]): WeakWord[] {
+	const mistakes = new Map<string, number>();
+	for (const r of runs) {
+		for (const [word, count] of r.mistakes) mistakes.set(word, (mistakes.get(word) ?? 0) + count);
+	}
+	return [...mistakes.entries()]
+		.map(([word, errors]) => ({ word, errors }))
+		.sort((a, b) => b.errors - a.errors || a.word.localeCompare(b.word))
+		.slice(0, 10);
+}
+
+function parseIsoOffsetMinutes(iso: string): number | null {
+	const match = /([+-])(\d{2}):(\d{2})$/.exec(iso);
+	if (!match) return null;
+	const sign = match[1] === '-' ? -1 : 1;
+	return sign * (Number(match[2]) * 60 + Number(match[3]));
+}
+
+function typedAndOffsetForRun(r: ChunkRun, isDone: boolean, isActive: boolean): { typed: string; offset: number } {
+	if (!isDone && !isActive) return { typed: '', offset: 0 };
+	const limit = isDone ? r.lines.length - 1 : r.lineIndex;
+	let out = '';
+	let posInChunk = 0;
+	for (let i = 0; i <= limit; i++) {
+		const lineText = r.lines[i];
+		const lineStart = r.starts[i];
+		if (lineText === undefined || lineStart === undefined) break;
+		if (lineStart > posInChunk) out += r.chunk.text.slice(posInChunk, lineStart);
+		const lineTyped = i < r.lineIndex || isDone ? (r.presentation[i]?.typed ?? '') : r.typed.join('');
+		const typedCpLen = Array.from(lineTyped).length;
+		out += lineTyped;
+		posInChunk = lineStart + Array.from(lineText).slice(0, typedCpLen).join('').length;
+	}
+	if (out.length > r.chunk.text.length) out = out.slice(0, r.chunk.text.length);
+	return { typed: out, offset: Math.min(posInChunk, r.chunk.text.length) };
+}
+
+function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, match: MatchOptions): void {
+	const typedChars = Array.from(typedText.normalize('NFC'));
+	let cursorCp = 0;
+	let prevEndUtf16 = 0;
+	for (let i = 0; i < r.lines.length; i++) {
+		const lineText = r.lines[i] ?? '';
+		const lineStart = r.starts[i] ?? prevEndUtf16;
+		if (lineStart > prevEndUtf16) {
+			cursorCp += Array.from(r.chunk.text.slice(prevEndUtf16, lineStart)).length;
+		}
+		const expectedChars = Array.from(lineText);
+		const lineCpLen = expectedChars.length;
+		const sliceCp = typedChars.slice(cursorCp, cursorCp + lineCpLen);
+		const sliceStr = sliceCp.join('');
+		const states = evaluateLine(lineText, sliceStr, match);
+		const correctChars = states.filter((s) => s === 'correct').length;
+		cursorCp += sliceCp.length;
+		prevEndUtf16 = lineStart + lineText.length;
+
+		if (completed) {
+			const row = r.presentation[i];
+			if (row) {
+				row.status = 'completed';
+				row.typed = sliceStr;
+				row.cursor = sliceStr.length;
+				row.charStates = states;
+			}
+			r.lockedChars += lineCpLen;
+			r.lockedCorrect += correctChars;
+			r.lockedWords += countWords(lineText);
+			r.lineIndex = r.lines.length;
+			r.typed = [];
+			continue;
+		}
+
+		const canLock = sliceCp.length === lineCpLen && i + 1 < r.lines.length && (!match.stopOnError || correctChars === lineCpLen);
+		if (canLock) {
+			const row = r.presentation[i];
+			if (row) {
+				row.status = 'completed';
+				row.typed = sliceStr;
+				row.cursor = sliceStr.length;
+				row.charStates = states;
+			}
+			r.lockedChars += lineCpLen;
+			r.lockedCorrect += correctChars;
+			r.lockedWords += countWords(lineText);
+			continue;
+		}
+
+		// Active line: if stopOnError prevented locking and wider input remained on the old layout,
+		// merge remaining lines of this segment so no typed characters are truncated.
+		if (match.stopOnError && sliceCp.length === lineCpLen && cursorCp < typedChars.length) {
+			const remainingTyped = typedChars.slice(cursorCp - sliceCp.length);
+			const tailText = r.chunk.text.slice(lineStart);
+			const nextHardBreak = tailText.indexOf('\n');
+			const mergedText = nextHardBreak >= 0 ? tailText.slice(0, nextHardBreak) : tailText;
+			const mergedLines = nextHardBreak >= 0
+				? [...r.lines.slice(0, i), mergedText, ...layoutLines(tailText.slice(nextHardBreak + 1)).map((l) => l.text)]
+				: [...r.lines.slice(0, i), mergedText];
+			const mergedStarts = nextHardBreak >= 0
+				? [...r.starts.slice(0, i), lineStart, ...layoutLines(tailText.slice(nextHardBreak + 1)).map((l) => lineStart + nextHardBreak + 1 + l.start)]
+				: [...r.starts.slice(0, i), lineStart];
+			r.lines = mergedLines;
+			r.starts = mergedStarts;
+			r.presentation = r.lines.map((text, idx) => {
+				const existing = idx < i ? r.presentation[idx] : undefined;
+				if (existing) return existing;
+				return {
+					id: `${r.chunkIndex}:${idx}`,
+					chunkIndex: r.chunkIndex,
+					lineIndex: idx,
+					text,
+					status: 'pending' as const,
+					typed: '',
+					cursor: 0,
+					charStates: evaluateLine(text, '', match),
+				};
+			});
+			r.lineIndex = i;
+			r.typed = remainingTyped.slice(0, Array.from(mergedText).length);
+			return;
+		}
+
+		r.lineIndex = i;
+		r.typed = sliceCp;
+		return;
+	}
+}
+
 /**
  * Pure line-by-line state machine (mode 1). The view reports the active input's value and key
  * events; this decides what is correct, when a line locks, and what the summary says.
  */
 export function createLineSession(chunks: Chunk[], config: LineSessionConfig, deps: LineSessionDeps): LineSession {
+	const restore = config.restore;
 	const done: ChunkRun[] = [];
-	const keys = createKeyRecorder();
+	let keys = createKeyRecorder(restore?.keyTallies ?? []);
 	let layout = config.layout;
 	const runs = chunks.map((chunk, index) => newRun(chunk, index, 0, layout, config.match));
 	const document: LineDocumentChunk[] = runs.map((r) => ({ chunk: r.chunk, chunkIndex: r.chunkIndex, lines: r.presentation }));
+	let fixedAttemptId: string | null = restore?.attemptId ?? null;
+	const ensureAttemptId = (): string => {
+		if (fixedAttemptId === null) fixedAttemptId = deps.newId();
+		return fixedAttemptId;
+	};
 	let run: ChunkRun | null = runs[0] ?? null;
 	let phase: Phase = run ? 'ready' : 'finished';
-	let startedAt: number | null = null;
+	let startedAtIso: string | null = restore?.startedAt ?? null;
+	let startedAt: number | null = restore ? Date.parse(restore.startedAt) : null;
+	if (startedAt !== null && Number.isNaN(startedAt)) startedAt = deps.now();
 	let endedAt: number | null = null;
-	let activeMs = 0;
+	let activeMs = restore ? restore.activeSeconds * 1000 : 0;
 	let resumedAt: number | null = null;
+	let restartBaseline: CheckpointRestartBaseline = restore
+		? cloneBaseline(restore.restartBaseline)
+		: {
+				position: { chunkIndex: 0, chunkId: runs[0]?.chunk.id ?? null, characterOffset: 0 },
+				activeSeconds: 0,
+				counters: zeroCounters(),
+				keyTallies: [],
+				weakWords: [],
+		  };
+
+	if (restore) {
+		run = null;
+		for (let i = 0; i < runs.length; i++) {
+			const r = runs[i]!;
+			const entry = restore.characters[i];
+			if (!entry) {
+				if (!run) run = r;
+				continue;
+			}
+			applyRestoredEntry(r, entry.typed, entry.completed, config.match);
+			if (entry.completed) {
+				done.push(r);
+			} else if (!run) {
+				run = r;
+				r.activeAtStart = restore.restartBaseline.activeSeconds * 1000;
+			}
+		}
+		if (!run && runs.length > 0 && restore.position.chunkIndex < runs.length && !restore.characters[restore.position.chunkIndex]?.completed) {
+			run = runs[restore.position.chunkIndex] ?? null;
+		}
+		const baseCounters = restore.restartBaseline.counters;
+		if (done.length > 0) {
+			let remKeystrokes = baseCounters.keystrokes;
+			let remCorrect = baseCounters.correctKeystrokes;
+			let remErrors = baseCounters.incorrectKeystrokes;
+			for (let i = 0; i < done.length; i++) {
+				const d = done[i]!;
+				if (i === done.length - 1) {
+					d.correct = remCorrect;
+					d.errors = remErrors;
+					d.keystrokes = Math.max(remKeystrokes, d.correct + d.errors);
+				} else {
+					const evalCorrect = Math.min(d.lockedCorrect, remCorrect);
+					const evalErrors = Math.min(Math.max(0, d.lockedChars - d.lockedCorrect), remErrors);
+					d.correct = evalCorrect;
+					d.errors = evalErrors;
+					d.keystrokes = Math.min(remKeystrokes, d.correct + d.errors);
+					remCorrect -= d.correct;
+					remErrors -= d.errors;
+					remKeystrokes -= d.keystrokes;
+				}
+			}
+		}
+		if (run) {
+			run.keystrokes = Math.max(0, restore.counters.keystrokes - baseCounters.keystrokes);
+			run.correct = Math.max(0, restore.counters.correctKeystrokes - baseCounters.correctKeystrokes);
+			run.errors = Math.max(0, restore.counters.incorrectKeystrokes - baseCounters.incorrectKeystrokes);
+		}
+		const baseWeak = new Map(restore.restartBaseline.weakWords.map((w) => [w.word, w.errors]));
+		if (done.length > 0) {
+			const lastDone = done[done.length - 1]!;
+			for (const [word, errors] of baseWeak) lastDone.mistakes.set(word, errors);
+		}
+		if (run) {
+			for (const { word, errors } of restore.weakWords) {
+				const delta = errors - (baseWeak.get(word) ?? 0);
+				if (delta > 0) run.mistakes.set(word, delta);
+			}
+		}
+		phase = run ? 'paused' : 'finished';
+	}
 
 	const timeLimitMs = config.preset.kind === 'time' ? config.preset.seconds * 1000 : Infinity;
 
@@ -259,6 +501,21 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			next.activeAtStart = activeMs;
 			run = next;
 			refreshActivePresentation(next);
+			const t = totals();
+			restartBaseline = {
+				position: { chunkIndex: next.chunkIndex, chunkId: next.chunk.id, characterOffset: 0 },
+				activeSeconds: activeMs / 1000,
+				counters: {
+					keystrokes: t.keystrokes,
+					correctKeystrokes: t.correct,
+					incorrectKeystrokes: t.keystrokes - t.correct,
+					correctCharacters: t.correctChars,
+					completedChunks: done.length,
+					completedWords: wordsDone(),
+				},
+				keyTallies: keys.snapshot(),
+				weakWords: collectWeakWords(done),
+			};
 		} else {
 			run = null;
 			finishNow();
@@ -342,7 +599,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		if (phase === 'finished' || phase === 'paused' || !run) return;
 		if (phase === 'ready') {
 			phase = 'typing';
+			ensureAttemptId();
 			startedAt = deps.now();
+			const startDate = new Date(startedAt);
+			startedAtIso = toLocalIso(startDate, deps.tzOffsetMinutes(startDate));
 			resumedAt = startedAt;
 		}
 		syncTime();
@@ -444,21 +704,15 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				};
 			});
 
-		const mistakes = new Map<string, number>();
-		for (const r of allRuns()) {
-			for (const [word, count] of r.mistakes) mistakes.set(word, (mistakes.get(word) ?? 0) + count);
-		}
-		const weakWords: WeakWord[] = [...mistakes.entries()]
-			.map(([word, errors]) => ({ word, errors }))
-			.sort((a, b) => b.errors - a.errors || a.word.localeCompare(b.word))
-			.slice(0, 10);
+		const weakWords = collectWeakWords(allRuns());
 
+		const startOffset = startedAtIso ? (parseIsoOffsetMinutes(startedAtIso) ?? deps.tzOffsetMinutes(startDate)) : deps.tzOffsetMinutes(startDate);
 		const acc = accuracy(t.correct, t.keystrokes);
 		const summary: SessionSummary = {
-			sessionId: deps.newId(),
-			startedAt: toLocalIso(startDate, deps.tzOffsetMinutes(startDate)),
+			sessionId: ensureAttemptId(),
+			startedAt: startedAtIso ?? toLocalIso(startDate, deps.tzOffsetMinutes(startDate)),
 			endedAt: toLocalIso(endDate, deps.tzOffsetMinutes(endDate)),
-			dayKey: dayKey(startDate, config.dayStartsAt, deps.tzOffsetMinutes(startDate)),
+			dayKey: dayKey(startDate, config.dayStartsAt, startOffset),
 			mode: 'line',
 			level: config.level ?? 1,
 			preset: presetId(config.preset),
@@ -497,6 +751,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		restartChunk(): void {
 			if (!run || phase === 'finished') return;
 			activeMs = run.activeAtStart;
+			keys = createKeyRecorder(restartBaseline.keyTallies);
 			const index = run.chunkIndex;
 			const previousLines = document[index]?.lines;
 			run = newRun(run.chunk, index, activeMs, layout, config.match);
@@ -563,6 +818,57 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		tick(): void {
 			syncTime();
 			checkLimits();
+		},
+		attemptId: ensureAttemptId,
+		toCheckpoint(meta): AttemptCheckpoint | null {
+			if (startedAt === null || startedAtIso === null) return null;
+			syncTime();
+			const now = deps.now();
+			const updatedAt = toLocalIso(new Date(now), deps.tzOffsetMinutes(new Date(now)));
+			const t = totals();
+			let activeOffset = 0;
+			const characters: CheckpointCharacterState[] = runs.map((r) => {
+				const isDone = done.includes(r);
+				const isActive = r === run;
+				const { typed: typedStr, offset } = typedAndOffsetForRun(r, isDone, isActive);
+				if (isActive) activeOffset = offset;
+				return {
+					chunkId: r.chunk.id,
+					text: r.chunk.text,
+					typed: typedStr,
+					completed: isDone,
+				};
+			});
+			const lastRun = runs[runs.length - 1];
+			const position = run
+				? { chunkIndex: run.chunkIndex, chunkId: run.chunk.id, characterOffset: activeOffset }
+				: lastRun
+					? { chunkIndex: lastRun.chunkIndex, chunkId: lastRun.chunk.id, characterOffset: lastRun.chunk.text.length }
+					: { chunkIndex: 0, chunkId: null, characterOffset: 0 };
+			return {
+				schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+				notePath: meta.notePath,
+				markdownFingerprint: meta.markdownFingerprint,
+				config: meta.config,
+				configKey: checkpointConfigKey(meta.config),
+				attemptId: ensureAttemptId(),
+				startedAt: startedAtIso,
+				updatedAt,
+				position,
+				characters,
+				counters: {
+					keystrokes: t.keystrokes,
+					correctKeystrokes: t.correct,
+					incorrectKeystrokes: Math.max(0, t.keystrokes - t.correct),
+					correctCharacters: t.correctChars,
+					completedChunks: done.length,
+					completedWords: wordsDone(),
+				},
+				keyTallies: keys.snapshot(),
+				weakWords: collectWeakWords(allRuns()),
+				restartBaseline: cloneBaseline(restartBaseline),
+				activeSeconds: activeMs / 1000,
+			};
 		},
 		finish: finishNow,
 		toSummary,

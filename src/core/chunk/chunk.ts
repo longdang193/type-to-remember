@@ -1,6 +1,7 @@
 import { DEFAULT_CHUNK_LIMITS, MIN_NOTE_WORDS } from '../defaults';
 import { countWords } from '../text';
-import type { Chunk, ChunkLimits, Section } from '../types';
+import type { Chunk, ChunkLimits, ProvenanceMap, ProvenanceSpan, Section } from '../types';
+import { failedProvenance } from '../provenance';
 import { contentHashOf } from './hash';
 
 /** One paragraph (or part of one) waiting to be packed into a chunk. */
@@ -8,15 +9,44 @@ interface Piece {
 	headingPath: string[];
 	/** Heading typed before this piece; set only on the first piece of a section. */
 	heading: string | null;
+	headingProvenance?: ProvenanceMap;
 	startsSection: boolean;
 	text: string;
 	words: number;
+	provenance: ProvenanceMap;
 }
 
 interface Draft {
 	headingPath: string[];
 	text: string;
 	words: number;
+	provenance: ProvenanceMap;
+}
+
+function appendProvenance(left: ProvenanceMap, right: ProvenanceMap, leftLength: number, leftFeedbackLength: number, joiner: string): ProvenanceMap {
+	if (left.status !== 'mapped' || right.status !== 'mapped') return failedProvenance(left.failure ?? right.failure ?? 'A source span is unavailable');
+	const spans: ProvenanceSpan[] = [...left.spans];
+	const anchor = spans.at(-1);
+	if (joiner !== '' && anchor) {
+		spans.push({
+			practiceStart: leftLength,
+			practiceEnd: leftLength + joiner.length,
+			feedbackStart: leftFeedbackLength,
+			feedbackEnd: leftFeedbackLength + Array.from(joiner).length,
+			sourceStart: anchor.sourceEnd,
+			sourceEnd: anchor.sourceEnd,
+			block: anchor.block,
+			synthetic: true,
+		});
+	}
+	spans.push(...right.spans.map((span) => ({
+		...span,
+		practiceStart: span.practiceStart + leftLength + joiner.length,
+		practiceEnd: span.practiceEnd + leftLength + joiner.length,
+		feedbackStart: span.feedbackStart + leftFeedbackLength + Array.from(joiner).length,
+		feedbackEnd: span.feedbackEnd + leftFeedbackLength + Array.from(joiner).length,
+	})));
+	return { status: 'mapped', spans };
 }
 
 /** Split text into sentences, keeping closing punctuation and quotes attached. */
@@ -61,14 +91,22 @@ function toPieces(sections: Section[], limits: ChunkLimits): Piece[] {
 	const pieces: Piece[] = [];
 	for (const section of sections) {
 		let first = true;
-		for (const paragraph of section.paragraphs) {
-			for (const part of splitLongParagraph(paragraph, limits)) {
+		for (let paragraphIndex = 0; paragraphIndex < section.paragraphs.length; paragraphIndex++) {
+			const paragraph = section.paragraphs[paragraphIndex] ?? '';
+			const parts = splitLongParagraph(paragraph, limits);
+			for (const part of parts) {
+				const sourceMap = section.provenance?.[paragraphIndex];
+				const provenance = parts.length === 1 && sourceMap?.status === 'mapped' && sourceMap.spans.every((span) => span.practiceEnd <= part.length)
+					? sourceMap
+					: failedProvenance('Paragraph splitting or extraction did not retain precise source spans');
 				pieces.push({
 					headingPath: section.headingPath,
 					heading: first ? section.heading : null,
+					headingProvenance: first ? section.headingProvenance : undefined,
 					startsSection: first,
 					text: part,
 					words: countWords(part),
+					provenance,
 				});
 				first = false;
 			}
@@ -78,10 +116,16 @@ function toPieces(sections: Section[], limits: ChunkLimits): Piece[] {
 }
 
 function appendPiece(draft: Draft | null, piece: Piece): Draft {
-	const heading = piece.heading !== null && piece.heading !== '' ? `${piece.heading}\n` : '';
-	if (!draft) return { headingPath: piece.headingPath, text: `${heading}${piece.text}`, words: piece.words };
-	const joiner = heading !== '' ? '\n' : ' ';
-	return { ...draft, text: `${draft.text}${joiner}${heading}${piece.text}`, words: draft.words + piece.words };
+	const heading = piece.heading !== null && piece.heading !== '' ? piece.heading : '';
+	const withHeading = heading === '' ? piece.provenance : piece.headingProvenance
+		? appendProvenance(piece.headingProvenance, piece.provenance, heading.length, Array.from(heading).length, '\n')
+		: failedProvenance('Typed heading source is not mapped');
+	if (!draft) {
+		return { headingPath: piece.headingPath, text: heading === '' ? piece.text : `${heading}\n${piece.text}`, words: piece.words, provenance: withHeading };
+	}
+	const joiner = heading === '' ? ' ' : '\n';
+	const provenance = appendProvenance(draft.provenance, withHeading, draft.text.length, Array.from(draft.text).length, joiner);
+	return { ...draft, text: `${draft.text}${joiner}${heading}${heading === '' ? '' : '\n'}${piece.text}`, words: draft.words + piece.words, provenance };
 }
 
 /**
@@ -120,6 +164,7 @@ export function chunkSections(
 			headingPath: before.headingPath,
 			text: `${before.text}\n${last.text}`,
 			words: before.words + last.words,
+			provenance: appendProvenance(before.provenance, last.provenance, before.text.length, Array.from(before.text).length, '\n'),
 		});
 	}
 
@@ -137,6 +182,7 @@ export function chunkSections(
 			keyTerms: [],
 			contentHash,
 			index,
+			provenance: draft.provenance,
 		};
 	});
 }

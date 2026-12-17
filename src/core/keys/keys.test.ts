@@ -88,6 +88,16 @@ describe('createKeyRecorder', () => {
 		}
 		expect(r.toWeakKeys()).toEqual([]);
 	});
+
+	it('restores aggregate tallies without carrying key timing across a pause', () => {
+		const before = createKeyRecorder();
+		before.record('x', false, 100);
+		before.record('x', true, 250);
+		const restored = createKeyRecorder(before.snapshot());
+		restored.record('x', true, 100_000);
+		expect(restored.snapshot()).toEqual([{ key: 'x', strokes: 3, errors: 1, timedStrokes: 1, totalMilliseconds: 150 }]);
+		expect(restored.toWeakKeys()).toEqual([{ key: 'x', strokes: 3, errors: 1, avgMs: 150 }]);
+	});
 });
 
 const stat = (key: string, strokes: number, errors: number, avgMs: number): KeyStat => ({ key, strokes, errors, avgMs });

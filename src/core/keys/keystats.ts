@@ -1,4 +1,4 @@
-import type { KeyStat } from './types';
+import type { KeyStat, KeyTally } from './types';
 
 /** A gap longer than this is a pause, not typing speed. */
 export const MAX_GAP_MS = 3000;
@@ -20,6 +20,8 @@ export interface KeyRecorder {
 	record(expected: string, correct: boolean, atMs: number): void;
 	/** The weakest keys of the session: the most often wrong, then the slowest. Never more than `limit`. */
 	toWeakKeys(limit?: number): KeyStat[];
+	/** Exact aggregate state for checkpointing. The previous key timestamp is intentionally omitted. */
+	snapshot(): KeyTally[];
 }
 
 /** The key a character stands for: lower case, and never white space. */
@@ -32,8 +34,18 @@ export function keyOf(ch: string): string | null {
  * Collects per-key counts and timings during a session, in memory. Only a small summary of the
  * weakest keys is kept in the session; the keystrokes themselves are never stored.
  */
-export function createKeyRecorder(): KeyRecorder {
+export function createKeyRecorder(initial: readonly KeyTally[] = []): KeyRecorder {
 	const tallies = new Map<string, Tally>();
+	for (const item of initial) {
+		if (item.key !== '' && item.strokes >= 0 && item.errors >= 0 && item.timedStrokes >= 0 && item.totalMilliseconds >= 0) {
+			tallies.set(item.key, {
+				strokes: item.strokes,
+				errors: item.errors,
+				timed: item.timedStrokes,
+				totalMs: item.totalMilliseconds,
+			});
+		}
+	}
 	let previous: number | null = null;
 
 	return {
@@ -70,6 +82,16 @@ export function createKeyRecorder(): KeyRecorder {
 				.sort((a, b) => b.avgMs - a.avgMs || a.key.localeCompare(b.key))
 				.slice(0, Math.max(0, limit - byErrors.length));
 			return [...byErrors, ...bySpeed];
+		},
+
+		snapshot(): KeyTally[] {
+			return [...tallies.entries()].map(([key, tally]) => ({
+				key,
+				strokes: tally.strokes,
+				errors: tally.errors,
+				timedStrokes: tally.timed,
+				totalMilliseconds: tally.totalMs,
+			}));
 		},
 	};
 }

@@ -1,9 +1,28 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS } from '../core/settings';
+import {
+	CHECKPOINT_PIPELINE_KEY,
+	CHECKPOINT_SCHEMA_VERSION,
+	checkpointConfigKey,
+	fingerprintMarkdown,
+	freezeCheckpointSummary,
+} from '../core/checkpoint';
+import type { AttemptCheckpoint, CheckpointConfig } from '../core/checkpoint';
+import { chunkSections } from '../core/chunk/chunk';
+import { hashText } from '../core/chunk/hash';
+import { extractSections } from '../core/extract/extract';
+import { DEFAULT_SETTINGS, toExtractOptions, toMatchOptions } from '../core/settings';
 import type { PluginSettings } from '../core/settings';
 import type { Chunk, SessionSummary } from '../core/types';
 import { createLineSession } from '../modes/line/session';
 import type { LineSession, LineSessionDeps } from '../modes/line/session';
+import type { FileAdapter } from '../storage/adapter';
+import { MemoryAdapter } from '../storage/adapter';
+import { CheckpointStore } from '../storage/checkpoint-store';
+import type { CheckpointTimerHost } from '../storage/checkpoint-store';
+import { SessionLog } from '../storage/session-log';
 import type { WorkspaceLeaf } from 'obsidian';
 import type { PracticeServices } from './practice-view';
 import { PracticeView } from './practice-view';
@@ -63,9 +82,11 @@ class FakeElement {
 	focusCalls = 0;
 	rectCalls = 0;
 	scrollLeft = 0;
+	scrollTop = 0;
 	clientWidthValue = 0;
 	rectWidth = 0;
 	rectHeight = 0;
+	rectTop = 0;
 	private readonly attrs = new Map<string, string>();
 	private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
 
@@ -216,7 +237,20 @@ class FakeElement {
 
 	getBoundingClientRect(): { width: number; height: number; top: number; bottom: number } {
 		this.rectCalls += 1;
-		return { width: this.rectWidth, height: this.rectHeight, top: 0, bottom: this.rectHeight };
+		return { width: this.rectWidth, height: this.rectHeight, top: this.rectTop, bottom: this.rectTop + this.rectHeight };
+	}
+
+	closest(selector: string): FakeElement | null {
+		const matches = (el: FakeElement): boolean => (
+			selector.startsWith('.') ? el.classList.contains(selector.slice(1)) : el.tagName === selector.toUpperCase()
+		);
+		if (matches(this)) return this;
+		let cur: FakeElement | null = this.parentElement;
+		while (cur) {
+			if (matches(cur)) return cur;
+			cur = cur.parentElement;
+		}
+		return null;
 	}
 
 	querySelectorAll(selector: string): FakeElement[] {
@@ -260,7 +294,29 @@ class FakeDocument {
 	}
 }
 
+const mockState = vi.hoisted(() => ({
+	notices: [] as string[],
+	renderMarkdownCalls: [] as Array<{ markdown: string; sourcePath: string; component: unknown }>,
+	renderMarkdownReject: false,
+	loadedComponents: 0,
+	unloadedComponents: 0,
+}));
+
 vi.mock('obsidian', () => {
+	class MockComponent {
+		loaded = false;
+		load(): void {
+			this.loaded = true;
+			mockState.loadedComponents += 1;
+		}
+		unload(): void {
+			if (this.loaded) {
+				this.loaded = false;
+				mockState.unloadedComponents += 1;
+			}
+		}
+	}
+
 	class MockItemView {
 		contentEl: HTMLElement;
 		app: unknown;
@@ -293,11 +349,23 @@ vi.mock('obsidian', () => {
 	}
 
 	class MockNotice {
-		constructor(readonly message: string) {}
+		constructor(readonly message: string) {
+			mockState.notices.push(message);
+		}
 	}
 
+	const MarkdownRenderer = {
+		render: async (_app: unknown, markdown: string, el: HTMLElement, sourcePath: string, component: unknown): Promise<void> => {
+			mockState.renderMarkdownCalls.push({ markdown, sourcePath, component });
+			if (mockState.renderMarkdownReject) throw new Error('render failed');
+			el.setText(markdown);
+		},
+	};
+
 	return {
+		Component: MockComponent,
 		ItemView: MockItemView,
+		MarkdownRenderer,
 		Notice: MockNotice,
 		setIcon: () => {},
 	};
@@ -363,6 +431,8 @@ function makeDeps(): LineSessionDeps {
 
 async function setupView(options: {
 	chunks?: Chunk[];
+	markdown?: string;
+	notePath?: string;
 	settings?: Partial<PluginSettings>;
 	anotherRandom?: () => void;
 } = {}): Promise<{
@@ -378,11 +448,18 @@ async function setupView(options: {
 	let currentSettings: PluginSettings = { ...DEFAULT_SETTINGS, minNoteWords: 1, ...options.settings };
 	const subscribers = new Set<() => void>();
 	const appended: SessionSummary[] = [];
-	const chunks = options.chunks ?? [makeChunk('alpha bravo charlie delta echo')];
+	const notePath = options.notePath ?? 'note.md';
+	const chunks = options.chunks;
 
 	const services: PracticeServices = {
 		noteChunks: {
-			chunksFor: async () => chunks,
+			chunksFor: async (file: { path: string }) => {
+				if (chunks) return chunks;
+				if (options.markdown !== undefined) {
+					return chunkSections(extractSections(options.markdown, toExtractOptions(currentSettings)), file.path);
+				}
+				return [makeChunk('alpha bravo charlie delta echo')];
+			},
 		} as unknown as PracticeServices['noteChunks'],
 		log: {
 			append: async (summary: SessionSummary) => {
@@ -406,8 +483,11 @@ async function setupView(options: {
 
 	const leaf = { detach: vi.fn() } as unknown as WorkspaceLeaf;
 	const view = new PracticeView(leaf, services);
+	if (options.markdown !== undefined) {
+		(view.app as unknown as { vault: { cachedRead: (file: { path: string }) => Promise<string> } }).vault.cachedRead = async () => options.markdown!;
+	}
 	await view.onOpen();
-	await view.setState({ path: 'note.md' }, { history: false });
+	await view.setState({ path: notePath }, { history: false });
 
 	const root = view.contentEl as unknown as FakeElement;
 	return {
@@ -865,5 +945,1291 @@ describe('PracticeView Inline Copy results review', () => {
 		expect(findButton(root, 'Review document')).toBeUndefined();
 		expect(findButton(root, 'Practise again')).toBeDefined();
 		expect(findButton(root, 'Close')).toBeDefined();
+	});
+});
+
+function readStyles(): string {
+	const here = dirname(fileURLToPath(import.meta.url));
+	return readFileSync(resolve(here, '../../styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+function ruleBody(css: string, selector: string): string {
+	const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const match = css.match(new RegExp(`(^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'm'));
+	if (!match?.[2]) throw new Error(`Expected CSS rule for "${selector}"`);
+	return match[2];
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+	return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+}
+
+function mixRgb(a: [number, number, number], b: [number, number, number], weightA: number): [number, number, number] {
+	return [
+		Math.round(a[0] * weightA + b[0] * (1 - weightA)),
+		Math.round(a[1] * weightA + b[1] * (1 - weightA)),
+		Math.round(a[2] * weightA + b[2] * (1 - weightA)),
+	];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+	const channel = (v: number): number => {
+		const srgb = v / 255;
+		return srgb <= 0.03928 ? srgb / 12.92 : Math.pow((srgb + 0.055) / 1.055, 2.4);
+	};
+	return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+}
+
+function contrastRatio(a: [number, number, number], b: [number, number, number]): number {
+	const l1 = relativeLuminance(a);
+	const l2 = relativeLuminance(b);
+	return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+describe('Inline Copy contrast and focus styling', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('keeps Inline pending text muted yet readable and distinct from correct text in light and dark themes', () => {
+		const css = readStyles();
+		const pendingRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-pending');
+		const correctRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-correct');
+
+		expect(correctRule).toContain('color: var(--text-normal)');
+		const mixMatch = pendingRule.match(/color:\s*color-mix\(in srgb,\s*var\(--text-normal\)\s*(\d+(?:\.\d+)?)%,\s*var\(--background-primary\)\)/);
+		if (!mixMatch?.[1]) throw new Error(`Expected color-mix pending rule, got: ${pendingRule}`);
+		const weight = Number(mixMatch[1]) / 100;
+
+		const themes = [
+			{ name: 'light', bg: hexToRgb('#ffffff'), normal: hexToRgb('#222222') },
+			{ name: 'dark', bg: hexToRgb('#1e1e1e'), normal: hexToRgb('#dadada') },
+		];
+		for (const theme of themes) {
+			const pending = mixRgb(theme.normal, theme.bg, weight);
+			expect(contrastRatio(pending, theme.bg), `${theme.name} pending vs bg`).toBeGreaterThanOrEqual(4.5);
+			expect(contrastRatio(pending, theme.normal), `${theme.name} pending vs correct`).toBeGreaterThanOrEqual(2);
+		}
+	});
+
+	it('does not dim completed Inline lines and keeps wrong-character non-color cues', () => {
+		const css = readStyles();
+		expect(css).not.toMatch(/\.ttr-inline-line\.ttr-inline-done\s*\{[^}]*opacity:/);
+
+		const wrongRule = ruleBody(css, '.ttr-inline-doc .ttr-char.ttr-wrong');
+		expect(wrongRule).toContain('color: var(--text-error)');
+		expect(wrongRule).toContain('text-decoration: underline');
+
+		const wrongSpaceDotRule = ruleBody(css, '.ttr-inline-doc .ttr-space.ttr-wrong::after');
+		expect(wrongSpaceDotRule).toContain('border-radius: 0');
+		expect(wrongSpaceDotRule).toContain('rotate(45deg)');
+		expect(wrongSpaceDotRule).not.toContain('display:');
+
+		const plainWrongSpaceRule = ruleBody(css, '.ttr-plain-spaces .ttr-inline-doc .ttr-space.ttr-wrong');
+		expect(plainWrongSpaceRule).toContain('box-shadow:');
+	});
+
+	it('removes the full-width active-row highlight while keeping local focus and caret cues', () => {
+		const css = readStyles();
+		const focusWithinRule = ruleBody(css, '.ttr-inline-line:focus-within');
+		expect(focusWithinRule).not.toMatch(/\bbackground(?:-color)?\s*:/);
+		expect(focusWithinRule).toContain('box-shadow: inset 2px 0 var(--interactive-accent)');
+
+		const inlineInputFocusRule = ruleBody(css, '.ttr-practice .ttr-input.ttr-inline-input:focus');
+		expect(inlineInputFocusRule).toContain('border-color: transparent');
+		expect(inlineInputFocusRule).toContain('outline: none');
+		expect(inlineInputFocusRule).toContain('caret-color: var(--text-accent)');
+	});
+
+	it('leaves shared character styles for Under, Below, Fade, and Hint unchanged', () => {
+		const css = readStyles();
+		const sharedPending = ruleBody(css, '.ttr-char.ttr-pending');
+		const sharedCorrect = ruleBody(css, '.ttr-char.ttr-correct');
+		const sharedWrong = ruleBody(css, '.ttr-char.ttr-wrong');
+		const sharedFaded = ruleBody(css, '.ttr-char.ttr-faded');
+
+		expect(sharedPending.trim()).toBe('color: var(--text-muted);');
+		expect(sharedCorrect.trim()).toBe('color: var(--text-normal);');
+		expect(sharedWrong.trim()).toBe('color: var(--text-error);');
+		expect(sharedFaded.trim()).toBe('opacity: 0.12;');
+	});
+
+	it('retains character state classes on completed Inline lines and isolates .ttr-inline-doc from Under, Below, Fade, and Hint', async () => {
+		const { root } = await setupView({
+			chunks: [makeChunk('alpha bravo charlie delta echo foxtrot golf hotel india juliet')],
+			settings: { inputPosition: 'inline', level: 1 },
+		});
+
+		const firstInput = root.querySelector('input');
+		if (!firstInput) throw new Error('Expected Inline input');
+		firstInput.value = 'alpxa_bravo charlie delta echo ';
+		firstInput.dispatch('input');
+
+		const docEl = root.querySelector('.ttr-inline-doc');
+		expect(docEl).not.toBeNull();
+		const lines = docEl?.querySelectorAll('.ttr-inline-line') ?? [];
+		expect(lines.length).toBeGreaterThanOrEqual(2);
+		expect(lines[0]?.classList.contains('ttr-inline-done')).toBe(true);
+		expect(lines[1]?.classList.contains('ttr-inline-active')).toBe(true);
+
+		const doneChars = lines[0]?.querySelectorAll('.ttr-char') ?? [];
+		expect(doneChars[0]?.classList.contains('ttr-correct')).toBe(true);
+		expect(doneChars[3]?.classList.contains('ttr-wrong')).toBe(true);
+		expect(doneChars[5]?.classList.contains('ttr-space')).toBe(true);
+		expect(doneChars[5]?.classList.contains('ttr-wrong')).toBe(true);
+
+		const activeChars = lines[1]?.querySelectorAll('.ttr-char') ?? [];
+		expect(activeChars.every((ch) => ch.classList.contains('ttr-pending'))).toBe(true);
+
+		for (const settings of [
+			{ inputPosition: 'under' as const, level: 1 as const },
+			{ inputPosition: 'below' as const, level: 1 as const },
+			{ inputPosition: 'inline' as const, level: 2 as const },
+			{ inputPosition: 'inline' as const, level: 3 as const },
+		]) {
+			const other = await setupView({
+				chunks: [makeChunk('alpha bravo charlie delta echo')],
+				settings,
+			});
+			expect(other.root.querySelector('.ttr-inline-doc')).toBeNull();
+			expect(other.root.querySelector('.ttr-inline-line')).toBeNull();
+		}
+	});
+});
+
+describe('Source-aware Inline Copy document and review', () => {
+	beforeEach(() => {
+		mockState.notices = [];
+		mockState.renderMarkdownCalls = [];
+		mockState.renderMarkdownReject = false;
+		mockState.loadedComponents = 0;
+		mockState.unloadedComponents = 0;
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('renders ordered H1-H6, paragraphs, excluded blocks via MarkdownRenderer, static query blocks, and no heading duplication', async () => {
+		const markdown = [
+			'---',
+			'title: Hidden Frontmatter',
+			'---',
+			'<!-- hidden html comment -->',
+			'# Main **Title**',
+			'',
+			'First *prose* paragraph with [link](https://example.test).',
+			'',
+			'```ts',
+			'const code = 1;',
+			'```',
+			'',
+			'```dataview',
+			'TABLE file.name',
+			'```',
+			'',
+			'$$',
+			'E = mc^2',
+			'$$',
+			'',
+			'> [!note] Callout',
+			'> Read-only callout.',
+			'',
+			'> Read-only quote.',
+			'',
+			'- list item',
+			'',
+			'| A | B |',
+			'| --- | --- |',
+			'| 1 | 2 |',
+			'',
+			'![img](diagram.png)',
+			'',
+			'---',
+			'',
+			'### Empty H3',
+			'###### Sub Heading',
+			'',
+			'Final line  ',
+			'after break.',
+		].join('\n');
+
+		const { view, root } = await setupView({
+			markdown,
+			notePath: 'folder/source.md',
+			settings: {
+				inputPosition: 'inline',
+				level: 1,
+				includeLists: false,
+				includeQuotes: false,
+				includeCallouts: false,
+				includeTables: false,
+				includeMath: false,
+				includeCodeBlocks: false,
+			},
+		});
+
+		const docEl = root.querySelector('.ttr-inline-doc');
+		expect(docEl).not.toBeNull();
+		// Single-note source document must not duplicate headings with origin headers.
+		expect(root.querySelectorAll('.ttr-inline-origin')).toHaveLength(0);
+
+		const blockTags = docEl?.children.map((el) => `${el.tagName}:${el.classList.toArray().join('.')}`) ?? [];
+		expect(blockTags[0]).toContain('H1:');
+		expect(blockTags[1]).toContain('P:');
+		expect(blockTags.some((t) => t.includes('ttr-doc-code'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-query'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-math'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-callout'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-quote'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-list'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-table'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-image'))).toBe(true);
+		expect(blockTags.some((t) => t.startsWith('HR:'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('ttr-doc-h3'))).toBe(true);
+		expect(blockTags.some((t) => t.includes('H6:') && t.includes('ttr-doc-h6'))).toBe(true);
+
+		// Excluded content has zero .ttr-char spans and query blocks are never passed to MarkdownRenderer.
+		for (const ro of docEl?.querySelectorAll('.ttr-doc-readonly') ?? []) {
+			expect(ro.querySelectorAll('.ttr-char')).toHaveLength(0);
+		}
+		expect(mockState.renderMarkdownCalls.some((c) => c.sourcePath === 'folder/source.md' && c.markdown.includes('const code = 1;'))).toBe(true);
+		expect(mockState.renderMarkdownCalls.some((c) => c.markdown.includes('TABLE file.name'))).toBe(false);
+		expect(docEl?.querySelector('.ttr-doc-query')?.querySelector('code')?.textContent).toContain('TABLE file.name');
+
+		// Typeable heading and inline styles appear once with proper style classes.
+		const h1Chars = docEl?.querySelector('.ttr-doc-h1')?.querySelectorAll('.ttr-char') ?? [];
+		expect(h1Chars.map((c) => c.textContent).join('')).toBe('Main Title');
+		expect(h1Chars.some((c) => c.classList.contains('ttr-style-strong'))).toBe(true);
+
+		const p1 = docEl?.querySelector('.ttr-doc-paragraph');
+		const p1Chars = p1?.querySelectorAll('.ttr-char') ?? [];
+		expect(p1Chars.some((c) => c.classList.contains('ttr-style-em'))).toBe(true);
+		expect(p1Chars.some((c) => c.classList.contains('ttr-style-link'))).toBe(true);
+
+		// Component lifecycle unloads when the view closes.
+		expect(mockState.loadedComponents).toBeGreaterThan(0);
+		await view.onClose();
+		expect(mockState.unloadedComponents).toBe(mockState.loadedComponents);
+	});
+
+	it('advances typing across paragraph boundaries and supports Backspace across segment boundaries without giving excluded content credit', async () => {
+		const markdown = [
+			'First paragraph.',
+			'',
+			'```js',
+			'excludedCode();',
+			'```',
+			'',
+			'Second paragraph.',
+		].join('\n');
+
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: false },
+		});
+
+		const session = getActiveSession(view);
+		const paragraphs = root.querySelectorAll('.ttr-doc-paragraph');
+		expect(paragraphs).toHaveLength(2);
+
+		// Type the headingless first paragraph plus the synthetic join space into input inside paragraph 1.
+		const input = root.querySelector('input');
+		expect(input).not.toBeNull();
+		expect(paragraphs[0]?.querySelector('input')).toBe(input);
+
+		input!.value = 'First paragraph. ';
+		input!.dispatch('input');
+
+		// Caret and input must jump across the read-only code block into paragraph 2, with empty segment input.
+		expect(paragraphs[1]?.querySelector('input')).toBe(input);
+		expect(input!.value).toBe('');
+
+		// Backspace at segment 2 start moves back to paragraph 1.
+		input!.dispatch('keydown', { key: 'Backspace' });
+		expect(paragraphs[0]?.querySelector('input')).toBe(input);
+		expect(input!.value).toBe('First paragraph.');
+		expect(session.snapshot().typed).toBe('First paragraph.');
+	});
+
+	it('renders source-aware completed review with structure, feedback, no input, and lifecycle cleanup', async () => {
+		const markdown = [
+			'# Review Heading',
+			'',
+			'Alpha **bravo** charlie.',
+			'',
+			'```ts',
+			'const stayReadOnly = true;',
+			'```',
+		].join('\n');
+
+		const { view, doc, root } = await setupView({
+			markdown,
+			notePath: 'notes/review.md',
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: false },
+		});
+
+		const input = root.querySelector('input')!;
+		input.value = 'Review Heading';
+		input.dispatch('input');
+		input.value = 'Alpxa bravo charlie.';
+		input.dispatch('input');
+
+		expect(getActiveSession(view).snapshot().phase).toBe('finished');
+		const toggle = findButton(root, 'Review document')!;
+		expect(toggle).toBeDefined();
+		toggle.click();
+
+		const reviewHost = root.querySelector('.ttr-results')?.children.find((el) => el.querySelector('.ttr-inline-doc') !== null);
+		expect(reviewHost).toBeDefined();
+		expect(doc.activeElement).toBe(toggle);
+		expect(reviewHost?.querySelectorAll('input')).toHaveLength(0);
+		expect(reviewHost?.querySelector('.ttr-doc-h1')?.querySelectorAll('.ttr-char').map((c) => c.textContent).join('')).toBe('Review Heading');
+		expect(reviewHost?.querySelector('.ttr-doc-code')?.querySelectorAll('.ttr-char')).toHaveLength(0);
+
+		const paraChars = reviewHost?.querySelector('.ttr-doc-paragraph')?.querySelectorAll('.ttr-char') ?? [];
+		expect(paraChars[3]?.classList.contains('ttr-wrong')).toBe(true);
+		expect(paraChars[0]?.classList.contains('ttr-correct')).toBe(true);
+
+		const loadedBeforeClose = mockState.loadedComponents;
+		await view.onClose();
+		expect(mockState.unloadedComponents).toBe(loadedBeforeClose);
+	});
+
+	it('falls back safely to Under layout with a nonblocking notice when provenance fails, preserving settings and Fade/Hint', async () => {
+		const markdown = 'Intro with <span>unsupported html</span> stays practicable.';
+		const { view, root, getSettings } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 1 },
+		});
+
+		expect(getSettings().inputPosition).toBe('inline');
+		expect(root.querySelector('.ttr-inline-doc')).toBeNull();
+		expect(root.querySelector('.ttr-inline-fallback-notice')?.textContent).toContain('Under the active line');
+		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(true);
+		expect(root.querySelector('.ttr-input-wrap')).not.toBeNull();
+
+		// All eligible text remains practicable without dropping or duplicating, and fallback disables Inline review.
+		const session = getActiveSession(view);
+		typeChars(session, 'Intro with unsupported html stays practicable.');
+		expect(session.snapshot().phase).toBe('finished');
+		(view as unknown as { showResults(): void }).showResults();
+		expect(findButton(root, 'Review document')).toBeUndefined();
+
+		// Fade level stays unchanged without fallback notices.
+		mockState.notices = [];
+		const fade = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 2 },
+		});
+		expect(fade.root.querySelector('.ttr-inline-fallback-notice')).toBeNull();
+		expect(mockState.notices).toHaveLength(0);
+	});
+
+	it('falls back safely to Under layout if MarkdownRenderer throws on a read-only block', async () => {
+		mockState.renderMarkdownReject = true;
+		const markdown = '# Title\n\nEligible prose here.\n\n```ts\nconst x = 1;\n```';
+		const { root, getSettings } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: false },
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(getSettings().inputPosition).toBe('inline');
+		expect(root.querySelector('.ttr-inline-doc')).toBeNull();
+		expect(root.querySelector('.ttr-inline-fallback-notice')?.textContent).toContain('Under the active line');
+		expect(root.querySelector('.ttr-input-wrap')).not.toBeNull();
+		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(true);
+	});
+});
+
+describe('Source-aware Inline sentence anchors and Go to sentence', () => {
+	beforeEach(() => {
+		mockState.notices = [];
+		mockState.renderMarkdownCalls = [];
+		mockState.renderMarkdownReject = false;
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('renders subtle accessible sentence buttons with tooltips for German abbreviations, Unicode, and duplicates', async () => {
+		const markdown = [
+			'# Einführung',
+			'',
+			'Das ist z. B. ein Satz mit Dr. Müller bzw. Café 🌍. Gleicher Satz! Gleicher Satz!',
+			'',
+			'Gleicher Satz!',
+		].join('\n');
+
+		const { root } = await setupView({
+			markdown,
+			notePath: 'de/sample.md',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+
+		const buttons = root.querySelectorAll('.ttr-sentence-btn');
+		expect(buttons).toHaveLength(5);
+
+		for (const btn of buttons) {
+			expect(btn.tagName).toBe('BUTTON');
+			expect(btn.getAttribute('type')).toBe('button');
+			expect(btn.getAttribute('aria-label')).toMatch(/^Go to sentence: /);
+			expect(btn.getAttribute('title')).toBe(btn.getAttribute('aria-label'));
+			expect(btn.textContent).toBe('');
+			expect(btn.dataset.sentenceAnchorId).toBeTruthy();
+		}
+
+		expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+			'Go to sentence: Einführung',
+			'Go to sentence: Das ist z. B. ein Satz mit Dr. Müller bzw\u2026',
+			'Go to sentence: Gleicher Satz!',
+			'Go to sentence: Gleicher Satz!',
+			'Go to sentence: Gleicher Satz!',
+		]);
+
+		// All three identical "Gleicher Satz!" occurrences have distinct source-grounded anchor IDs.
+		const duplicateIds = buttons.slice(2).map((b) => b.dataset.sentenceAnchorId);
+		expect(new Set(duplicateIds).size).toBe(3);
+
+		// First sentence in heading and first paragraph use gutter markers; mid-line sentence uses inline marker.
+		expect(buttons[0]?.classList.contains('ttr-sentence-btn-gutter')).toBe(true);
+		expect(buttons[1]?.classList.contains('ttr-sentence-btn-gutter')).toBe(true);
+	});
+
+	it('scrolls the viewport on pointer and keyboard activation without mutating LineSession progress, stats, or logs', async () => {
+		const markdown = [
+			'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach.',
+			'',
+			'Dritter Satz ist weiter unten im Dokument.',
+		].join('\n');
+
+		const { view, doc, root, appended } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+
+		const session = getActiveSession(view);
+		const input = root.querySelector('input')!;
+		input.value = 'Erst';
+		input.dispatch('input');
+
+		const typedSpy = vi.spyOn(session, 'typed');
+		const finishSpy = vi.spyOn(session, 'finish');
+		const pauseSpy = vi.spyOn(session, 'pause');
+		const resumeSpy = vi.spyOn(session, 'resume');
+		const restartSpy = vi.spyOn(session, 'restartChunk');
+		const layoutSpy = vi.spyOn(session, 'setLineLayout');
+
+		const snapBefore = session.snapshot();
+		const docBefore = session.document().map((c) => c.lines.map((l) => ({ id: l.id, typed: l.typed, status: l.status })));
+		const activeRowBefore = input.parentElement;
+		const assertSessionUnchanged = (): void => {
+			const snapAfter = session.snapshot();
+			expect({
+				...snapAfter,
+				activeSeconds: snapBefore.activeSeconds,
+				netWpm: snapBefore.netWpm,
+				rawWpm: snapBefore.rawWpm,
+			}).toEqual(snapBefore);
+			expect(session.document().map((c) => c.lines.map((l) => ({ id: l.id, typed: l.typed, status: l.status })))).toEqual(docBefore);
+			expect(typedSpy).not.toHaveBeenCalled();
+			expect(finishSpy).not.toHaveBeenCalled();
+			expect(pauseSpy).not.toHaveBeenCalled();
+			expect(resumeSpy).not.toHaveBeenCalled();
+			expect(restartSpy).not.toHaveBeenCalled();
+			expect(layoutSpy).not.toHaveBeenCalled();
+			expect(appended).toHaveLength(0);
+		};
+
+		const docEl = root.querySelector('.ttr-inline-doc')!;
+		docEl.rectTop = 0;
+		docEl.rectHeight = 200;
+		docEl.scrollTop = 0;
+
+		const buttons = docEl.querySelectorAll('.ttr-sentence-btn');
+		expect(buttons).toHaveLength(3);
+
+		// Position the target char spans of sentence 2 (below viewport) and sentence 3 (further below) and sentence 1 (above after scroll).
+		const thirdBtn = buttons[2]!;
+		const thirdTargetSpan = thirdBtn.parentElement?.nextSibling;
+		expect(thirdTargetSpan?.classList.contains('ttr-char')).toBe(true);
+		thirdTargetSpan!.rectTop = 420;
+		thirdTargetSpan!.rectHeight = 20;
+
+		// Pointer activation scrolls down to sentence 3 without stealing focus to input or changing session state.
+		thirdBtn.click();
+		expect(docEl.scrollTop).toBe(270);
+		expect(doc.activeElement).toBe(thirdBtn);
+		expect(input.parentElement).toBe(activeRowBefore);
+		assertSessionUnchanged();
+
+		// Keyboard activation (Enter) on sentence 1 (now above viewport) scrolls back up without mutating session.
+		const firstBtn = buttons[0]!;
+		const firstTargetSpan = firstBtn.parentElement?.nextSibling;
+		firstTargetSpan!.rectTop = -120;
+		firstTargetSpan!.rectHeight = 20;
+		firstBtn.focus();
+		firstBtn.dispatch('keydown', { key: 'Enter' });
+		expect(docEl.scrollTop).toBe(120);
+		assertSessionUnchanged();
+
+		// Keyboard activation (Space) on sentence 2 (below viewport) scrolls down without mutating session.
+		const secondBtn = buttons[1]!;
+		const secondTargetSpan = secondBtn.parentElement?.nextSibling;
+		secondTargetSpan!.rectTop = 310;
+		secondTargetSpan!.rectHeight = 20;
+		secondBtn.focus();
+		secondBtn.dispatch('keydown', { key: ' ' });
+		expect(docEl.scrollTop).toBe(280);
+		assertSessionUnchanged();
+	});
+
+	it('preserves semantic sentence anchor identity across viewport resize and reflow', async () => {
+		const markdown = [
+			'Dieser erste Satz ist bewusst lang genug für mehrere Zeilen beim Umbruch im schmalen Bereich.',
+			'',
+			'Zweiter Satz. Zweiter Satz.',
+		].join('\n');
+
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'fit', level: 1 },
+		});
+
+		const probe = root.querySelector('.ttr-probe')!;
+		const probeChar = probe.querySelector('span')!;
+		probe.rectHeight = 20;
+		probeChar.rectWidth = 640; // 10px per char
+
+		// Narrow layout (250px -> ~21 cells)
+		probe.clientWidthValue = 250;
+		(window as unknown as { requestAnimationFrame: (cb: () => void) => number }).requestAnimationFrame = (cb) => {
+			cb();
+			return 1;
+		};
+		const stage = (view as unknown as { stage: LineStage }).stage;
+		stage.scheduleRelayout();
+
+		const narrowLineCount = getActiveSession(view).snapshot().lines.length;
+		const narrowIds = root.querySelectorAll('.ttr-sentence-btn').map((b) => b.dataset.sentenceAnchorId);
+		expect(narrowLineCount).toBeGreaterThan(3);
+		expect(narrowIds).toHaveLength(3);
+		expect(new Set(narrowIds).size).toBe(3);
+
+		// Wide layout (2000px -> ~196 cells)
+		probe.clientWidthValue = 2000;
+		stage.scheduleRelayout();
+
+		const wideLineCount = getActiveSession(view).snapshot().lines.length;
+		const wideButtons = root.querySelectorAll('.ttr-sentence-btn');
+		const wideIds = wideButtons.map((b) => b.dataset.sentenceAnchorId);
+
+		expect(wideLineCount).toBeLessThan(narrowLineCount);
+		expect(wideIds).toEqual(narrowIds);
+		// Second duplicate sentence is now mid-line on the same segment as the first duplicate sentence.
+		expect(wideButtons[2]?.classList.contains('ttr-sentence-btn-inline')).toBe(true);
+	});
+});
+
+describe('focused sentence attempts', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('offers an accessible separate action and restores the unchanged main attempt on abandonment', async () => {
+		const markdown = 'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.';
+		const { view, root, appended } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const main = getActiveSession(view);
+		const input = root.querySelector('input')!;
+		input.value = 'Erst';
+		input.dispatch('input');
+		const mainSecondsBefore = main.snapshot().activeSeconds;
+		const before = main.document().map((item) => item.lines.map((line) => ({ typed: line.typed, status: line.status, states: [...line.charStates] })));
+		const action = root.querySelectorAll('.ttr-sentence-practise')[1];
+		expect(action?.getAttribute('aria-label')).toBe('Practise from here: Zweiter Satz folgt direkt danach.');
+		action?.click();
+
+		const focused = getActiveSession(view);
+		expect(focused).not.toBe(main);
+		expect(focused.snapshot().chunk?.text).toBe('Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.');
+		expect(focused.document()[0]?.lines[0]?.charStates.every((state) => state === 'pending')).toBe(true);
+		findButton(root, 'Abandon focused attempt')?.click();
+
+		expect(getActiveSession(view)).toBe(main);
+		expect(main.snapshot().activeSeconds).toBe(mainSecondsBefore);
+		expect(main.document().map((item) => item.lines.map((line) => ({ typed: line.typed, status: line.status, states: [...line.charStates] })))).toEqual(before);
+		expect(appended).toHaveLength(0);
+	});
+});
+
+class FakeCheckpointTimers implements CheckpointTimerHost {
+	private now = 0;
+	private nextId = 0;
+	private readonly jobs = new Map<number, { at: number; callback: () => void }>();
+
+	schedule(callback: () => void, delay: number): unknown {
+		const id = ++this.nextId;
+		this.jobs.set(id, { at: this.now + delay, callback });
+		return id;
+	}
+
+	cancel(timer: unknown): void {
+		this.jobs.delete(timer as number);
+	}
+
+	advance(ms: number): void {
+		this.now += ms;
+		for (const [id, job] of [...this.jobs]) {
+			if (job.at > this.now) continue;
+			this.jobs.delete(id);
+			job.callback();
+		}
+	}
+}
+
+async function flushMicrotasks(): Promise<void> {
+	for (let i = 0; i < 60; i++) await Promise.resolve();
+}
+
+function textOf(el: FakeElement | null | undefined): string {
+	if (!el) return '';
+	if (el.children.length === 0) return el.textContent;
+	return el.textContent + el.children.map((child) => textOf(child)).join(' ');
+}
+
+const CP_BASE = 'config/plugins/type-to-remember';
+const CP_DEVICE = 'test-device';
+
+async function setupCheckpointHarness(options: {
+	markdownByPath?: Record<string, string>;
+	initialState?: Record<string, unknown>;
+	settings?: Partial<PluginSettings>;
+	adapter?: FileAdapter;
+	log?: SessionLog;
+	timers?: FakeCheckpointTimers;
+	nowMs?: number;
+	revealLeaf?: ReturnType<typeof vi.fn>;
+	cssChangeListeners?: Array<() => void>;
+} = {}) {
+	const { doc, timers: tickTimers } = installFakeDom();
+	const defaultAdapter = new MemoryAdapter();
+	const adapter = options.adapter ?? defaultAdapter;
+	const store = new CheckpointStore(adapter, CP_BASE, CP_DEVICE);
+	const log = options.log ?? new SessionLog(adapter, CP_BASE, CP_DEVICE);
+	const cpTimers = options.timers ?? new FakeCheckpointTimers();
+	const markdownByPath: Record<string, string> = options.markdownByPath ?? {
+		'note.md': 'Alpha bravo charlie delta echo.\n\nFoxtrot golf hotel india juliet.',
+	};
+	let currentSettings: PluginSettings = { ...DEFAULT_SETTINGS, minNoteWords: 1, ...options.settings };
+	const subscribers = new Set<() => void>();
+	let clockMs = options.nowMs ?? Date.UTC(2026, 9, 31, 22, 59, 0);
+	let ids = 0;
+	const deps: LineSessionDeps = {
+		now: () => clockMs,
+		newId: () => `attempt-${++ids}`,
+		tzOffsetMinutes: () => 60,
+	};
+	const services: PracticeServices = {
+		noteChunks: {
+			chunksFor: async (file: { path: string }) => {
+				const md = markdownByPath[file.path] ?? '';
+				return chunkSections(extractSections(md, toExtractOptions(currentSettings)), file.path);
+			},
+		} as unknown as PracticeServices['noteChunks'],
+		log,
+		deps,
+		settings: {
+			get: () => currentSettings,
+			update: async (patch: Partial<PluginSettings>) => {
+				currentSettings = { ...currentSettings, ...patch };
+				for (const listener of subscribers) listener();
+			},
+			subscribe: (listener: () => void) => {
+				subscribers.add(listener);
+				return () => subscribers.delete(listener);
+			},
+		} as unknown as PracticeServices['settings'],
+		checkpoints: store,
+		checkpointTimers: cpTimers,
+	};
+
+	const openView = async (state: Record<string, unknown> = options.initialState ?? { path: 'note.md' }) => {
+		const leaf = { detach: vi.fn() } as unknown as WorkspaceLeaf;
+		const view = new PracticeView(leaf, services);
+		const app = view.app as unknown as {
+			vault: {
+				getFileByPath: (path: string) => { path: string } | null;
+				cachedRead: (file: { path: string }) => Promise<string>;
+			};
+			workspace: {
+				on: (name: string, cb: () => void) => unknown;
+				revealLeaf?: (target: WorkspaceLeaf) => Promise<void>;
+			};
+		};
+		app.vault.getFileByPath = (path: string) => (path in markdownByPath ? { path } : null);
+		app.vault.cachedRead = async (file: { path: string }) => markdownByPath[file.path] ?? '';
+		if (options.revealLeaf) app.workspace.revealLeaf = options.revealLeaf as unknown as (target: WorkspaceLeaf) => Promise<void>;
+		if (options.cssChangeListeners) {
+			app.workspace.on = (name: string, cb: () => void) => {
+				if (name === 'css-change') options.cssChangeListeners!.push(cb);
+				return {};
+			};
+		}
+		await view.onOpen();
+		await view.setState(state, { history: false });
+		return { view, leaf, root: view.contentEl as unknown as FakeElement };
+	};
+
+	const first = await openView();
+	return {
+		...first,
+		doc,
+		tickTimers,
+		adapter: defaultAdapter,
+		store,
+		log,
+		cpTimers,
+		services,
+		markdownByPath,
+		openView,
+		advanceClock: (ms: number) => { clockMs += ms; },
+		getSettings: () => currentSettings,
+		updateSettingsExternal: (patch: Partial<PluginSettings>) => {
+			currentSettings = { ...currentSettings, ...patch };
+			for (const listener of subscribers) listener();
+		},
+	};
+}
+
+function cpFilePath(notePath: string): string {
+	return `${CP_BASE}/checkpoints/${hashText(notePath)}.${CP_DEVICE}.json`;
+}
+
+describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
+	beforeEach(() => {
+		mockState.notices = [];
+		mockState.renderMarkdownCalls = [];
+		mockState.renderMarkdownReject = false;
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('coalesces boundary writes, bounds continuous typing saves, and resumes full state without replay or offline time', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: {
+				'note.md': 'Alpha bravo.\n\nCharlie delta echo.',
+			},
+		});
+
+		const session1 = getActiveSession(h.view);
+		const input1 = h.root.querySelector('input')!;
+		expect(session1.snapshot().phase).toBe('ready');
+
+		// Continuous typing without a boundary does not write on every keystroke, but flushes at maxSaveIntervalMs (1000ms).
+		input1.value = 'A';
+		input1.dispatch('input');
+		h.advanceClock(1000);
+		input1.value = 'Al';
+		input1.dispatch('input');
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
+
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(true);
+
+		// Complete first paragraph (boundary) with one error, then advance into second paragraph.
+		h.advanceClock(2000);
+		input1.value = 'Alpxa bravo. ';
+		input1.dispatch('input');
+		h.advanceClock(1500);
+		const input2 = h.root.querySelector('input')!;
+		input2.value = 'Cha';
+		input2.dispatch('input');
+
+		// Boundary write coalesces after 100ms, saving activeSeconds without further keystroke writes.
+		h.cpTimers.advance(100);
+		await flushMicrotasks();
+		const activeBeforeClose = session1.snapshot().activeSeconds;
+		const accuracyBeforeClose = session1.snapshot().accuracy;
+		const attemptId = session1.attemptId();
+
+		// Close view cleanly: unfinished attempt must stay in checkpoint storage and NOT in SessionLog.
+		await h.view.onClose();
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+
+		// Simulate 4 hours offline before reopening.
+		h.advanceClock(4 * 3600 * 1000);
+		const reopened = await h.openView();
+		const resumedSession = getActiveSession(reopened.view);
+
+		// Restores paused state, exact stats, partial input, and character feedback without counting offline time.
+		expect(resumedSession.attemptId()).toBe(attemptId);
+		expect(resumedSession.snapshot().phase).toBe('paused');
+		expect(resumedSession.snapshot().activeSeconds).toBe(activeBeforeClose);
+		expect(resumedSession.snapshot().accuracy).toBeCloseTo(accuracyBeforeClose);
+		expect(resumedSession.snapshot().typed).toBe('Alpxa bravo. Cha');
+		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
+		expect(resumedSession.document()[0]?.lines[0]?.charStates[3]).toBe('wrong');
+
+		// Offers Resume and Start over in the pause overlay.
+		const resumeBtn = findButton(reopened.root, 'Resume');
+		const startOverBtn = findButton(reopened.root, 'Start over');
+		expect(resumeBtn).toBeDefined();
+		expect(startOverBtn).toBeDefined();
+
+		// Resume, finish remaining text, and verify finalized summary keeps original attemptId and removes checkpoint.
+		resumeBtn!.click();
+		expect(resumedSession.snapshot().phase).toBe('typing');
+		h.advanceClock(3000);
+		const resumedInput = reopened.root.querySelector('input')!;
+		resumedInput.value = 'Charlie delta echo.';
+		resumedInput.dispatch('input');
+		await flushMicrotasks();
+
+		expect(resumedSession.snapshot().phase).toBe('finished');
+		const sessions = await h.log.loadMonth('2026-10');
+		expect(sessions).toHaveLength(1);
+		expect(sessions[0]?.sessionId).toBe(attemptId);
+		expect(sessions[0]?.weakWords).toEqual([{ word: 'alpha', errors: 1 }]);
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
+		await reopened.view.onClose();
+	});
+
+	it('requires explicit discard confirmation for Start over and preserves checkpoint on Cancel', async () => {
+		const h = await setupCheckpointHarness();
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha ';
+		input.dispatch('input');
+		h.advanceClock(1000);
+		await h.view.onClose();
+
+		const reopened = await h.openView();
+		const oldAttemptId = getActiveSession(reopened.view).attemptId();
+
+		findButton(reopened.root, 'Start over')!.click();
+		expect(findButton(reopened.root, 'Confirm discard')).toBeDefined();
+		findButton(reopened.root, 'Cancel')!.click();
+
+		// Cancel leaves checkpoint and restored paused session intact.
+		expect(getActiveSession(reopened.view).attemptId()).toBe(oldAttemptId);
+		expect(getActiveSession(reopened.view).snapshot().typed).toBe('Alpha ');
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(true);
+
+		// Confirm discard removes old checkpoint and starts a fresh ready attempt that can save.
+		findButton(reopened.root, 'Start over')!.click();
+		findButton(reopened.root, 'Confirm discard')!.click();
+		await flushMicrotasks();
+
+		const fresh = getActiveSession(reopened.view);
+		expect(fresh.attemptId()).not.toBe(oldAttemptId);
+		expect(fresh.snapshot().phase).toBe('ready');
+		expect(fresh.snapshot().typed).toBe('');
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
+
+		const freshInput = reopened.root.querySelector('input')!;
+		freshInput.value = 'Alpha';
+		freshInput.dispatch('input');
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		expect((await h.store.load('note.md', h.markdownByPath['note.md']!, {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions(h.getSettings()),
+			matching: toMatchOptions(h.getSettings()),
+		})).checkpoint?.attemptId).toBe(fresh.attemptId());
+		await reopened.view.onClose();
+	});
+
+	it('keeps checkpoint valid across cosmetic theme and width changes, but invalidates on exact Markdown or rule changes without silently overwriting', async () => {
+		const cssListeners: Array<() => void> = [];
+		const h = await setupCheckpointHarness({
+			markdownByPath: {
+				'note.md': 'Alpha bravo charlie delta echo foxtrot golf.',
+			},
+			settings: { lineLayout: 'fit' },
+			cssChangeListeners: cssListeners,
+		});
+
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha bravo ';
+		input.dispatch('input');
+		h.advanceClock(1000);
+
+		// Cosmetic theme (css-change) and width/spaceMarker changes keep session and checkpoint intact.
+		for (const cb of cssListeners) cb();
+		h.root.querySelector('.ttr-bar-gear')!.click();
+		findButton(h.root, 'Narrow')!.click();
+		findButton(h.root, 'Plain')!.click();
+		await flushMicrotasks();
+		expect(getActiveSession(h.view).snapshot().typed).toBe('Alpha bravo ');
+		await h.view.onClose();
+
+		// Reopening with width='words' and spaceMarker='space' still finds the checkpoint compatible!
+		const sameContentReopen = await h.openView();
+		expect(getActiveSession(sameContentReopen.view).snapshot().typed).toBe('Alpha bravo ');
+		expect(findButton(sameContentReopen.root, 'Resume')).toBeDefined();
+		await sameContentReopen.view.onClose();
+
+		// Change raw Markdown line endings only (LF -> CRLF): must NOT restore stale state and must NOT overwrite old checkpoint.
+		h.markdownByPath['note.md'] = 'Alpha bravo charlie delta echo foxtrot golf.\r\n';
+		const mdChanged = await h.openView();
+		expect(getActiveSession(mdChanged.view).snapshot().phase).toBe('ready');
+		expect(getActiveSession(mdChanged.view).snapshot().typed).toBe('');
+		expect(findButton(mdChanged.root, 'Resume')).toBeUndefined();
+		expect(findButton(mdChanged.root, 'Replace checkpoint')).toBeDefined();
+
+		// Typing in fresh attempt before replacing leaves the old incompatible checkpoint untouched on disk.
+		const freshInput = mdChanged.root.querySelector('input')!;
+		freshInput.value = 'Alpha';
+		freshInput.dispatch('input');
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		const oldReload = await h.store.load('note.md', 'Alpha bravo charlie delta echo foxtrot golf.', {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions(h.getSettings()),
+			matching: toMatchOptions(h.getSettings()),
+		});
+		expect(oldReload.status).toBe('compatible');
+		expect(oldReload.checkpoint?.characters[0]?.typed).toBe('Alpha bravo ');
+		// Explicit Replace checkpoint -> Confirm discard discards the old incompatible checkpoint and saves current progress.
+		findButton(mdChanged.root, 'Replace checkpoint')!.click();
+		findButton(mdChanged.root, 'Confirm discard')!.click();
+		await flushMicrotasks();
+		h.cpTimers.advance(100);
+		await flushMicrotasks();
+		const replaced = await h.store.load('note.md', h.markdownByPath['note.md'] ?? '', {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions(h.getSettings()),
+			matching: toMatchOptions(h.getSettings()),
+		});
+		expect(replaced.status).toBe('compatible');
+		expect(replaced.checkpoint?.characters[0]?.typed).toBe('Alpha');
+		await mdChanged.view.onClose();
+
+		// Matching rule change (caseSensitive) also invalidates without restoring stale state.
+		h.updateSettingsExternal({ caseSensitive: true });
+		const ruleChanged = await h.openView();
+		expect(getActiveSession(ruleChanged.view).snapshot().phase).toBe('ready');
+		expect(findButton(ruleChanged.root, 'Replace checkpoint')).toBeDefined();
+		await ruleChanged.view.onClose();
+	});
+
+	it('preserves unfinished attempts on pause, close, note switch, and mode/preset switch without finalizing to SessionLog', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: {
+				'note.md': 'Alpha bravo charlie delta echo.',
+				'other.md': 'Hotel india juliet kilo lima.',
+			},
+		});
+
+		const session = getActiveSession(h.view);
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha';
+		input.dispatch('input');
+		h.advanceClock(1000);
+
+		// Pause via Escape flushes checkpoint without finalizing.
+		input.dispatch('keydown', { key: 'Escape' });
+		await flushMicrotasks();
+		expect(session.snapshot().phase).toBe('paused');
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(true);
+
+		// Resume, type more, then switch note: note.md checkpoint is preserved, SessionLog remains empty.
+		findButton(h.root, 'Resume')!.click();
+		const resumedInput = h.root.querySelector('input')!;
+		resumedInput.value = 'Alpha bravo';
+		resumedInput.dispatch('input');
+		await h.view.setState({ path: 'other.md' }, { history: false });
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+		const savedNote = await h.store.load('note.md', h.markdownByPath['note.md']!, {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions(h.getSettings()),
+			matching: toMatchOptions(h.getSettings()),
+		});
+		expect(savedNote.checkpoint?.characters[0]?.typed).toBe('Alpha bravo');
+
+		// Switch back to note.md, Resume, then switch mode/preset to 30 s: checkpoint stays unfinished on disk!
+		await h.view.setState({ path: 'note.md' }, { history: false });
+		findButton(h.root, 'Resume')!.click();
+		const backInput = h.root.querySelector('input')!;
+		backInput.value = 'Alpha bravo ';
+		backInput.dispatch('input');
+		h.root.querySelector('.ttr-bar-toggle')!.click();
+		findButton(h.root, '30 s')!.click();
+		await flushMicrotasks();
+
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+		expect(textOf(h.root.querySelector('.ttr-checkpoint-limit'))).toContain('Durable resume is unavailable');
+		await h.view.onClose();
+	});
+
+	it('enforces a single active writer per note and focuses an already-open view when possible', async () => {
+		const revealLeaf = vi.fn(async () => {});
+		const h = await setupCheckpointHarness({ revealLeaf });
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha';
+		input.dispatch('input');
+		const firstAttemptId = getActiveSession(h.view).attemptId();
+
+		// Re-setting state to the same whole note focuses the active view without resetting or creating a second attempt.
+		await h.view.setState({ path: 'note.md' }, { history: false });
+		expect(getActiveSession(h.view).attemptId()).toBe(firstAttemptId);
+		expect(getActiveSession(h.view).snapshot().typed).toBe('Alpha');
+
+		// Opening a second PracticeView for the same note reveals/focuses the existing leaf and does not create a second writer.
+		const second = await h.openView({ path: 'note.md' });
+		expect(revealLeaf).toHaveBeenCalledWith(h.leaf);
+		expect((second.view as unknown as { activeCheckpoint: unknown }).activeCheckpoint).toBeNull();
+		expect(textOf(second.root.querySelector('.ttr-message'))).toContain('Already open in another practice tab');
+
+		await second.view.onClose();
+		await h.view.onClose();
+	});
+
+	it('keeps practice usable on checkpoint storage failure and warns nonblockingly', async () => {
+		const backing = new MemoryAdapter();
+		let failWrites = true;
+		const failingAdapter: FileAdapter = {
+			exists: (p) => backing.exists(p),
+			read: (p) => backing.read(p),
+			mkdir: (p) => backing.mkdir(p),
+			list: (p) => backing.list(p),
+			remove: (p) => backing.remove(p),
+			copy: (from, to) => backing.copy(from, to),
+			write: async (p, content) => {
+				if (failWrites && p.includes('/checkpoints/')) throw new Error('storage read-only');
+				await backing.write(p, content);
+			},
+		};
+
+		const h = await setupCheckpointHarness({ adapter: failingAdapter });
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha';
+		input.dispatch('input');
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+
+		// Warning is nonblocking and typing still works.
+		expect(textOf(h.root.querySelector('.ttr-checkpoint-warning'))).toContain('Could not save checkpoint');
+		input.value = 'Alpha bravo';
+		input.dispatch('input');
+		expect(getActiveSession(h.view).snapshot().typed).toBe('Alpha bravo');
+
+		// Recovering storage allows subsequent saves to succeed.
+		failWrites = false;
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		expect(backing.files.has(cpFilePath('note.md'))).toBe(true);
+		await h.view.onClose();
+	});
+
+	it('cancels/drains stale writes on finalization so they never resurrect finalized state, and keeps failures retryable', async () => {
+		const backing = new MemoryAdapter();
+		let blockNextCheckpointWrite = false;
+		let releaseCheckpointWrite: (() => void) | null = null;
+		let failLogWrite = true;
+		const gatedAdapter: FileAdapter = {
+			exists: (p) => backing.exists(p),
+			read: (p) => backing.read(p),
+			mkdir: (p) => backing.mkdir(p),
+			list: (p) => backing.list(p),
+			remove: (p) => backing.remove(p),
+			copy: (from, to) => backing.copy(from, to),
+			write: async (p, content) => {
+				if (p.includes('/sessions/') && failLogWrite) throw new Error('session log write failed');
+				if (p.includes('/checkpoints/') && blockNextCheckpointWrite) {
+					blockNextCheckpointWrite = false;
+					await new Promise<void>((resolve) => {
+						releaseCheckpointWrite = resolve;
+					});
+				}
+				await backing.write(p, content);
+			},
+		};
+
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'Alpha bravo.' },
+			adapter: gatedAdapter,
+		});
+		const session = getActiveSession(h.view);
+		const attemptId = session.attemptId();
+		const input = h.root.querySelector('input')!;
+
+		// Trigger an autosave that blocks in-flight, then complete the note naturally while session log write fails.
+		input.value = 'Alpha ';
+		input.dispatch('input');
+		blockNextCheckpointWrite = true;
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		expect(releaseCheckpointWrite).not.toBeNull();
+
+		h.advanceClock(2000);
+		input.value = 'Alpha bravo.';
+		input.dispatch('input');
+		await flushMicrotasks();
+		releaseCheckpointWrite!();
+		await flushMicrotasks();
+
+		// Retryable failure warning appears; frozen checkpoint stays on disk; SessionLog has nothing.
+		expect(textOf(h.root.querySelector('.ttr-checkpoint-warning'))).toContain('Could not save this session');
+		const retryBtn = findButton(h.root, 'Retry save');
+		expect(retryBtn).toBeDefined();
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+		const pending = await h.store.load('note.md', 'Alpha bravo.', {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions(h.getSettings()),
+			matching: toMatchOptions(h.getSettings()),
+		});
+		expect(pending.checkpoint?.frozenSummary?.sessionId).toBe(attemptId);
+
+		// Retry after SessionLog recovers: appends frozen summary once and cleans checkpoint without stale resurrection.
+		failLogWrite = false;
+		retryBtn!.click();
+		await flushMicrotasks();
+
+		const savedSessions = await h.log.loadMonth('2026-10');
+		expect(savedSessions).toHaveLength(1);
+		expect(savedSessions[0]?.sessionId).toBe(attemptId);
+		expect(backing.files.has(cpFilePath('note.md'))).toBe(false);
+		expect(backing.files.has(`${cpFilePath('note.md')}.bak`)).toBe(false);
+		expect(backing.files.has(`${cpFilePath('note.md')}.tmp`)).toBe(false);
+		await h.view.onClose();
+	});
+
+	it('retries interrupted frozen summary finalization on reopen across month rollover and note edits', async () => {
+		const adapter = new MemoryAdapter();
+		const store = new CheckpointStore(adapter, CP_BASE, CP_DEVICE);
+		const log = new SessionLog(adapter, CP_BASE, CP_DEVICE);
+		const config: CheckpointConfig = {
+			level: 1,
+			preset: 'none',
+			pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: toExtractOptions({ ...DEFAULT_SETTINGS, minNoteWords: 1 }),
+			matching: toMatchOptions({ ...DEFAULT_SETTINGS, minNoteWords: 1 }),
+		};
+		const frozenSummary = freezeCheckpointSummary({
+			sessionId: 'frozen-attempt-1',
+			startedAt: '2026-10-31T23:58:00+01:00',
+			endedAt: '2026-11-01T00:02:00+01:00',
+			dayKey: '2026-10-31',
+			mode: 'line',
+			level: 1,
+			preset: 'none',
+			activeSeconds: 45,
+			chunks: [],
+			netWpm: 20,
+			rawWpm: 20,
+			wpmKind: 'live',
+			accuracy: 1,
+			qualifies: true,
+			source: 'note',
+		}, 'frozen-attempt-1');
+
+		const cp: AttemptCheckpoint = {
+			schemaVersion: CHECKPOINT_SCHEMA_VERSION,
+			notePath: 'note.md',
+			markdownFingerprint: fingerprintMarkdown('Old content before edit.'),
+			config,
+			configKey: checkpointConfigKey(config),
+			attemptId: 'frozen-attempt-1',
+			startedAt: '2026-10-31T23:58:00+01:00',
+			updatedAt: '2026-11-01T00:02:00+01:00',
+			position: { chunkIndex: 0, chunkId: 'note.md:0', characterOffset: 24 },
+			characters: [{ chunkId: 'note.md:0', text: 'Old content before edit.', typed: 'Old content before edit.', completed: true }],
+			counters: { keystrokes: 24, correctKeystrokes: 24, incorrectKeystrokes: 0, correctCharacters: 24, completedChunks: 1, completedWords: 4 },
+			keyTallies: [],
+			weakWords: [],
+			restartBaseline: {
+				position: { chunkIndex: 0, chunkId: 'note.md:0', characterOffset: 0 },
+				activeSeconds: 0,
+				counters: { keystrokes: 0, correctKeystrokes: 0, incorrectKeystrokes: 0, correctCharacters: 0, completedChunks: 0, completedWords: 0 },
+				keyTallies: [],
+				weakWords: [],
+			},
+			activeSeconds: 45,
+			frozenSummary,
+		};
+		await store.save(cp);
+		// Simulate an interrupted cleanup where .bak still exists too.
+		adapter.files.set(`${cpFilePath('note.md')}.bak`, JSON.stringify(cp));
+
+		// Reopen in November after the note content changed: must finalize the frozen October summary, clean up .bak, and start fresh.
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'New edited note content here.' },
+			adapter,
+			log,
+			nowMs: Date.UTC(2026, 10, 2, 10, 0, 0),
+		});
+
+		expect(await log.loadMonth('2026-10')).toEqual([frozenSummary.summary]);
+		expect(await log.loadMonth('2026-11')).toEqual([]);
+		expect(adapter.files.has(cpFilePath('note.md'))).toBe(false);
+		expect(adapter.files.has(`${cpFilePath('note.md')}.bak`)).toBe(false);
+		expect(getActiveSession(h.view).snapshot().phase).toBe('ready');
+		expect(findButton(h.root, 'Resume')).toBeUndefined();
+		await h.view.onClose();
+	});
+
+	it('keeps non-whole-note, multi-note, random/drill, focused attempts, and unsupported presets usable without durable resume and communicates the limit', async () => {
+		const markdownByPath = {
+			'a.md': '# Heading\n\nAlpha bravo. Charlie delta.',
+			'b.md': 'Echo foxtrot golf hotel.',
+		};
+		const cases: Array<{ label: string; state: Record<string, unknown>; settings?: Partial<PluginSettings> }> = [
+			{ label: 'heading selection', state: { selection: { entries: [{ path: 'a.md', headings: [['Heading']] }] } } },
+			{ label: 'multi-note selection', state: { selection: { entries: [{ path: 'a.md' }, { path: 'b.md' }] } } },
+			{ label: 'random selection', state: { selection: { entries: [{ path: 'a.md' }], source: 'random' } } },
+			{ label: 'key drill', state: { drill: { words: ['alpha', 'bravo', 'charlie'] } } },
+			{ label: 'timed preset', state: { path: 'a.md' }, settings: { preset: 'time-30' } },
+			{ label: 'word-limit preset', state: { path: 'a.md' }, settings: { preset: 'words-25' } },
+			{ label: 'Fade level', state: { path: 'a.md' }, settings: { level: 2 } },
+			{ label: 'Under input position', state: { path: 'a.md' }, settings: { inputPosition: 'under' } },
+		];
+
+		for (const item of cases) {
+			const h = await setupCheckpointHarness({
+				markdownByPath,
+				initialState: item.state,
+				settings: item.settings,
+			});
+			expect(h.root.querySelector('.ttr-checkpoint-limit')?.textContent, item.label).toContain('Durable resume is unavailable');
+			expect((h.view as unknown as { activeCheckpoint: unknown }).activeCheckpoint, item.label).toBeNull();
+			expect(h.root.querySelector('input'), item.label).not.toBeNull();
+			await h.view.onClose();
+		}
+
+		// Focused attempt within a supported whole-note Inline Copy session also communicates the limit without touching the main checkpoint.
+		const whole = await setupCheckpointHarness({
+			markdownByPath: { 'a.md': 'Erster Satz. Zweiter Satz.' },
+			initialState: { path: 'a.md' },
+		});
+		const mainInput = whole.root.querySelector('input')!;
+		mainInput.value = 'Erst';
+		mainInput.dispatch('input');
+		whole.cpTimers.advance(1000);
+		await flushMicrotasks();
+
+		whole.root.querySelectorAll('.ttr-sentence-practise')[1]!.click();
+		expect(whole.root.querySelector('.ttr-checkpoint-limit')?.textContent).toContain('Durable resume is unavailable');
+		expect(whole.root.querySelector('.ttr-checkpoint-limit')?.textContent).toContain('main attempt progress is preserved');
+		await whole.view.onClose();
 	});
 });

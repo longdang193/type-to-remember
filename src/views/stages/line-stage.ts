@@ -1,3 +1,4 @@
+import { Component, setIcon } from 'obsidian';
 import { lineCells } from '../../core/chunk/lines';
 import { hintText } from '../../core/chunk/hint';
 import { evaluateLine } from '../../core/match/match';
@@ -9,6 +10,15 @@ import type { LineLayout } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
+import { buildInlineDocument } from './inline-document';
+import type {
+	InlineCharStyle,
+	InlineDocumentBlock,
+	InlineDocumentResult,
+	InlineInputSegment,
+	InlineTextSlice,
+	SentenceAnchor,
+} from './inline-document';
 import type { Stage, StageHost } from './stage';
 
 /** Cells a space takes: one character plus the 0.5em of word spacing (`--ttr-word-space` in styles.css). */
@@ -28,6 +38,37 @@ interface InlineLineDom {
 	status: LineDocumentLine['status'];
 	typed: string;
 	cursor: number;
+}
+
+interface InlineSegDom extends InlineLineDom {
+	lineId: string;
+	charStart: number;
+	charEnd: number;
+	styleKey: string;
+	anchorKey: string;
+}
+
+interface SegmentSentenceMarker {
+	anchor: SentenceAnchor;
+	localCharStart: number;
+	isGutter: boolean;
+}
+
+function sentenceButtonLabel(sentenceText: string): string {
+	const compact = sentenceText.replace(/\s+/g, ' ').trim();
+	if (compact === '') return 'Go to sentence';
+	const chars = Array.from(compact);
+	const preview = chars.length > 42 ? `${chars.slice(0, 41).join('')}\u2026` : compact;
+	return `Go to sentence: ${preview}`;
+}
+
+interface SourceRenderState {
+	blocks: Map<string, HTMLElement>;
+	readonlyBlocks: Map<string, HTMLElement>;
+	segments: Map<string, InlineSegDom>;
+	gaps: Map<string, HTMLElement>;
+	origins: Map<string, HTMLElement>;
+	component: Component;
 }
 
 function isLineSession(session: TypingSession | null): session is LineSession {
@@ -64,6 +105,12 @@ export class LineStage implements Stage {
 	private inlineMode = false;
 	private inlineOverflowCheckPending = false;
 	private followInlineCaret = true;
+	private inlineFallbackReason: string | null = null;
+	private inlineFallbackNotified = false;
+	private sourceDoc: InlineDocumentResult | null = null;
+	private sourceState: SourceRenderState | null = null;
+	private activeSegKey: string | null = null;
+	private activePrefix = '';
 
 	constructor(private readonly host: StageHost) {}
 
@@ -76,6 +123,8 @@ export class LineStage implements Stage {
 
 	destroy(): void {
 		this.relayoutPending = true;
+		this.sourceState?.component.unload();
+		this.sourceState = null;
 	}
 
 	private line(): LineSession | null {
@@ -85,6 +134,31 @@ export class LineStage implements Stage {
 
 	ownsInput(target: EventTarget | null): boolean {
 		return target !== null && target === this.input;
+	}
+
+	handleBackspaceAtStart(): boolean {
+		if (this.sourceDoc?.status !== 'ready' || !this.input || this.input.value !== '' || this.activePrefix === '') return false;
+		const session = this.line();
+		if (!session) return false;
+		const snap = session.snapshot();
+		if (snap.phase === 'finished' || snap.phase === 'paused') return false;
+		const match = this.host.matchOptions();
+		if (!match.backspace && !match.stopOnError) return false;
+		const active = session.document()[snap.chunksDone]?.lines[snap.lineIndex];
+		if (!active) return false;
+		const chars = Array.from(active.typed);
+		if (chars.length === 0) return false;
+		chars.pop();
+		const before = this.snapshotKey(snap);
+		session.typed(chars.join(''));
+		const nextSnap = session.snapshot();
+		if (this.snapshotKey(nextSnap) !== before) {
+			this.followInlineCaret = true;
+			this.render();
+		} else {
+			this.updateInlineInput(session, nextSnap);
+		}
+		return true;
 	}
 
 	setComposing(on: boolean): void {
@@ -107,7 +181,9 @@ export class LineStage implements Stage {
 
 	private effectiveInputPosition(): InputPosition {
 		const settings = this.host.settings();
-		return settings.inputPosition === 'inline' && this.host.level() !== 1 ? 'under' : settings.inputPosition;
+		if (settings.inputPosition === 'inline' && this.host.level() !== 1) return 'under';
+		if (settings.inputPosition === 'inline' && this.inlineFallbackReason !== null) return 'under';
+		return settings.inputPosition;
 	}
 
 	tick(): void {
@@ -158,6 +234,7 @@ export class LineStage implements Stage {
 		const key = JSON.stringify(layout);
 		if (key === this.layoutKey) return false;
 		this.layoutKey = key;
+		this.sourceDoc = null;
 		session.setLineLayout(layout);
 		return true;
 	}
@@ -167,6 +244,7 @@ export class LineStage implements Stage {
 			this.layoutPenalty = 0;
 			this.inlineWidthFallback = false;
 			this.inlineOverflowCheckPending = true;
+			this.sourceDoc = null;
 		}
 		this.retryInlineWordsWhenWider();
 		const recut = this.applyLayout();
@@ -212,7 +290,10 @@ export class LineStage implements Stage {
 		if (!(single > 0)) return;
 		const rows: HTMLElement[] = this.linesEl ? Array.from(this.linesEl.querySelectorAll<HTMLElement>('.ttr-prompt')) : [];
 		const wrapped = rows.some((row) => {
-			if (row.getBoundingClientRect().height <= single * 1.5) return false;
+			const limit = row.dataset.heading === '1'
+				? parseFloat(window.getComputedStyle(row).lineHeight) || single * 2
+				: single;
+			if (row.getBoundingClientRect().height <= limit * 1.5) return false;
 			const cells = Number(row.dataset.cells);
 			// A lone token wider than the pane cannot be fixed by cutting the session into more lines.
 			return cells <= this.layoutCapacity || (this.inlineMode && row.textContent?.includes(' '));
@@ -221,6 +302,7 @@ export class LineStage implements Stage {
 		if (this.inlineMode && this.host.settings().lineLayout === 'words') this.inlineWidthFallback = true;
 		this.layoutPenalty += 1;
 		this.layoutKey = '';
+		this.sourceDoc = null;
 		if (this.inlineMode) this.inlineOverflowCheckPending = true;
 		if (this.applyLayout()) this.render();
 	}
@@ -231,7 +313,8 @@ export class LineStage implements Stage {
 		const session = this.line();
 		if (!session) return;
 		const before = this.snapshotKey(session.snapshot());
-		session.typed(value);
+		const fullValue = this.sourceDoc?.status === 'ready' ? `${this.activePrefix}${value}` : value;
+		session.typed(fullValue);
 		const snap = session.snapshot();
 		if (snap.phase === 'finished') return;
 		if (this.snapshotKey(snap) !== before) {
@@ -252,13 +335,26 @@ export class LineStage implements Stage {
 		const snap = session.snapshot();
 		const settings = this.host.settings();
 		this.renderedKey = this.snapshotKey(snap);
-		const position = this.effectiveInputPosition();
-		this.renderedInputPosition = position;
+		let position = this.effectiveInputPosition();
 		this.host.column()?.toggleClass('ttr-fit', settings.lineLayout === 'fit');
 		if (position === 'inline') {
-			this.renderInline(session.document(), snap);
-			return;
+			const built = this.resolveSourceDocument(session.document());
+			if (built && built.status === 'fallback') {
+				this.triggerInlineFallback(built.reason, false);
+				position = 'under';
+			} else if (built && built.status === 'ready') {
+				this.renderedInputPosition = 'inline';
+				this.sourceDoc = built;
+				this.renderSourceInline(built, session.document(), snap);
+				return;
+			} else {
+				this.renderedInputPosition = 'inline';
+				this.sourceDoc = null;
+				this.renderInline(session.document(), snap);
+				return;
+			}
 		}
+		this.renderedInputPosition = position;
 		this.resetInlineDocument();
 		linesEl.empty();
 		this.promptSpans = [];
@@ -267,6 +363,14 @@ export class LineStage implements Stage {
 		let activeChars = 0;
 		let activeRow: HTMLElement | null = null;
 		const level = this.host.level();
+
+		if (this.inlineFallbackReason !== null && settings.inputPosition === 'inline' && level === 1) {
+			linesEl.createDiv({
+				cls: 'ttr-inline-fallback-notice',
+				text: `Inline layout fell back to Under the active line for this note: ${this.inlineFallbackReason}.`,
+				attr: { role: 'status' },
+			});
+		}
 
 		if (snap.chunk) this.host.renderChunkOrigin(linesEl, snap.chunk);
 
@@ -321,30 +425,138 @@ export class LineStage implements Stage {
 		this.inlineMode = false;
 		this.inlineLines.clear();
 		this.inlineOrigins.clear();
+		this.sourceDoc = null;
+		this.sourceState?.component.unload();
+		this.sourceState = null;
+		this.activeSegKey = null;
+		this.activePrefix = '';
 		this.linesEl?.removeClass('ttr-inline-doc');
 		this.input = null;
 		this.typedEl = null;
+	}
+
+	private resolveSourceDocument(chunks: readonly LineDocumentChunk[]): InlineDocumentResult | null {
+		if (this.sourceDoc) return this.sourceDoc;
+		const hasSource = chunks.some((item) => this.host.sourceMarkdown?.(item.chunk.notePath) !== undefined);
+		const hasProvenance = chunks.some((item) => item.chunk.provenance !== undefined);
+		if (!hasSource && !hasProvenance) return null;
+
+		const sourceByPath = new Map<string, string>();
+		for (const item of chunks) {
+			if (sourceByPath.has(item.chunk.notePath)) continue;
+			const md = this.host.sourceMarkdown?.(item.chunk.notePath);
+			if (md !== undefined) sourceByPath.set(item.chunk.notePath, md);
+		}
+		return buildInlineDocument(chunks, sourceByPath);
+	}
+
+	private triggerInlineFallback(reason: string, rerender = true): void {
+		this.inlineFallbackReason = reason;
+		if (!this.inlineFallbackNotified) {
+			this.inlineFallbackNotified = true;
+			this.host.onInlineFallback?.(reason);
+		}
+		this.resetInlineDocument();
+		if (rerender) this.render();
 	}
 
 	/**
 	 * Render a read-only Inline Copy document into `host` from session-local presentation state,
 	 * without creating an input, caret, or moving focus.
 	 */
-	renderInlineReview(host: HTMLElement, chunks: readonly LineDocumentChunk[]): void {
+	renderInlineReview(host: HTMLElement, chunks: readonly LineDocumentChunk[], component?: Component): void {
 		host.empty();
 		const docEl = host.createDiv({ cls: 'ttr-lines ttr-inline-doc' });
+		const built = this.resolveSourceDocumentForReview(chunks);
+		if (built && built.status === 'ready') {
+			const owned = component ?? new Component();
+			if (!component) owned.load();
+			const state: SourceRenderState = {
+				blocks: new Map(),
+				readonlyBlocks: new Map(),
+				segments: new Map(),
+				gaps: new Map(),
+				origins: new Map(),
+				component: owned,
+			};
+			this.syncSourceDocument(docEl, built, chunks, state, false);
+			return;
+		}
 		this.syncInlineDocument(docEl, chunks, new Map(), new Map());
 	}
 
-	private renderInline(chunks: readonly LineDocumentChunk[], snap: LineSnapshot): void {
+	private resolveSourceDocumentForReview(chunks: readonly LineDocumentChunk[]): InlineDocumentResult | null {
+		if (!this.host.sourceMarkdown) return null;
+		const sourceByPath = new Map<string, string>();
+		for (const item of chunks) {
+			if (sourceByPath.has(item.chunk.notePath)) continue;
+			const md = this.host.sourceMarkdown(item.chunk.notePath);
+			if (md !== undefined) sourceByPath.set(item.chunk.notePath, md);
+		}
+		if (sourceByPath.size === 0) return null;
+		return buildInlineDocument(chunks, sourceByPath);
+	}
+
+	private renderSourceInline(
+		built: Extract<InlineDocumentResult, { status: 'ready' }>,
+		chunks: readonly LineDocumentChunk[],
+		snap: LineSnapshot,
+	): void {
 		const host = this.linesEl;
 		if (!host) return;
-		if (!this.inlineMode) {
+		if (!this.inlineMode || !this.sourceState) {
 			this.inlineOverflowCheckPending = true;
 			host.empty();
 			host.addClass('ttr-inline-doc');
 			this.inlineLines.clear();
 			this.inlineOrigins.clear();
+			this.sourceState?.component.unload();
+			const component = new Component();
+			component.load();
+			this.sourceState = {
+				blocks: new Map(),
+				readonlyBlocks: new Map(),
+				segments: new Map(),
+				gaps: new Map(),
+				origins: new Map(),
+				component,
+			};
+			this.input = null;
+			this.inlineMode = true;
+		}
+
+		this.syncSourceDocument(host, built, chunks, this.sourceState, true);
+		if (!this.input) {
+			this.input = host.createEl('input', {
+				cls: 'ttr-input ttr-inline-input',
+				attr: { type: 'text', spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' },
+			});
+			labelWithHiddenText(this.input, 'Type the active line');
+		}
+		this.updateInlineInput(this.line(), snap);
+		this.host.afterRender();
+		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
+		if (this.followInlineCaret) {
+			this.followInlineCaret = false;
+			this.scrollInlineCaret();
+		}
+		if (this.inlineOverflowCheckPending) {
+			this.inlineOverflowCheckPending = false;
+			this.guardOverflow();
+		}
+	}
+
+	private renderInline(chunks: readonly LineDocumentChunk[], snap: LineSnapshot): void {
+		const host = this.linesEl;
+		if (!host) return;
+		if (!this.inlineMode || this.sourceState) {
+			this.inlineOverflowCheckPending = true;
+			host.empty();
+			host.addClass('ttr-inline-doc');
+			this.inlineLines.clear();
+			this.inlineOrigins.clear();
+			this.sourceState?.component.unload();
+			this.sourceState = null;
 			this.input = null;
 			this.inlineMode = true;
 		}
@@ -380,7 +592,41 @@ export class LineStage implements Stage {
 			return;
 		}
 		const input = this.input;
+		if (active && this.sourceDoc?.status === 'ready' && this.sourceState) {
+			const segs = this.sourceDoc.segmentsByLineId.get(active.id) ?? [];
+			const typedChars = Array.from(active.typed);
+			const activeSeg = this.activeSegmentFor(segs, typedChars.length);
+			if (activeSeg) {
+				const segDom = this.sourceState.segments.get(activeSeg.key);
+				const row = segDom?.row;
+				if (row && input.parentElement !== row) {
+					const hadFocus = input.ownerDocument.activeElement === input;
+					row.appendChild(input);
+					if (hadFocus) input.focus({ preventScroll: true });
+					if (this.activeSegKey !== null && this.activeSegKey !== activeSeg.key) {
+						this.scrollInlineCaret();
+					}
+				}
+				this.activeSegKey = activeSeg.key;
+				this.activePrefix = typedChars.slice(0, activeSeg.charStart).join('');
+				for (const seg of segs) {
+					const dom = this.sourceState.segments.get(seg.key);
+					if (dom) this.updateSourceSegmentProgress(dom, active, seg, seg.key === activeSeg.key);
+				}
+				const segTyped = typedChars.slice(activeSeg.charStart).join('');
+				if (input.value !== segTyped) input.value = segTyped;
+				const prompt = segDom?.prompt;
+				if (prompt) prompt.setCssProps({ '--ttr-inline-scroll': `${input.scrollLeft}px` });
+				input.disabled = snap.phase === 'paused';
+				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
+					input.setSelectionRange(segTyped.length, segTyped.length);
+				}
+			}
+			return;
+		}
 		if (active) {
+			this.activeSegKey = null;
+			this.activePrefix = '';
 			const rendered = this.inlineLines.get(active.id);
 			const row = rendered?.row;
 			if (row && input.parentElement !== row) {
@@ -397,6 +643,388 @@ export class LineStage implements Stage {
 				input.setSelectionRange(active.cursor, active.cursor);
 			}
 		}
+	}
+
+	private activeSegmentFor(segments: readonly InlineInputSegment[], typedCodePoints: number): InlineInputSegment | null {
+		if (segments.length === 0) return null;
+		for (const seg of segments) {
+			if (typedCodePoints < seg.charEnd) return seg;
+		}
+		return segments[segments.length - 1] ?? null;
+	}
+
+	private syncSourceDocument(
+		host: HTMLElement,
+		built: Extract<InlineDocumentResult, { status: 'ready' }>,
+		chunks: readonly LineDocumentChunk[],
+		state: SourceRenderState,
+		allowFallback: boolean,
+	): void {
+		const lineLookup = new Map<string, LineDocumentLine>();
+		const firstChunkByNote = new Map<string, LineDocumentChunk>();
+		for (const item of chunks) {
+			if (!firstChunkByNote.has(item.chunk.notePath)) firstChunkByNote.set(item.chunk.notePath, item);
+			for (const line of item.lines) lineLookup.set(line.id, line);
+		}
+
+		const ordered: HTMLElement[] = [];
+		const wantedBlocks = new Set<string>();
+		const wantedReadonly = new Set<string>();
+		const wantedSegs = new Set<string>();
+		const wantedGaps = new Set<string>();
+		const wantedOrigins = new Set<string>();
+
+		const showNoteOrigins = built.sections.length > 1;
+		for (const section of built.sections) {
+			if (showNoteOrigins) {
+				const firstChunk = firstChunkByNote.get(section.notePath);
+				if (firstChunk) {
+					let originEl = state.origins.get(section.notePath);
+					if (!originEl) {
+						originEl = host.createDiv({ cls: 'ttr-inline-origin' });
+						this.host.renderChunkOrigin(originEl, firstChunk.chunk);
+						state.origins.set(section.notePath, originEl);
+					}
+					ordered.push(originEl);
+					wantedOrigins.add(section.notePath);
+				}
+			}
+
+			for (const block of section.blocks) {
+				const isTypeable = (block.kind === 'heading' || block.kind === 'paragraph') && block.segments.length > 0;
+				if (!isTypeable) {
+					let roEl = state.readonlyBlocks.get(block.key);
+					if (!roEl) {
+						roEl = this.createReadonlyBlock(host, block, state.component, allowFallback);
+						state.readonlyBlocks.set(block.key, roEl);
+					}
+					ordered.push(roEl);
+					wantedReadonly.add(block.key);
+					continue;
+				}
+
+				let blockEl = state.blocks.get(block.key);
+				if (!blockEl) {
+					blockEl = block.kind === 'heading'
+						? host.createEl(`h${block.level}`, { cls: `ttr-doc-block ttr-doc-heading ttr-doc-h${block.level}` })
+						: host.createEl('p', { cls: 'ttr-doc-block ttr-doc-paragraph' });
+					state.blocks.set(block.key, blockEl);
+				}
+				const hasInlineGaps = block.segments.some((seg) => seg.trailingGap !== undefined);
+				blockEl.toggleClass('ttr-doc-has-gaps', hasInlineGaps);
+
+				const markersBySeg = new Map<string, SegmentSentenceMarker[]>();
+				const firstSegKey = block.segments[0]?.key;
+				for (const anchor of block.anchors) {
+					const firstRange = anchor.ranges[0];
+					if (!firstRange) continue;
+					const list = markersBySeg.get(firstRange.segmentKey) ?? [];
+					list.push({
+						anchor,
+						localCharStart: firstRange.segmentCharStart,
+						isGutter: firstRange.segmentCharStart === 0 && (!hasInlineGaps || firstRange.segmentKey === firstSegKey),
+					});
+					markersBySeg.set(firstRange.segmentKey, list);
+				}
+
+				const blockChildren: HTMLElement[] = [];
+				for (const seg of block.segments) {
+					const line = lineLookup.get(seg.lineId);
+					if (!line) continue;
+					wantedSegs.add(seg.key);
+					let segDom = state.segments.get(seg.key);
+					if (!segDom) {
+						const rowCls = hasInlineGaps ? 'ttr-inline-line ttr-inline-seg ttr-line' : 'ttr-inline-line ttr-line';
+						const row = blockEl.createSpan({ cls: rowCls });
+						const prompt = row.createSpan({ cls: 'ttr-prompt' });
+						if (block.kind === 'heading') prompt.dataset.heading = '1';
+						segDom = {
+							row,
+							prompt,
+							spans: [],
+							text: '',
+							states: [],
+							status: 'pending',
+							typed: '',
+							cursor: 0,
+							lineId: seg.lineId,
+							charStart: seg.charStart,
+							charEnd: seg.charEnd,
+							styleKey: '',
+							anchorKey: '',
+						};
+						state.segments.set(seg.key, segDom);
+					}
+					const lineSegs = built.segmentsByLineId.get(line.id) ?? [seg];
+					const activeSeg = line.status === 'active'
+						? this.activeSegmentFor(lineSegs, Array.from(line.typed).length)
+						: null;
+					this.updateSourceSegment(segDom, line, seg, activeSeg?.key === seg.key, host, markersBySeg.get(seg.key) ?? []);
+					segDom.row.toggleClass('ttr-hard-break-after', Boolean(seg.hardBreakAfter));
+					blockChildren.push(segDom.row);
+
+					if (seg.trailingGap) {
+						wantedGaps.add(seg.key);
+						let gapEl = state.gaps.get(seg.key);
+						if (!gapEl) {
+							gapEl = blockEl.createSpan({ cls: 'ttr-doc-readonly-inline' });
+							this.renderReadonlyMarkdown(seg.trailingGap.rawMarkdown, gapEl, seg.trailingGap.notePath, state.component, allowFallback);
+							state.gaps.set(seg.key, gapEl);
+						}
+						blockChildren.push(gapEl);
+					}
+				}
+				this.reconcileChildren(blockEl, blockChildren);
+				ordered.push(blockEl);
+				wantedBlocks.add(block.key);
+			}
+		}
+
+		for (const [key, segDom] of state.segments) {
+			if (!wantedSegs.has(key)) {
+				segDom.row.remove();
+				state.segments.delete(key);
+			}
+		}
+		for (const [key, gapEl] of state.gaps) {
+			if (!wantedGaps.has(key)) {
+				gapEl.remove();
+				state.gaps.delete(key);
+			}
+		}
+		for (const [key, blockEl] of state.blocks) {
+			if (!wantedBlocks.has(key)) {
+				blockEl.remove();
+				state.blocks.delete(key);
+			}
+		}
+		for (const [key, roEl] of state.readonlyBlocks) {
+			if (!wantedReadonly.has(key)) {
+				roEl.remove();
+				state.readonlyBlocks.delete(key);
+			}
+		}
+		for (const [path, originEl] of state.origins) {
+			if (!wantedOrigins.has(path)) {
+				originEl.remove();
+				state.origins.delete(path);
+			}
+		}
+		this.reconcileChildren(host, ordered);
+	}
+
+	private reconcileChildren(parent: HTMLElement, ordered: readonly HTMLElement[]): void {
+		let cursor: ChildNode | null = parent.firstChild;
+		for (const node of ordered) {
+			if (node === cursor) cursor = cursor.nextSibling;
+			else parent.insertBefore(node, cursor);
+		}
+	}
+
+	private createReadonlyBlock(
+		host: HTMLElement,
+		block: InlineDocumentBlock,
+		component: Component,
+		allowFallback: boolean,
+	): HTMLElement {
+		if (block.kind === 'hr') {
+			return host.createEl('hr', { cls: 'ttr-doc-block ttr-doc-hr' });
+		}
+		if (block.kind === 'code' && block.isQuery) {
+			const wrap = host.createDiv({ cls: 'ttr-doc-block ttr-doc-readonly ttr-doc-query' });
+			const pre = wrap.createEl('pre', { cls: 'ttr-doc-query-pre' });
+			pre.createEl('code', {
+				cls: block.language ? `language-${block.language}` : undefined,
+				text: block.codeBody ?? block.rawMarkdown,
+			});
+			return wrap;
+		}
+		const cls = block.kind === 'heading'
+			? `ttr-doc-block ttr-doc-readonly ttr-doc-heading ttr-doc-h${block.level}`
+			: `ttr-doc-block ttr-doc-readonly ttr-doc-${block.kind}`;
+		const el = host.createDiv({ cls });
+		this.renderReadonlyMarkdown(block.rawMarkdown, el, block.notePath, component, allowFallback);
+		return el;
+	}
+
+	private renderReadonlyMarkdown(
+		markdown: string,
+		el: HTMLElement,
+		notePath: string,
+		component: Component,
+		allowFallback: boolean,
+	): void {
+		if (!this.host.renderMarkdown) {
+			el.setText(markdown);
+			return;
+		}
+		void this.host.renderMarkdown(markdown, el, notePath, component).catch((error: unknown) => {
+			console.error('[type-to-remember] could not render read-only block', error);
+			if (allowFallback && this.inlineFallbackReason === null && this.inlineMode) {
+				this.triggerInlineFallback('A read-only block could not be rendered inline');
+			} else {
+				el.setText(markdown);
+			}
+		});
+	}
+
+	private sliceStyleKey(slices: readonly InlineTextSlice[]): string {
+		return slices
+			.map((s) => `${s.text.length}:${s.synthetic ? 's' : ''}${s.style.strong ? 'b' : ''}${s.style.em ? 'i' : ''}${s.style.del ? 'd' : ''}${s.style.mark ? 'm' : ''}${s.style.link ? 'l' : ''}`)
+			.join('|');
+	}
+
+	private styleClasses(char: string, style: InlineCharStyle, synthetic?: boolean): string {
+		const cls = ['ttr-char'];
+		if (char === ' ') cls.push('ttr-space');
+		if (synthetic) cls.push('ttr-synthetic');
+		if (style.strong) cls.push('ttr-style-strong');
+		if (style.em) cls.push('ttr-style-em');
+		if (style.del) cls.push('ttr-style-del');
+		if (style.mark) cls.push('ttr-style-mark');
+		if (style.link) cls.push('ttr-style-link');
+		return cls.join(' ');
+	}
+
+	private updateSourceSegment(
+		dom: InlineSegDom,
+		line: LineDocumentLine,
+		seg: InlineInputSegment,
+		isActiveSeg: boolean,
+		viewport: HTMLElement,
+		markers: readonly SegmentSentenceMarker[],
+	): void {
+		const segText = seg.slices.map((s) => s.text).join('');
+		const styleKey = this.sliceStyleKey(seg.slices);
+		const anchorKey = markers.map((m) => `${m.anchor.id}@${m.localCharStart}:${m.isGutter ? 'g' : 'i'}`).join('|');
+		const textChanged = dom.text !== segText || dom.styleKey !== styleKey || dom.anchorKey !== anchorKey;
+		if (!textChanged && dom.status === line.status && dom.typed === line.typed && dom.cursor === line.cursor) {
+			return;
+		}
+		if (textChanged) {
+			dom.prompt.empty();
+			dom.spans = [];
+			const markersByChar = new Map<number, SegmentSentenceMarker[]>();
+			for (const marker of markers) {
+				const list = markersByChar.get(marker.localCharStart) ?? [];
+				list.push(marker);
+				markersByChar.set(marker.localCharStart, list);
+			}
+			let localIndex = 0;
+			for (const slice of seg.slices) {
+				for (const char of slice.text) {
+					const markersHere = markersByChar.get(localIndex);
+					const pendingButtons: HTMLButtonElement[] = [];
+					if (markersHere) {
+						for (const marker of markersHere) {
+							const anchorEl = dom.prompt.createSpan({ cls: 'ttr-sentence-anchor' });
+							const label = sentenceButtonLabel(marker.anchor.text);
+							const btn = anchorEl.createEl('button', {
+								cls: `ttr-sentence-btn ${marker.isGutter ? 'ttr-sentence-btn-gutter' : 'ttr-sentence-btn-inline'}`,
+								attr: {
+									type: 'button',
+									'aria-label': label,
+									title: label,
+								},
+							});
+							btn.dataset.sentenceAnchorId = marker.anchor.id;
+							btn.dataset.blockOccurrence = String(marker.anchor.blockOccurrence);
+							btn.dataset.sourceStart = String(marker.anchor.sourceStart);
+							btn.dataset.sourceEnd = String(marker.anchor.sourceEnd);
+							setIcon(btn, 'chevron-right');
+							const practise = anchorEl.createEl('button', {
+								cls: 'ttr-sentence-practise',
+								text: 'Practise from here',
+								attr: {
+									type: 'button',
+									'aria-label': `Practise from here: ${marker.anchor.text}`,
+									title: `Practise from here: ${marker.anchor.text}`,
+								},
+							});
+							practise.dataset.sentenceAnchorId = marker.anchor.id;
+							practise.addEventListener('click', (ev) => {
+								ev.stopPropagation();
+								this.host.onPractiseFromSentence?.(marker.anchor);
+							});
+							pendingButtons.push(btn);
+						}
+					}
+					const charSpan = dom.prompt.createSpan({
+						cls: this.styleClasses(char, slice.style, slice.synthetic),
+						text: char,
+					});
+					dom.spans.push(charSpan);
+					for (const btn of pendingButtons) {
+						const go = (): void => this.scrollToSentenceTarget(viewport, charSpan, dom.row);
+						btn.addEventListener('click', (ev) => {
+							ev.stopPropagation();
+							go();
+						});
+						btn.addEventListener('keydown', (ev) => {
+							if (ev.key === 'Enter' || ev.key === ' ') {
+								ev.preventDefault();
+								ev.stopPropagation();
+								go();
+							}
+						});
+					}
+					localIndex += 1;
+				}
+			}
+			dom.text = segText;
+			dom.styleKey = styleKey;
+			dom.anchorKey = anchorKey;
+			dom.states = [];
+			dom.prompt.dataset.cells = String(lineCells(segText, SPACE_CELLS));
+			dom.row.setCssProps({ '--ttr-line-chars': String(lineCells(segText, SPACE_CELLS)) });
+		}
+		dom.charStart = seg.charStart;
+		dom.charEnd = seg.charEnd;
+		for (let i = 0; i < dom.spans.length; i++) {
+			this.updateSourceCharacter(dom, line, seg.charStart + i, i);
+		}
+		const typedCp = Array.from(line.typed).length;
+		const isDone = line.status === 'completed' || (line.status === 'active' && !isActiveSeg && typedCp >= seg.charEnd);
+		dom.row.toggleClass('ttr-inline-active', isActiveSeg);
+		dom.row.toggleClass('ttr-inline-done', isDone);
+		dom.status = line.status;
+		if (dom.row.dataset.lineId !== line.id) dom.row.dataset.lineId = line.id;
+		dom.typed = line.typed;
+		dom.cursor = line.cursor;
+	}
+
+	private updateSourceSegmentProgress(
+		dom: InlineSegDom,
+		line: LineDocumentLine,
+		seg: InlineInputSegment,
+		isActiveSeg: boolean,
+	): void {
+		const previous = Array.from(dom.typed);
+		const next = Array.from(line.typed);
+		let firstChanged = 0;
+		while (firstChanged < previous.length && previous[firstChanged] === next[firstChanged]) firstChanged++;
+		const fromLocal = Math.max(0, firstChanged - seg.charStart);
+		const toLocal = Math.min(dom.spans.length, Math.max(previous.length, next.length) - seg.charStart);
+		for (let local = fromLocal; local < toLocal; local++) {
+			this.updateSourceCharacter(dom, line, seg.charStart + local, local);
+		}
+		const isDone = line.status === 'completed' || (line.status === 'active' && !isActiveSeg && next.length >= seg.charEnd);
+		dom.row.toggleClass('ttr-inline-active', isActiveSeg);
+		dom.row.toggleClass('ttr-inline-done', isDone);
+		dom.status = line.status;
+		dom.typed = line.typed;
+		dom.cursor = line.cursor;
+	}
+
+	private updateSourceCharacter(dom: InlineSegDom, line: LineDocumentLine, lineCharIndex: number, localIndex: number): void {
+		const span = dom.spans[localIndex];
+		if (!span) return;
+		const state = line.charStates[lineCharIndex] ?? 'pending';
+		if (dom.states[localIndex] === state) return;
+		span.toggleClass('ttr-correct', state === 'correct');
+		span.toggleClass('ttr-wrong', state === 'wrong');
+		span.toggleClass('ttr-pending', state === 'pending');
+		dom.states[localIndex] = state;
 	}
 
 	private syncInlineDocument(
@@ -523,6 +1151,27 @@ export class LineStage implements Stage {
 		span.toggleClass('ttr-wrong', state === 'wrong');
 		span.toggleClass('ttr-pending', state === 'pending');
 		rendered.states[index] = state;
+	}
+
+	private scrollToSentenceTarget(viewport: HTMLElement, targetSpan: HTMLElement, row: HTMLElement): void {
+		if (!viewport.classList.contains('ttr-inline-doc')) return;
+		const view = viewport.getBoundingClientRect();
+		const spanRect = targetSpan.getBoundingClientRect();
+		const rowRect = row.getBoundingClientRect();
+		const targetEl = spanRect.height > 0 || spanRect.top !== 0 ? targetSpan : row;
+		const rect = targetEl === targetSpan ? spanRect : rowRect;
+		if (view.height > 0) {
+			const margin = Math.min(48, view.height * 0.15);
+			if (rect.top < view.top + margin) {
+				viewport.scrollTop = Math.max(0, viewport.scrollTop - (view.top + margin - rect.top));
+			} else if (rect.bottom > view.bottom - margin) {
+				viewport.scrollTop += rect.bottom - (view.bottom - margin);
+			}
+			return;
+		}
+		if (typeof targetEl.scrollIntoView === 'function') {
+			targetEl.scrollIntoView({ block: 'nearest' });
+		}
 	}
 
 	private scrollInlineCaret(): void {

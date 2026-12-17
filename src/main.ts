@@ -16,6 +16,7 @@ import { addOptIn, isNoteOptedIn } from './obsidian/opt-in';
 import { TypeToRememberSettingTab } from './obsidian/settings-tab';
 import { toFileAdapter } from './obsidian/vault-adapter';
 import { AliasLog } from './storage/alias-log';
+import { CheckpointStore } from './storage/checkpoint-store';
 import { QueueLog } from './storage/queue-log';
 import { RandomBagStore } from './storage/random-bag-store';
 import { SessionLog } from './storage/session-log';
@@ -23,7 +24,7 @@ import { SettingsStore } from './storage/settings-store';
 import { SessionHistory } from './storage/session-history';
 import { DASHBOARD_VIEW_TYPE, DashboardView } from './views/dashboard-view';
 import { NOTE_PANEL_VIEW_TYPE, NotePanelView } from './views/note-panel-view';
-import { PRACTICE_VIEW_TYPE, PracticeView } from './views/practice-view';
+import { PRACTICE_VIEW_TYPE, PracticeView, wholeNotePathFromState } from './views/practice-view';
 import type { PracticeServices } from './views/practice-view';
 
 // Obsidian loads the plugin class from the default export, so this is the one
@@ -46,8 +47,11 @@ export default class TypeToRememberPlugin extends Plugin {
 			tzOffsetMinutes: (at) => -at.getTimezoneOffset(),
 		};
 		const noteChunks = new NoteChunks(this.app);
-		const log = new SessionLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
-		const services: PracticeServices = { noteChunks, log, deps, settings };
+		const adapter = toFileAdapter(this.app.vault.adapter);
+		const deviceId = getDeviceId(this.app);
+		const log = new SessionLog(adapter, baseDir, deviceId);
+		const checkpoints = new CheckpointStore(adapter, baseDir, deviceId);
+		const services: PracticeServices = { noteChunks, log, deps, settings, checkpoints };
 		const history = new SessionHistory(log);
 		const aliases = new AliasLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
 		const queueLog = new QueueLog(toFileAdapter(this.app.vault.adapter), baseDir, getDeviceId(this.app));
@@ -299,7 +303,19 @@ export default class TypeToRememberPlugin extends Plugin {
 	 * what was typed so far as a partial session, then starts the new one.
 	 */
 	private async showPractice(state: Record<string, unknown>): Promise<void> {
-		const existing = this.app.workspace.getLeavesOfType(PRACTICE_VIEW_TYPE)[0];
+		const requestedNote = wholeNotePathFromState(state);
+		const leaves = this.app.workspace.getLeavesOfType(PRACTICE_VIEW_TYPE);
+		if (requestedNote) {
+			const matching = leaves.find(
+				(leaf) => leaf.view instanceof PracticeView && leaf.view.isActiveForWholeNote(requestedNote),
+			);
+			if (matching?.view instanceof PracticeView) {
+				await this.app.workspace.revealLeaf(matching);
+				matching.view.focusActive();
+				return;
+			}
+		}
+		const existing = leaves[0];
 		if (existing?.view instanceof PracticeView && existing.view.isMidSession()) {
 			new Notice('Saved your unfinished session and started a new one.');
 		}

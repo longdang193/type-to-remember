@@ -1,4 +1,5 @@
 import type { ExtractOptions, Section } from '../types';
+import { failedProvenance, mapInlineProvenance } from '../provenance';
 import { stripFrontmatter } from './frontmatter';
 import { simplifyInline } from './inline';
 
@@ -63,7 +64,17 @@ type ParagraphKind = 'text' | 'quote' | 'callout';
  * Known limit: Setext headings (underlined with === or ---) are not recognised.
  */
 export function extractSections(markdown: string, options: ExtractOptions): Section[] {
-	const lines = stripFrontmatter(markdown).replace(/\r\n?/g, '\n').split('\n');
+	const sourceBody = stripFrontmatter(markdown);
+	const frontmatterLength = markdown.length - sourceBody.length;
+	const lines = sourceBody.replace(/\r\n?/g, '\n').split('\n');
+	const lineStarts: number[] = [];
+	let sourceCursor = 0;
+	for (const line of lines) {
+		lineStarts.push(frontmatterLength + sourceCursor);
+		sourceCursor += line.length;
+		if (sourceBody[sourceCursor] === '\r' && sourceBody[sourceCursor + 1] === '\n') sourceCursor += 2;
+		else if (sourceBody[sourceCursor] === '\r' || sourceBody[sourceCursor] === '\n') sourceCursor++;
+	}
 	const inline = { math: options.math };
 
 	const sections: Section[] = [];
@@ -72,19 +83,29 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 	const headingStack: { level: number; text: string }[] = [];
 
 	let buffer: string[] = [];
+	let bufferSourceStart: number | null = null;
+	let bufferSourceEnd = 0;
 	let bufferKind: ParagraphKind = 'text';
 	let quoteKind: ParagraphKind | null = null;
 	let lastWasList = false;
 	let fence: Fence | null = null;
 	let mathOpen = false;
 	const comments: CommentState = { closer: null };
+	let lineIndex = -1;
+	let occurrence = 0;
 
-	const emit = (text: string): void => {
-		if (text !== '') current.paragraphs.push(text);
+	const emit = (text: string, sourceStart = lineStarts[lineIndex] ?? 0, sourceEnd = sourceStart, kind: 'paragraph' | 'list-item' | 'table' | 'code' | 'math' = 'paragraph'): void => {
+		if (text !== '') {
+			current.paragraphs.push(text);
+			current.provenance ??= [];
+			current.provenance.push(mapInlineProvenance(markdown.slice(sourceStart, sourceEnd), text, sourceStart, { occurrence: occurrence++, kind }, options.math));
+		}
 	};
 	const flush = (): void => {
-		if (buffer.length > 0) emit(simplifyInline(buffer.join(' '), inline));
+		if (buffer.length > 0) emit(simplifyInline(buffer.join(' '), inline), bufferSourceStart ?? lineStarts[lineIndex] ?? 0, bufferSourceEnd);
 		buffer = [];
+		bufferSourceStart = null;
+		bufferSourceEnd = 0;
 	};
 
 	const closeFence = (): void => {
@@ -106,6 +127,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 	};
 
 	for (const raw of lines) {
+		lineIndex++;
 		if (fence) {
 			const close = new RegExp(`^\\s*${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`);
 			if (close.test(raw)) closeFence();
@@ -159,10 +181,12 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 				headingStack.pop();
 			}
 			headingStack.push({ level, text });
+			const headingStart = (lineStarts[lineIndex] ?? 0) + line.indexOf(heading[2] ?? '');
 			current = {
 				headingPath: headingStack.map((h) => h.text),
 				heading: options.headings ? text : null,
 				paragraphs: [],
+				headingProvenance: options.headings ? mapInlineProvenance(heading[2] ?? '', text, headingStart, { occurrence: occurrence++, kind: 'heading' }, options.math) : undefined,
 			};
 			sections.push(current);
 			continue;
@@ -206,6 +230,8 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (buffer.length > 0 && bufferKind !== quoteKind) flush();
 			bufferKind = quoteKind ?? 'quote';
 			buffer.push(body.trim());
+			bufferSourceStart ??= lineStarts[lineIndex] ?? 0;
+			bufferSourceEnd = (lineStarts[lineIndex] ?? 0) + raw.length;
 			continue;
 		}
 		quoteKind = null;
@@ -217,7 +243,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (!options.lists) continue;
 			const body = (item[3] ?? '').replace(TASK_MARKER, '');
 			const text = simplifyInline(body, inline);
-			if (text !== '') emit(options.listMarkers ? `${item[2] ?? ''} ${text}` : text);
+			if (text !== '') emit(options.listMarkers ? `${item[2] ?? ''} ${text}` : text, lineStarts[lineIndex] ?? 0, (lineStarts[lineIndex] ?? 0) + raw.length, 'list-item');
 			continue;
 		}
 
@@ -225,7 +251,14 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (!options.lists) continue;
 			const extra = simplifyInline(trimmed, inline);
 			const last = current.paragraphs.length - 1;
-			if (extra !== '' && last >= 0) current.paragraphs[last] = `${current.paragraphs[last] ?? ''} ${extra}`;
+			if (extra !== '' && last >= 0) {
+				const prior = current.paragraphs[last] ?? '';
+				current.paragraphs[last] = `${prior} ${extra}`;
+				const map = current.provenance?.[last];
+				if (map?.status === 'mapped') {
+					current.provenance![last] = failedProvenance('List continuation mapping is unsupported');
+				}
+			}
 			continue;
 		}
 		lastWasList = false;
@@ -233,6 +266,8 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 		if (buffer.length > 0 && bufferKind !== 'text') flush();
 		bufferKind = 'text';
 		buffer.push(trimmed);
+		bufferSourceStart ??= lineStarts[lineIndex] ?? 0;
+		bufferSourceEnd = (lineStarts[lineIndex] ?? 0) + raw.length;
 	}
 
 	flush();

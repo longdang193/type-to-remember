@@ -10,12 +10,12 @@ import { platform, homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 
 const root = resolve(import.meta.dirname, '..');
-const scratch = join(root, 'dev', 'scratch');
+const scratch = resolve(process.env.OBSIDIAN_DEBUG_DIR ?? join(root, 'dev', 'scratch'));
 const synthetic = process.argv.includes('--synthetic');
 const template = join(root, 'dev', synthetic ? 'synthetic' : 'testvault');
 const vault = join(scratch, 'vault');
 const profile = join(scratch, 'profile');
-const port = 9222;
+const port = Number(process.env.OBSIDIAN_DEBUG_PORT ?? 9222);
 
 function obsidianBinary() {
 	if (process.env.OBSIDIAN_BIN) return process.env.OBSIDIAN_BIN;
@@ -23,7 +23,14 @@ function obsidianBinary() {
 		case 'darwin':
 			return '/Applications/Obsidian.app/Contents/MacOS/Obsidian';
 		case 'win32':
-			return join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Obsidian', 'Obsidian.exe');
+			{
+				const localAppData = process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local');
+				const installed = [
+					join(localAppData, 'Programs', 'Obsidian', 'Obsidian.exe'),
+					join(localAppData, 'Obsidian', 'Obsidian.exe'),
+				].find(existsSync);
+				return installed ?? 'Obsidian.exe';
+			}
 		default:
 			return 'obsidian';
 	}

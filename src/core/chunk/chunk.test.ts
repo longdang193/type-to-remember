@@ -4,6 +4,7 @@ import { extractSections } from '../extract/extract';
 import type { Section } from '../types';
 import { chunkSections, isPractisable, splitLongParagraph, totalWords } from './chunk';
 import { contentHashOf, hashText, normaliseForHash } from './hash';
+import { isValidProvenance } from '../provenance';
 
 /** n distinct words: w1 w2 ... */
 const words = (n: number, prefix = 'w'): string => Array.from({ length: n }, (_, i) => `${prefix}${i + 1}`).join(' ');
@@ -131,6 +132,27 @@ describe('chunkSections', () => {
 	it('handles a single-word paragraph', () => {
 		const chunks = chunkSections([section(['Hello'])], 'n.md');
 		expect(chunks[0]?.wordCount).toBe(1);
+	});
+
+	it('carries source spans across paragraphs and marks the chunk joiner synthetic', () => {
+		const source = `${words(20, 'a')}\n\n${words(20, 'b')}`;
+		const chunks = chunkSections(extractSections(source, DEFAULT_EXTRACT_OPTIONS), 'n.md');
+		const map = chunks[0]?.provenance;
+		expect(map?.status).toBe('mapped');
+		expect(map && isValidProvenance(map, chunks[0]?.text.length ?? 0)).toBe(true);
+		expect(map?.spans.filter((span) => span.synthetic).map((span) => [span.practiceStart, span.practiceEnd])).toEqual([[words(20, 'a').length, words(20, 'a').length + 1]]);
+		expect(new Set(map?.spans.filter((span) => !span.synthetic).map((span) => span.block.occurrence)).size).toBe(2);
+	});
+
+	it('maps typed heading and paragraph offsets in the final chunk', () => {
+		const source = '# **Titel**\n\nBody text';
+		const chunks = chunkSections(extractSections(source, DEFAULT_EXTRACT_OPTIONS), 'n.md');
+		const map = chunks[0]?.provenance;
+		expect(chunks[0]?.text).toBe('Titel\nBody text');
+		expect(map?.status).toBe('mapped');
+		expect(map?.spans.some((span) => span.block.kind === 'heading' && source.slice(span.sourceStart, span.sourceEnd).includes('Titel'))).toBe(true);
+		expect(map?.spans.some((span) => span.synthetic && chunks[0]?.text.slice(span.practiceStart, span.practiceEnd) === '\n')).toBe(true);
+		expect(map && isValidProvenance(map, chunks[0]?.text.length ?? 0)).toBe(true);
 	});
 });
 

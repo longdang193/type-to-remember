@@ -1,12 +1,12 @@
 // Drives the isolated scratch Obsidian over the Chrome DevTools Protocol.
-// Usage: npm run debug -- status | type "text" [delayMs] | key <Escape|Tab|Backspace|Enter> | eval "<js>" | reload | console [ms] | screenshot [file] | stop
+// Usage: npm run debug -- status | type "text" [delayMs] | key <Escape|Tab|Backspace|Enter> | eval "<js>" | reload | console [ms] | viewport <width>x<height> | viewport-reset | screenshot [file] | stop
 // Put `--window settings` AFTER the command to target the Settings window.
 import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const scratch = join(root, 'dev', 'scratch');
-const port = 9222;
+const scratch = resolve(process.env.OBSIDIAN_DEBUG_DIR ?? join(root, 'dev', 'scratch'));
+const port = Number(process.env.OBSIDIAN_DEBUG_PORT ?? 9222);
 const pluginId = 'type-to-remember';
 const [command, ...rest] = process.argv.slice(2);
 
@@ -142,6 +142,11 @@ if (command === 'status') {
 	// Resize the real window: size 1200x800 (CSS pixels). Persists after this command ends.
 	const [w, h] = (args[0] ?? '').split('x').map(Number);
 	console.log(JSON.stringify(await evaluate(send, `(async () => { window.resizeTo(${w}, ${h}); await new Promise((r) => setTimeout(r, 500)); return { w: window.innerWidth, h: window.innerHeight }; })()`)));
+} else if (command === 'viewport') {
+	const [width, height] = (args[0] ?? '').split('x').map(Number);
+	console.log(JSON.stringify(await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })));
+} else if (command === 'viewport-reset') {
+	console.log(JSON.stringify(await send('Emulation.clearDeviceMetricsOverride')));
 } else if (command === 'mouse') {
 	// Move a real pointer: mouse <x> <y> (CSS pixels). Hover effects and tooltips need this, not dispatched events.
 	const [x, y] = [Number(args[0]), Number(args[1])];

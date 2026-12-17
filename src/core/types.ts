@@ -29,12 +29,43 @@ export interface ExtractOptions {
 	codeBlocks: CodeBlockMode;
 }
 
+/** A source block is one encountered Markdown occurrence; identical text has distinct ids. */
+export interface SourceBlockIdentity {
+	occurrence: number;
+	kind: 'paragraph' | 'heading' | 'list-item' | 'quote' | 'table' | 'code' | 'math';
+}
+
+/** Half-open UTF-16 offsets in the original Markdown and the canonical practice text. */
+export interface ProvenanceSpan {
+	practiceStart: number;
+	practiceEnd: number;
+	/** Half-open code-point offsets for character-level feedback. */
+	feedbackStart: number;
+	feedbackEnd: number;
+	sourceStart: number;
+	sourceEnd: number;
+	block: SourceBlockIdentity;
+	/** Generated delimiters/spacing have no corresponding Markdown characters. */
+	synthetic?: boolean;
+}
+
+/** Code-point offsets for character-level feedback; JS string slices remain UTF-16 based. */
+export interface ProvenanceMap {
+	status: 'mapped' | 'failed';
+	spans: ProvenanceSpan[];
+	failure?: string;
+}
+
 /** A heading and the typeable paragraphs beneath it, before chunking. */
 export interface Section {
 	headingPath: string[];
 	/** Heading text to type as the first line, or null when headings are off or there is none. */
 	heading: string | null;
 	paragraphs: string[];
+	/** Per-paragraph mappings, aligned by index with `paragraphs`. */
+	provenance?: ProvenanceMap[];
+	/** Mapping for the typed heading; headingPath remains descriptive metadata. */
+	headingProvenance?: ProvenanceMap;
 }
 
 export interface ChunkLimits {
@@ -56,6 +87,8 @@ export interface Chunk {
 	keyTerms: string[];
 	contentHash: string;
 	index: number;
+	/** May be absent for legacy callers or failed maps; fall back to whole-line feedback. */
+	provenance?: ProvenanceMap;
 }
 
 export interface MatchOptions {

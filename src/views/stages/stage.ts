@@ -1,6 +1,8 @@
+import type { Component } from 'obsidian';
 import type { MatchOptions, Chunk } from '../../core/types';
 import type { PluginSettings, LineLevel } from '../../core/settings';
 import type { TypingSession } from '../../modes/types';
+import type { SentenceAnchor } from '../../core/sentence-anchors';
 
 /** What a stage may ask of the practice view that hosts it. */
 export interface StageHost {
@@ -11,6 +13,14 @@ export interface StageHost {
 	column(): HTMLElement | null;
 	/** Draws where a chunk comes from (the note and section), in sessions over several notes. */
 	renderChunkOrigin(host: HTMLElement, chunk: Chunk): void;
+	/** Raw Markdown for each note in the session, when available for source-aware Inline rendering. */
+	sourceMarkdown?(notePath: string): string | undefined;
+	/** Render read-only Markdown using Obsidian's native renderer and note context. */
+	renderMarkdown?(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
+	/** Notify the host when Inline Copy falls back to Under layout for the current note. */
+	onInlineFallback?(reason: string): void;
+	/** Start an ephemeral attempt at this exact source-grounded sentence occurrence. */
+	onPractiseFromSentence?(anchor: SentenceAnchor): void;
 	/** Speed of the race's pace marker, in words per minute. */
 	pace(): number;
 	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */
@@ -37,6 +47,7 @@ export interface Stage {
 	tick(): void;
 	focus(): void;
 	ownsInput(target: EventTarget | null): boolean;
+	handleBackspaceAtStart?(): boolean;
 	setComposing(on: boolean): void;
 	/** Measure and lay out again after the pane, font or a setting changed. True if it redrew. */
 	relayout(settingsChanged: boolean): boolean;

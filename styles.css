@@ -169,8 +169,8 @@
 	transform: translateX(calc(-1 * var(--ttr-inline-scroll, 0px)));
 }
 
+/* Inline keeps focus local (no full-width row highlight); the native caret marks the active position. */
 .ttr-inline-line:focus-within {
-	background: var(--ttr-tint);
 	box-shadow: inset 2px 0 var(--interactive-accent);
 }
 
@@ -178,12 +178,309 @@
 	white-space: pre-wrap;
 }
 
-.ttr-inline-line.ttr-inline-done {
-	opacity: 0.72;
+/*
+ * Inline-only character states: pending text stays muted yet readable in both light and dark themes,
+ * completed/correct text retains full contrast, and wrong characters keep a non-color cue after line completion.
+ */
+.ttr-inline-doc .ttr-char.ttr-pending {
+	color: color-mix(in srgb, var(--text-normal) 62%, var(--background-primary));
+}
+
+.ttr-inline-doc .ttr-char.ttr-correct {
+	color: var(--text-normal);
+}
+
+.ttr-inline-doc .ttr-char.ttr-wrong {
+	color: var(--text-error);
+	text-decoration: underline;
+	text-underline-offset: 0.14em;
+}
+
+.ttr-inline-doc .ttr-space.ttr-wrong::after {
+	width: 0.28em;
+	height: 0.28em;
+	border-radius: 0;
+	transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.ttr-plain-spaces .ttr-inline-doc .ttr-space.ttr-wrong {
+	box-shadow: inset 0 -2px 0 currentcolor;
 }
 
 .ttr-inline-origin .ttr-path {
 	margin-bottom: var(--size-4-2);
+}
+
+/* Source-aware Inline document blocks, heading hierarchy, inline styles, read-only blocks, and fallback banner. */
+.ttr-doc-block {
+	margin: 0 0 var(--size-4-4);
+}
+
+.ttr-doc-paragraph > .ttr-inline-line,
+.ttr-doc-heading > .ttr-inline-line {
+	display: block;
+	margin-bottom: var(--size-2-1);
+}
+
+.ttr-doc-paragraph > .ttr-inline-line.ttr-hard-break-after {
+	margin-bottom: var(--size-2-2);
+}
+
+.ttr-doc-paragraph.ttr-doc-has-gaps > .ttr-inline-seg {
+	display: inline-block;
+	vertical-align: baseline;
+	margin-bottom: var(--size-2-1);
+}
+
+.ttr-doc-paragraph.ttr-doc-has-gaps > .ttr-inline-seg .ttr-prompt {
+	display: inline-block;
+}
+
+/* Leave a subtle left gutter inside source-aware blocks while keeping prompt and input character-aligned. */
+.ttr-inline-doc .ttr-doc-block .ttr-prompt,
+.ttr-practice .ttr-inline-doc .ttr-doc-block .ttr-inline-input {
+	padding-left: 1.4rem;
+}
+
+.ttr-sentence-anchor {
+	position: relative;
+	display: inline-block;
+	width: 0;
+	height: 0;
+	vertical-align: baseline;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn {
+	position: absolute;
+	z-index: 2;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 0;
+	padding: 0;
+	margin: 0;
+	border: 0;
+	border-radius: var(--radius-s);
+	background: transparent;
+	color: var(--text-muted);
+	opacity: 0.45;
+	cursor: pointer;
+	box-shadow: none;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn-gutter {
+	left: -1.25rem;
+	top: -0.92em;
+	width: 1.05rem;
+	height: 1.05rem;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn-inline {
+	left: -0.45em;
+	top: -1.2em;
+	width: 0.9rem;
+	height: 0.9rem;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:hover,
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:focus-visible {
+	opacity: 1;
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+	border-color: transparent;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.ttr-sentence-btn svg {
+	width: 0.75rem;
+	height: 0.75rem;
+	pointer-events: none;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-practise {
+	position: absolute;
+	left: 0.15rem;
+	top: -1.65rem;
+	min-height: 1.5rem;
+	padding: 0.1rem 0.35rem;
+	white-space: nowrap;
+	font-size: var(--font-ui-smaller);
+	line-height: 1.2;
+	opacity: 0.75;
+}
+
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-practise:focus-visible {
+	opacity: 1;
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 2px;
+}
+
+.ttr-doc-heading {
+	margin-top: var(--size-4-5);
+	margin-bottom: var(--size-4-3);
+	font-weight: var(--font-semibold);
+}
+
+.ttr-doc-heading:first-child {
+	margin-top: 0;
+}
+
+.ttr-doc-h1 {
+	--ttr-line-size: calc(var(--font-text-size) * 1.55);
+}
+
+.ttr-doc-h2 {
+	--ttr-line-size: calc(var(--font-text-size) * 1.38);
+}
+
+.ttr-doc-h3 {
+	--ttr-line-size: calc(var(--font-text-size) * 1.24);
+}
+
+.ttr-doc-h4 {
+	--ttr-line-size: calc(var(--font-text-size) * 1.15);
+}
+
+.ttr-doc-h5 {
+	--ttr-line-size: calc(var(--font-text-size) * 1.08);
+}
+
+.ttr-doc-h6 {
+	--ttr-line-size: var(--font-text-size);
+	color: var(--text-muted);
+}
+
+.ttr-doc-heading .ttr-prompt,
+.ttr-practice .ttr-doc-heading .ttr-inline-input {
+	font-weight: inherit;
+}
+
+.ttr-inline-doc .ttr-style-strong {
+	font-weight: var(--font-bold);
+}
+
+.ttr-inline-doc .ttr-style-em {
+	font-style: italic;
+}
+
+.ttr-inline-doc .ttr-style-del {
+	text-decoration: line-through;
+}
+
+.ttr-inline-doc .ttr-style-del.ttr-wrong {
+	box-shadow: inset 0 -2px 0 currentcolor;
+}
+
+.ttr-inline-doc .ttr-style-mark {
+	background-color: var(--text-highlight-bg);
+}
+
+.ttr-inline-doc .ttr-style-link {
+	box-shadow: inset 0 -1px 0 color-mix(in srgb, currentcolor 45%, transparent);
+}
+
+.ttr-inline-doc .ttr-style-link.ttr-pending {
+	color: color-mix(in srgb, var(--link-color) 65%, var(--background-primary));
+}
+
+.ttr-inline-doc .ttr-style-link.ttr-correct {
+	color: var(--link-color);
+}
+
+.ttr-doc-readonly {
+	padding: 0 var(--size-4-2);
+	color: var(--text-normal);
+	border-left: 2px solid var(--ttr-hair);
+}
+
+.ttr-doc-readonly > :first-child {
+	margin-top: 0;
+}
+
+.ttr-doc-readonly > :last-child {
+	margin-bottom: 0;
+}
+
+.ttr-doc-readonly-inline {
+	display: inline-block;
+	vertical-align: baseline;
+	margin: 0 0.15em;
+}
+
+.ttr-doc-readonly-inline p {
+	display: inline;
+	margin: 0;
+}
+
+.ttr-doc-query-pre {
+	margin: 0;
+	padding: var(--size-4-3);
+	font-size: var(--font-ui-small);
+	overflow-x: auto;
+	background-color: var(--background-secondary);
+	border: 1px solid var(--ttr-hair);
+	border-radius: var(--radius-m);
+}
+
+.ttr-doc-hr {
+	margin: var(--size-4-5) 0;
+	border: 0;
+	border-top: 1px solid var(--ttr-hair);
+}
+
+.ttr-inline-fallback-notice {
+	margin-bottom: var(--size-4-4);
+	padding: var(--size-4-2) var(--size-4-3);
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	background-color: var(--background-secondary);
+	border: 1px solid var(--ttr-hair);
+	border-radius: var(--radius-m);
+}
+
+.ttr-checkpoint-host {
+	margin-bottom: var(--size-4-3);
+}
+
+.ttr-checkpoint-banner {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+	background-color: var(--background-secondary);
+	border: 1px solid var(--ttr-hair);
+	border-radius: var(--radius-m);
+}
+
+.ttr-checkpoint-warning {
+	color: var(--text-normal);
+	border-color: var(--text-warning, var(--text-error));
+}
+
+.ttr-checkpoint-banner .ttr-actions {
+	margin-top: 0;
+}
+
+.ttr-checkpoint-confirm-note {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.ttr-checkpoint-limit {
+	margin-top: var(--size-4-3);
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	text-align: center;
+}
+
+.ttr-save-status {
+	margin-top: var(--size-4-3);
 }
 
 /* The typing line when it sits below all the prompt lines. */
@@ -348,6 +645,7 @@
 	border-color: transparent;
 	outline: none;
 	box-shadow: none;
+	caret-color: var(--text-accent);
 }
 
 .ttr-foot {

@@ -1,0 +1,268 @@
+import { hashText } from './chunk/hash';
+import type { KeyTally } from './keys/types';
+import type { CharState } from './match/match';
+import { charsMatch } from './match/match';
+import type { ExtractOptions, MatchOptions, SessionSummary } from './types';
+
+export const CHECKPOINT_SCHEMA_VERSION = 1;
+export const CHECKPOINT_PIPELINE_KEY = 'whole-note-inline-copy-v1';
+
+export interface CheckpointConfig {
+	level: 1;
+	preset: string;
+	extraction: ExtractOptions;
+	matching: MatchOptions;
+	pipelineKey: string;
+}
+
+export interface CheckpointCharacterState {
+	chunkId: string;
+	text: string;
+	/** Completed prompt text or the active prompt's partial input; later input remains empty. */
+	typed: string;
+	completed: boolean;
+}
+
+export interface CheckpointPosition {
+	chunkIndex: number;
+	chunkId: string | null;
+	/** UTF-16 offset within the active canonical chunk text. */
+	characterOffset: number;
+}
+
+export interface CheckpointCounters {
+	keystrokes: number;
+	correctKeystrokes: number;
+	incorrectKeystrokes: number;
+	correctCharacters: number;
+	completedChunks: number;
+	completedWords: number;
+}
+
+export interface CheckpointRestartBaseline {
+	position: CheckpointPosition;
+	activeSeconds: number;
+	counters: CheckpointCounters;
+	keyTallies: KeyTally[];
+	weakWords: Array<{ word: string; errors: number }>;
+}
+
+export interface FrozenCheckpointSummary {
+	sessionId: string;
+	endedAt: string;
+	dayKey: string;
+	monthKey: string;
+	summary: SessionSummary;
+}
+
+export interface AttemptCheckpoint {
+	schemaVersion: number;
+	notePath: string;
+	markdownFingerprint: string;
+	config: CheckpointConfig;
+	configKey: string;
+	attemptId: string;
+	startedAt: string;
+	updatedAt: string;
+	position: CheckpointPosition;
+	characters: CheckpointCharacterState[];
+	counters: CheckpointCounters;
+	keyTallies: KeyTally[];
+	weakWords: Array<{ word: string; errors: number }>;
+	restartBaseline: CheckpointRestartBaseline;
+	activeSeconds: number;
+	frozenSummary?: FrozenCheckpointSummary;
+}
+
+export interface RestoredCheckpointState {
+	attemptId: string;
+	startedAt: string;
+	position: CheckpointPosition;
+	characters: Array<CheckpointCharacterState & { states: CharState[] }>;
+	counters: CheckpointCounters;
+	keyTallies: KeyTally[];
+	weakWords: Array<{ word: string; errors: number }>;
+	restartBaseline: CheckpointRestartBaseline;
+	activeSeconds: number;
+	/** Runtime-only timing is always cleared so offline time is excluded. */
+	previousKeyAt: null;
+}
+
+/** Hashes the raw Markdown as supplied; line endings, frontmatter, and whitespace are significant. */
+export function fingerprintMarkdown(markdown: string): string {
+	return `raw-v1:${markdown.length}:${hashText(markdown)}`;
+}
+
+/** Fixed-order encoding makes equivalent extraction and matching rules share one compatibility key. */
+export function checkpointConfigKey(config: CheckpointConfig): string {
+	return JSON.stringify([
+		config.pipelineKey,
+		config.level,
+		config.preset,
+		config.extraction.headings,
+		config.extraction.lists,
+		config.extraction.listMarkers,
+		config.extraction.quotes,
+		config.extraction.callouts,
+		config.extraction.tables,
+		config.extraction.math,
+		config.extraction.codeBlocks,
+		config.matching.caseSensitive,
+		config.matching.punctuationStrict,
+		config.matching.backspace,
+		config.matching.stopOnError,
+	]);
+}
+
+export function checkpointIsCompatible(
+	checkpoint: AttemptCheckpoint,
+	markdown: string,
+	config: CheckpointConfig,
+): boolean {
+	return checkpoint.schemaVersion === CHECKPOINT_SCHEMA_VERSION &&
+		checkpoint.markdownFingerprint === fingerprintMarkdown(markdown) &&
+		checkpoint.configKey === checkpointConfigKey(config) &&
+		checkpoint.configKey === checkpointConfigKey(checkpoint.config);
+}
+
+export function serializeAttemptCheckpoint(checkpoint: AttemptCheckpoint): string {
+	if (!isAttemptCheckpoint(checkpoint)) throw new Error('Invalid attempt checkpoint');
+	return JSON.stringify(checkpoint);
+}
+
+export function parseAttemptCheckpoint(serialized: string): AttemptCheckpoint | null {
+	try {
+		const value: unknown = JSON.parse(serialized);
+		return isAttemptCheckpoint(value) ? value : null;
+	} catch {
+		return null;
+	}
+}
+
+/** Rebuild character presentation from persisted input without replaying keystrokes or elapsed time. */
+export function restoreCheckpointState(checkpoint: AttemptCheckpoint): RestoredCheckpointState {
+	const characters = checkpoint.characters.map((entry) => {
+		const typed = Array.from(entry.typed.normalize('NFC'));
+		return {
+			...entry,
+			states: Array.from(entry.text, (expected, index): CharState => {
+				const actual = typed[index];
+				return actual === undefined ? 'pending' : charsMatch(expected, actual, checkpoint.config.matching) ? 'correct' : 'wrong';
+			}),
+		};
+	});
+	return {
+		attemptId: checkpoint.attemptId,
+		startedAt: checkpoint.startedAt,
+		position: { ...checkpoint.position },
+		characters,
+		counters: { ...checkpoint.counters },
+		keyTallies: checkpoint.keyTallies.map((tally) => ({ ...tally })),
+		weakWords: checkpoint.weakWords.map((word) => ({ ...word })),
+		restartBaseline: cloneBaseline(checkpoint.restartBaseline),
+		activeSeconds: checkpoint.activeSeconds,
+		previousKeyAt: null,
+	};
+}
+
+/** Freeze the summary's date bucket with its identity so retries never drift across local midnight/month. */
+export function freezeCheckpointSummary(summary: SessionSummary, attemptId = summary.sessionId): FrozenCheckpointSummary {
+	const monthKey = summary.dayKey.slice(0, 7);
+	if (attemptId === '' || !/^\d{4}-\d{2}-\d{2}$/.test(summary.dayKey) || !/^\d{4}-\d{2}$/.test(monthKey)) {
+		throw new Error('Cannot freeze a summary without a stable session id and day key');
+	}
+	const frozenSummary = structuredClone(summary);
+	frozenSummary.sessionId = attemptId;
+	return {
+		sessionId: attemptId,
+		endedAt: summary.endedAt,
+		dayKey: summary.dayKey,
+		monthKey,
+		summary: frozenSummary,
+	};
+}
+
+export function isAttemptCheckpoint(value: unknown): value is AttemptCheckpoint {
+	if (!isRecord(value) || value.schemaVersion !== CHECKPOINT_SCHEMA_VERSION) return false;
+	if (typeof value.notePath !== 'string' || typeof value.markdownFingerprint !== 'string' ||
+		typeof value.configKey !== 'string' || typeof value.attemptId !== 'string' ||
+		typeof value.startedAt !== 'string' || typeof value.updatedAt !== 'string' ||
+		typeof value.activeSeconds !== 'number' || value.activeSeconds < 0 ||
+		!isCheckpointConfig(value.config) || value.configKey !== checkpointConfigKey(value.config) ||
+		!isPosition(value.position) || !isCounters(value.counters) ||
+		!Array.isArray(value.characters) || !value.characters.every(isCharacterState) ||
+		!Array.isArray(value.keyTallies) || !value.keyTallies.every(isKeyTally) ||
+		!Array.isArray(value.weakWords) || !value.weakWords.every(isWeakWord) ||
+		!isBaseline(value.restartBaseline) || !positionMatches(value.position, value.characters)) return false;
+	return value.frozenSummary === undefined ||
+		(isFrozenSummary(value.frozenSummary) && value.frozenSummary.sessionId === value.attemptId);
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCheckpointConfig(value: unknown): value is CheckpointConfig {
+	if (!isRecord(value) || value.level !== 1 || typeof value.preset !== 'string' || typeof value.pipelineKey !== 'string' ||
+		!isRecord(value.extraction) || !isRecord(value.matching)) return false;
+	const extraction = value.extraction;
+	const matching = value.matching;
+	return ['headings', 'lists', 'listMarkers', 'quotes', 'callouts', 'tables', 'math'].every((key) => typeof extraction[key] === 'boolean') &&
+		['caseSensitive', 'punctuationStrict', 'backspace', 'stopOnError'].every((key) => typeof matching[key] === 'boolean') &&
+		(extraction.codeBlocks === 'skip' || extraction.codeBlocks === 'exact' || extraction.codeBlocks === 'comments');
+}
+
+function isPosition(value: unknown): value is CheckpointPosition {
+	return isRecord(value) && Number.isInteger(value.chunkIndex) && (value.chunkIndex as number) >= 0 &&
+		(value.chunkId === null || typeof value.chunkId === 'string') &&
+		Number.isInteger(value.characterOffset) && (value.characterOffset as number) >= 0;
+}
+
+function isCounters(value: unknown): value is CheckpointCounters {
+	return isRecord(value) && ['keystrokes', 'correctKeystrokes', 'incorrectKeystrokes', 'correctCharacters', 'completedChunks', 'completedWords']
+		.every((key) => Number.isInteger(value[key]) && (value[key] as number) >= 0);
+}
+
+function isCharacterState(value: unknown): value is CheckpointCharacterState {
+	return isRecord(value) && typeof value.chunkId === 'string' && typeof value.text === 'string' &&
+		typeof value.typed === 'string' && typeof value.completed === 'boolean' && value.typed.length <= value.text.length;
+}
+
+function positionMatches(position: CheckpointPosition, characters: CheckpointCharacterState[]): boolean {
+	if (position.chunkId === null) return characters.length === 0 && position.chunkIndex === 0 && position.characterOffset === 0;
+	const active = characters[position.chunkIndex];
+	return active?.chunkId === position.chunkId && position.characterOffset <= active.text.length;
+}
+
+function isKeyTally(value: unknown): value is KeyTally {
+	return isRecord(value) && typeof value.key === 'string' && value.key !== '' &&
+		['strokes', 'errors', 'timedStrokes', 'totalMilliseconds'].every((key) => Number.isFinite(value[key]) && (value[key] as number) >= 0);
+}
+
+function isWeakWord(value: unknown): value is { word: string; errors: number } {
+	return isRecord(value) && typeof value.word === 'string' && Number.isInteger(value.errors) && (value.errors as number) >= 0;
+}
+
+function isBaseline(value: unknown): value is CheckpointRestartBaseline {
+	return isRecord(value) && isPosition(value.position) && typeof value.activeSeconds === 'number' && value.activeSeconds >= 0 &&
+		isCounters(value.counters) && Array.isArray(value.keyTallies) && value.keyTallies.every(isKeyTally) &&
+		Array.isArray(value.weakWords) && value.weakWords.every(isWeakWord);
+}
+
+function isFrozenSummary(value: unknown): value is FrozenCheckpointSummary {
+	if (!isRecord(value) || typeof value.sessionId !== 'string' || typeof value.endedAt !== 'string' ||
+		typeof value.dayKey !== 'string' || typeof value.monthKey !== 'string' || !isRecord(value.summary)) return false;
+	return value.sessionId !== '' && value.summary.sessionId === value.sessionId && value.summary.endedAt === value.endedAt &&
+		value.summary.dayKey === value.dayKey && Array.isArray(value.summary.chunks) &&
+		value.monthKey === value.dayKey.slice(0, 7);
+}
+
+function cloneBaseline(baseline: CheckpointRestartBaseline): CheckpointRestartBaseline {
+	return {
+		position: { ...baseline.position },
+		activeSeconds: baseline.activeSeconds,
+		counters: { ...baseline.counters },
+		keyTallies: baseline.keyTallies.map((tally) => ({ ...tally })),
+		weakWords: baseline.weakWords.map((word) => ({ ...word })),
+	};
+}

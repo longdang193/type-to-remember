@@ -1,3 +1,4 @@
+import type { RestoredCheckpointState } from '../core/checkpoint';
 import type { TypingStyle } from '../core/settings';
 import type { Chunk, MatchOptions, Preset, Source, Thresholds } from '../core/types';
 import type { Level } from '../core/types';
@@ -15,6 +16,8 @@ export interface SessionBase {
 	source: Source;
 	/** Recall level; only the line style uses it. */
 	level: Level;
+	/** Optional restored checkpoint state for line sessions. */
+	restore?: RestoredCheckpointState;
 }
 
 /** Start a session in the chosen style. */

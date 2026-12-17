@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_DAY_STARTS_AT, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
+import {
+	CHECKPOINT_PIPELINE_KEY,
+	fingerprintMarkdown,
+	restoreCheckpointState,
+} from '../../core/checkpoint';
+import type { CheckpointConfig } from '../../core/checkpoint';
+import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
 import type { Chunk, LineLayout, MatchOptions } from '../../core/types';
 import { createLineSession, presetId } from './session';
 import type { LineSession, LineSessionConfig, LineSessionDeps, Preset } from './session';
@@ -724,5 +730,138 @@ describe('weak keys in the summary (line style)', () => {
 		expect(keys.find((k) => k.key === 'e')).toMatchObject({ strokes: 3, errors: 1 });
 		// a key that was never wrong, and not slow, is not a weak key
 		expect(keys.find((k) => k.key === 'a')).toBeUndefined();
+	});
+});
+
+describe('line session checkpoint export and restore', () => {
+	const cpConfig: CheckpointConfig = {
+		level: 1,
+		preset: 'none',
+		pipelineKey: CHECKPOINT_PIPELINE_KEY,
+		extraction: DEFAULT_EXTRACT_OPTIONS,
+		matching: DEFAULT_MATCH_OPTIONS,
+	};
+
+	it('returns null before typing starts and exports/restores multi-chunk state, timings, tallies, and restart baseline without replay', () => {
+		const chunks = [
+			makeChunk('Heading\nalpha bravo charlie delta echo', 0),
+			makeChunk('foxtrot golf hotel india juliet', 1),
+		];
+		const clock = new FakeClock();
+		const deps = makeDeps(clock);
+		const first = createLineSession(chunks, {
+			preset: { kind: 'none' },
+			layout: { kind: 'width', maxCells: 20 },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note',
+			level: 1,
+		}, deps);
+
+		expect(first.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })).toBeNull();
+
+		// Type chunk 0 with one backspaced mistake and one kept mistake in "Heading", plus timing gaps.
+		first.typed('x');
+		first.typed('');
+		typeChars(first, 'Headinx');
+		clock.advance(2);
+		typeChars(first, 'alpha bravo charlie ');
+		clock.advance(1);
+		typeChars(first, 'delta echo');
+		// Chunk 1: partial typing with a weak word error.
+		clock.advance(3);
+		typeChars(first, 'foxtrox');
+		clock.advance(4);
+
+		const cp = first.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig });
+		const firstSnap = first.snapshot();
+		expect(cp).not.toBeNull();
+		expect(cp!.attemptId).toBe(first.attemptId());
+		expect(cp!.position).toEqual({ chunkIndex: 1, chunkId: 'hash1:0', characterOffset: 7 });
+		expect(cp!.characters[0]).toMatchObject({ completed: true, typed: 'Headinx\nalpha bravo charlie delta echo' });
+		expect(cp!.characters[1]).toMatchObject({ completed: false, typed: 'foxtrox' });
+		expect(cp!.activeSeconds).toBe(10);
+
+		// Restore 2 hours later in a different layout width; offline time must not affect activeSeconds or key speed.
+		clock.advance(7200);
+		const restored = restoreCheckpointState(cp!);
+		const second = createLineSession(chunks, {
+			preset: { kind: 'none' },
+			layout: { kind: 'words' },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note',
+			level: 1,
+			restore: restored,
+		}, deps);
+
+		expect(second.attemptId()).toBe(first.attemptId());
+		expect(second.snapshot().phase).toBe('paused');
+		expect(second.snapshot().activeSeconds).toBe(10);
+		expect(second.snapshot().chunksDone).toBe(1);
+		expect(second.snapshot().typed).toBe('foxtrox');
+		expect(second.snapshot().accuracy).toBeCloseTo(firstSnap.accuracy);
+		expect(second.snapshot().netWpm).toBeCloseTo(firstSnap.netWpm);
+		expect(second.snapshot().rawWpm).toBeCloseTo(firstSnap.rawWpm);
+		expect(second.document()[0]?.lines[0]?.charStates[6]).toBe('wrong');
+
+		// Resume, finish chunk 1, and verify summary preserves original attemptId, startedAt, and weakWords/weakKeys.
+		second.resume();
+		clock.advance(5);
+		typeChars(second, ' golf hotel india juliet');
+		expect(second.snapshot().phase).toBe('finished');
+		const summary = second.toSummary();
+		expect(summary?.sessionId).toBe(first.attemptId());
+		expect(summary?.startedAt).toBe(cp!.startedAt);
+		expect(summary?.activeSeconds).toBe(15);
+		expect(summary?.weakWords).toEqual([
+			{ word: 'heading', errors: 2 },
+			{ word: 'foxtrot', errors: 1 },
+		]);
+		expect(summary?.chunks.map((c) => c.completed)).toEqual([true, true]);
+	});
+
+	it('rewinds to restartBaseline when restartChunk is called on a restored session', () => {
+		const chunks = [makeChunk('alpha bravo', 0), makeChunk('charlie delta', 1)];
+		const clock = new FakeClock();
+		const first = createLineSession(chunks, {
+			preset: { kind: 'none' },
+			layout: { kind: 'words' },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note',
+			level: 1,
+		}, makeDeps(clock));
+		typeChars(first, 'alpha ');
+		clock.advance(5);
+		typeChars(first, 'bravo');
+		typeChars(first, 'chxrlie');
+		clock.advance(4);
+
+		const cp = first.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		const restored = restoreCheckpointState(cp);
+		const second = createLineSession(chunks, {
+			preset: { kind: 'none' },
+			layout: { kind: 'words' },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note',
+			level: 1,
+			restore: restored,
+		}, makeDeps(clock));
+
+		second.restartChunk();
+		expect(second.snapshot().phase).toBe('typing');
+		expect(second.snapshot().activeSeconds).toBe(5);
+		expect(second.snapshot().typed).toBe('');
+		expect(second.snapshot().chunksDone).toBe(1);
+		typeChars(second, 'charlie delta');
+		const summary = second.toSummary()!;
+		expect(summary.weakWords).toBeUndefined();
+		expect(summary.chunks[1]?.errors).toBe(0);
 	});
 });

@@ -179,4 +179,60 @@ describe('extractSections', () => {
 		const decomposed = 'café';
 		expect(paragraphs(decomposed)).toEqual(['café']);
 	});
+
+	it('maps repeated plain paragraphs by occurrence and original UTF-16 offsets', () => {
+		const markdown = 'repeat\n\nrepeat';
+		const sections = extractSections(markdown, opts());
+		const maps = sections.flatMap((section) => section.provenance ?? []);
+		expect(maps.map((map) => map.status)).toEqual(['mapped', 'mapped']);
+		expect(maps.map((map) => map.spans[0]?.sourceStart)).toEqual([0, 8]);
+		expect(maps.map((map) => map.spans[0]?.block.occurrence)).toEqual([0, 1]);
+	});
+
+	it('keeps UTF-16 slice offsets distinct from code-point feedback offsets', () => {
+		const map = extractSections('🎉 ok', opts())[0]?.provenance?.[0]?.spans[0];
+		expect(map?.practiceEnd).toBe(5);
+		expect(map?.feedbackEnd).toBe(4);
+	});
+
+	it('maps emphasis, collapsed whitespace and excluded math as separate source contributions', () => {
+		const source = '**Geld**   sparen $x$ ist sinnvoll.';
+		const section = extractSections(source, opts())[0];
+		const map = section?.provenance?.[0];
+		expect(section?.paragraphs).toEqual(['Geld sparen ist sinnvoll.']);
+		expect(map?.status).toBe('mapped');
+		expect(map?.spans.map((span) => source.slice(span.sourceStart, span.sourceEnd)).join('')).toContain('Geld');
+		expect(map?.spans.some((span) => source.slice(span.sourceStart, span.sourceEnd).includes('$x$'))).toBe(false);
+		expect(map?.spans.some((span) => span.practiceStart > 4 && span.sourceStart >= source.indexOf('$x$') + 3)).toBe(true);
+	});
+
+	it('maps Markdown link labels and autolinks in source order', () => {
+		const source = '[docs](https://example.test) <https://example.org>';
+		const map = extractSections(source, opts())[0]?.provenance?.[0];
+		expect(map?.status).toBe('mapped');
+		expect(map?.spans.map((span) => span.practiceEnd - span.practiceStart).reduce((a, b) => a + b, 0)).toBe('docs https://example.org'.length);
+	});
+
+	it('maps typed heading text and soft lines with original CRLF UTF-16 offsets', () => {
+		const source = '# **Titel**\r\nErste\r\nzweite';
+		const section = extractSections(source, opts())[0];
+		expect(section?.headingProvenance?.status).toBe('mapped');
+		expect(section?.headingProvenance?.spans[0]?.sourceStart).toBe(4);
+		expect(section?.provenance?.[0]?.status).toBe('mapped');
+		expect(section?.provenance?.[0]?.spans.map((span) => source.slice(span.sourceStart, span.sourceEnd)).join('')).toContain('\r\n');
+	});
+
+	it('exposes a detectable fallback for unsupported inline syntax', () => {
+		const map = extractSections('text <span>unsupported</span>', opts())[0]?.provenance?.[0];
+		expect(map?.status).toBe('failed');
+		expect(map?.failure).toBeTruthy();
+	});
+
+	it('maps composed and decomposed Unicode with explicit source offsets', () => {
+		const source = 'café 🎉';
+		const map = extractSections(source, opts())[0]?.provenance?.[0];
+		expect(map?.status).toBe('mapped');
+		expect(map?.spans.some((span) => span.sourceEnd - span.sourceStart === 2)).toBe(true);
+		expect(map?.spans.at(-1)?.practiceEnd).toBe('café 🎉'.length);
+	});
 });
