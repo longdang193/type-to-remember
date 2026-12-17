@@ -255,7 +255,7 @@ describe('buildInlineDocument', () => {
 		expect(p2.segments.map((s) => s.slices.map((x) => x.text).join('')).join('')).toBe('Second paragraph here.');
 	});
 
-	it('preserves hard line breaks, inline styles, and excluded inline math gaps without dropping characters', () => {
+	it('preserves hard line breaks, inline styles, and excluded inline gaps without dropping characters', () => {
 		const md = 'Area **is** $a^2$ *here*  \n[next](https://example.test) ~~done~~ ==now==.';
 		const session = makeSession(md, 'note.md');
 		const result = buildInlineDocument(session.document(), new Map([['note.md', md]]));
@@ -267,12 +267,12 @@ describe('buildInlineDocument', () => {
 		expect(para.segments.length).toBeGreaterThanOrEqual(3);
 		expect(para.segments[0]?.trailingGap?.rawMarkdown).toBe('$a^2$');
 		expect(para.segments.some((seg) => seg.hardBreakAfter)).toBe(true);
+		expect(para.segments.some((seg) => seg.leadingGap?.rawMarkdown === '[next](https://example.test)')).toBe(true);
 
 		const allSlices = para.segments.flatMap((seg) => seg.slices);
-		expect(allSlices.map((s) => s.text).join('')).toBe('Area is here next done now.');
+		expect(allSlices.map((s) => s.text).join('')).toBe('Area is here done now.');
 		expect(allSlices.some((s) => s.text.includes('is') && s.style.strong)).toBe(true);
 		expect(allSlices.some((s) => s.text.includes('here') && s.style.em)).toBe(true);
-		expect(allSlices.some((s) => s.text.includes('next') && s.style.link)).toBe(true);
 		expect(allSlices.some((s) => s.text.includes('done') && s.style.del)).toBe(true);
 		expect(allSlices.some((s) => s.text.includes('now') && s.style.mark)).toBe(true);
 	});
@@ -331,7 +331,7 @@ describe('buildInlineDocument', () => {
 		expect(htmlBlock.segments.flatMap((s) => s.slices).every((s) => s.coarseOnly)).toBe(true);
 		expect(htmlDoc.anchors.map((a) => a.text)).toEqual(['Paragraph with inline html here.']);
 
-		const mdList = '- first item\n- second item';
+		const mdList = '- first <span>item</span>\n- second item';
 		const sessionList = makeSession(mdList, 'note.md', { lists: true });
 		const listDoc = buildInlineDocument(sessionList.document(), new Map([['note.md', mdList]]));
 		expect(listDoc.status).toBe('ready');
@@ -674,7 +674,7 @@ describe('buildInlineDocument', () => {
 		expect(jsComments.segments?.flatMap((s) => s.slices).map((s) => s.text).join('')).toBe('hello comment');
 	});
 
-	it('keeps quotes, callouts, tables, and block math in their semantic containers when eligible', () => {
+	it('keeps quotes, callouts, and tables in their semantic containers when eligible while keeping block math read-only', () => {
 		const md = [
 			'> Quote line.',
 			'',
@@ -698,9 +698,12 @@ describe('buildInlineDocument', () => {
 			if (block.kind === 'fallback' || block.kind === 'heading' || block.kind === 'paragraph') {
 				throw new Error('Expected semantic container block');
 			}
-			expect((block.segments ?? []).length).toBeGreaterThan(0);
-			expect((block.markers ?? []).length).toBeGreaterThan(0);
-			if (block.kind !== 'math') {
+			if (block.kind === 'math') {
+				expect(isTypeableInlineBlock(block)).toBe(false);
+				expect(block.markers ?? []).toHaveLength(0);
+			} else {
+				expect((block.segments ?? []).length).toBeGreaterThan(0);
+				expect((block.markers ?? []).length).toBeGreaterThan(0);
 				expect(block.reducedFidelity).toBe(true);
 			}
 		}
@@ -820,7 +823,7 @@ describe('buildInlineDocument', () => {
 		if (narrow.status !== 'ready') return;
 
 		expect(narrow.anchors.map((a) => a.text)).toEqual([
-			'Das ist z. B. ein langer Satz mit und Dr. Müller bzw. Frau Groß 🌍.',
+			'Das ist z. B. ein langer Satz mit und Dr. Müller bzw. Frau Groß.',
 			'Zweiter Satz hier!',
 			'Zweiter Satz hier!',
 		]);
@@ -843,10 +846,14 @@ describe('buildInlineDocument', () => {
 		expect(wide.anchors[2]?.ranges[0]?.segmentCharStart).toBe(19);
 	});
 
-	it('scans nested inline emphasis and links accurately', () => {
-		const ranges = scanInlineStyles('[**bold** text](https://example.test)', 0);
-		expect(ranges.some((r) => r.style.link && r.style.strong)).toBe(true);
-		expect(ranges.some((r) => r.style.link && !r.style.strong)).toBe(true);
+	it('scans nested inline emphasis while excluding read-only links and keeping inline code literal', () => {
+		const linkRanges = scanInlineStyles('[**bold** text](https://example.test)', 0);
+		expect(linkRanges).toEqual([]);
+
+		const nestedRanges = scanInlineStyles('**bold *italic* end** and `a*b`', 0);
+		expect(nestedRanges.some((r) => r.style.strong && r.style.em)).toBe(true);
+		expect(nestedRanges.some((r) => r.style.strong && !r.style.em)).toBe(true);
+		expect(nestedRanges.some((r) => !r.style.strong && !r.style.em)).toBe(true);
 	});
 
 	it('covers every eligible non-empty line in multiline exact-code marker ranges', () => {
@@ -906,5 +913,121 @@ describe('buildInlineDocument', () => {
 
 		const codePromptRule = css.match(/\.ttr-doc-code\s+\.ttr-prompt\s*\{[^}]*\}/)?.[0] ?? '';
 		expect(codePromptRule).toContain('white-space: pre;');
+	});
+
+	it('places leading, internal, and trailing read-only gaps on paragraphs, headings, and lists without duplicating or losing context', () => {
+		const md = [
+			'# 🎉 Title [ref](a.md)',
+			'',
+			'[Docs](docs.md) First prose word [[Note|Alias]] second word. End [tail](tail.md)',
+			'',
+			'[Only Link](only.md)',
+			'',
+			'🎉 🔥',
+			'',
+			'- [Read-only item](item.md)',
+			'- 📌 Typeable **item** with <https://example.org> end 🎉',
+		].join('\n');
+
+		const session = makeSession(md, 'folder/source.md', { lists: true });
+		const doc = buildInlineDocument(session.document(), new Map([['folder/source.md', md]]));
+		expect(doc.status).toBe('ready');
+		if (doc.status !== 'ready') return;
+
+		const blocks = doc.sections[0]?.blocks ?? [];
+		expect(blocks.map((b) => b.kind)).toEqual(['heading', 'paragraph', 'paragraph', 'paragraph', 'list']);
+
+		const h1 = blocks[0];
+		if (h1?.kind !== 'heading') throw new Error('Expected heading');
+		expect(h1.segments[0]?.leadingGap).toEqual({ kind: 'gap', rawMarkdown: '🎉', notePath: 'folder/source.md' });
+		expect(h1.segments.at(-1)?.trailingGap).toEqual({ kind: 'gap', rawMarkdown: '[ref](a.md)', notePath: 'folder/source.md' });
+		expect(h1.segments.flatMap((s) => s.slices).map((s) => s.text).join('')).toBe('Title');
+
+		const p1 = blocks[1];
+		if (p1?.kind !== 'paragraph') throw new Error('Expected paragraph');
+		expect(p1.segments[0]?.leadingGap).toEqual({ kind: 'gap', rawMarkdown: '[Docs](docs.md)', notePath: 'folder/source.md' });
+		expect(p1.segments.some((s) => s.trailingGap?.rawMarkdown === '[[Note|Alias]]')).toBe(true);
+		expect(p1.segments.at(-1)?.trailingGap).toEqual({ kind: 'gap', rawMarkdown: '[tail](tail.md)', notePath: 'folder/source.md' });
+		expect(p1.segments.flatMap((s) => s.slices).filter((s) => !s.synthetic).map((s) => s.text).join('')).toBe(
+			'First prose word second word. End',
+		);
+
+		const pLink = blocks[2];
+		const pEmoji = blocks[3];
+		if (pLink?.kind !== 'paragraph' || pEmoji?.kind !== 'paragraph') throw new Error('Expected readonly paragraphs');
+		expect(pLink.segments).toEqual([]);
+		expect(pLink.readonlyOnly).toBe(true);
+		expect(isTypeableInlineBlock(pLink)).toBe(false);
+		expect(pEmoji.segments).toEqual([]);
+		expect(pEmoji.readonlyOnly).toBe(true);
+		expect(isTypeableInlineBlock(pEmoji)).toBe(false);
+
+		const list = blocks[4];
+		if (list?.kind !== 'list') throw new Error('Expected list');
+		expect(list.reducedFidelity).toBeFalsy();
+		expect(list.items).toHaveLength(2);
+		expect(list.items?.[0]?.segments).toEqual([]);
+		expect(list.items?.[0]?.rawBody).toBe('[Read-only item](item.md)');
+		expect(list.items?.[1]?.segments[0]?.leadingGap?.rawMarkdown).toBe('📌');
+		expect(list.items?.[1]?.segments.some((s) => s.trailingGap?.rawMarkdown === '<https://example.org>')).toBe(true);
+		expect(list.items?.[1]?.segments.at(-1)?.trailingGap?.rawMarkdown).toBe('🎉');
+	});
+
+	it('preserves read-only gaps across layout line breaks and focused sentence jumps without reintroducing excluded text in fallback', () => {
+		const md = [
+			'[Lead](lead.md) One two three four five six $x$ seven eight. [Bridge](mid.md) Final sentence.',
+			'',
+			'Intro <span>html</span> and [excluded](skip.md) end.',
+		].join('\n');
+		const chunks = chunkSections(extractSections(md, opts()), 'note.md');
+		const config = {
+			preset: { kind: 'none' as const },
+			layout: { kind: 'words' as const },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note' as const,
+			level: 1 as const,
+		};
+		const session = createLineSession(chunks, config, makeDeps());
+		const doc = buildInlineDocument(session.document(), new Map([['note.md', md]]));
+		expect(doc.status).toBe('ready');
+		if (doc.status !== 'ready') return;
+
+		const p0 = doc.sections[0]?.blocks[0];
+		if (p0?.kind !== 'paragraph') throw new Error('Expected first paragraph');
+		// $x$ sits right around the Words line boundary and must still attach as a gap.
+		expect(p0.segments.some((s) => s.trailingGap?.rawMarkdown === '$x$')).toBe(true);
+		expect(p0.segments.some((s) => s.trailingGap?.rawMarkdown === '[Bridge](mid.md)')).toBe(true);
+
+		// Jump to "Final sentence." and verify leadingPrefixParts keeps [Lead], the typed sentence, and [Bridge].
+		const target = doc.markers.find((m) => m.text === 'Final sentence.');
+		expect(target).toBeDefined();
+		if (!target) return;
+		const focused = focusedAttemptContent(chunks, session.document(), target);
+		expect(focused).not.toBeNull();
+		if (!focused) return;
+		const focusedSession = createLineSession(focused.chunks, config, makeDeps());
+		const focusedDoc = buildInlineDocument(focusedSession.document(), new Map([['note.md', md]]));
+		expect(focusedDoc.status).toBe('ready');
+		if (focusedDoc.status !== 'ready') return;
+		const focusedP0 = focusedDoc.sections[0]?.blocks[0];
+		if (focusedP0?.kind !== 'paragraph') throw new Error('Expected focused paragraph');
+		expect(focusedP0.leadingPrefixParts).toEqual([
+			{ kind: 'gap', gap: { kind: 'gap', rawMarkdown: '[Lead](lead.md)', notePath: 'note.md' } },
+			{ kind: 'text', text: 'One two three four five six ' },
+			{ kind: 'gap', gap: { kind: 'gap', rawMarkdown: '$x$', notePath: 'note.md' } },
+			{ kind: 'text', text: 'seven eight. ' },
+			{ kind: 'gap', gap: { kind: 'gap', rawMarkdown: '[Bridge](mid.md)', notePath: 'note.md' } },
+		]);
+		expect(focusedP0.segments[0]?.leadingGap).toBeUndefined();
+
+		// Tier 2 local fallback paragraph must never reintroduce excluded link text into typing slices.
+		const p1 = doc.sections[0]?.blocks[1];
+		if (p1?.kind !== 'paragraph') throw new Error('Expected fallback paragraph');
+		expect(p1.reducedFidelity).toBe(true);
+		const p1Text = p1.segments.flatMap((s) => s.slices).map((s) => s.text).join('');
+		expect(p1Text).toBe('Intro html and end.');
+		expect(p1Text).not.toContain('excluded');
 	});
 });

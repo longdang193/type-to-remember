@@ -64,6 +64,8 @@ export interface PluginSettings {
 	includeTables: boolean;
 	includeMath: boolean;
 	includeCodeBlocks: boolean;
+	/** Practise only prose inside `ad-type` fenced blocks. */
+	includeTypeBlocks: boolean;
 	/** How code blocks are typed when they are included. */
 	codeBlockMode: CodeBlockChoice;
 	caseSensitive: boolean;
@@ -129,6 +131,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	includeTables: false,
 	includeMath: false,
 	includeCodeBlocks: false,
+	includeTypeBlocks: false,
 	codeBlockMode: 'exact',
 	caseSensitive: false,
 	punctuationStrict: false,
@@ -230,6 +233,7 @@ export function normaliseSettings(raw: unknown): PluginSettings {
 		includeTables: bool(source.includeTables, d.includeTables),
 		includeMath: bool(source.includeMath, d.includeMath),
 		includeCodeBlocks: bool(source.includeCodeBlocks, d.includeCodeBlocks),
+		includeTypeBlocks: bool(source.includeTypeBlocks, bool(source.typeBlock, d.includeTypeBlocks)),
 		codeBlockMode: source.codeBlockMode === 'comments' ? 'comments' : d.codeBlockMode,
 		caseSensitive: bool(source.caseSensitive, d.caseSensitive),
 		punctuationStrict: bool(source.punctuationStrict, d.punctuationStrict),
@@ -283,8 +287,9 @@ export function toExtractOptions(settings: PluginSettings): ExtractOptions {
 		quotes: settings.includeQuotes,
 		callouts: settings.includeCallouts,
 		tables: settings.includeTables,
-		math: settings.includeMath,
+		math: settings.includeMath && !settings.includeTypeBlocks,
 		codeBlocks: settings.includeCodeBlocks ? settings.codeBlockMode : 'skip',
+		typeBlock: settings.includeTypeBlocks,
 	};
 }
 

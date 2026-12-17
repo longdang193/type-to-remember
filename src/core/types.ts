@@ -27,6 +27,7 @@ export interface ExtractOptions {
 	tables: boolean;
 	math: boolean;
 	codeBlocks: CodeBlockMode;
+	typeBlock?: boolean;
 }
 
 /** A source block is one encountered Markdown occurrence; identical text has distinct ids. */

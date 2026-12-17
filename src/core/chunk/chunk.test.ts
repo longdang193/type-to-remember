@@ -251,7 +251,7 @@ describe('chunkSections', () => {
 	});
 
 	it('rebases provenance across splits containing surrogate-pair emoji and preserves newline boundary when merging exact code with prose', () => {
-		const emojiSentence = (p: string): string => `${words(28, p)} 🌍 end.`;
+		const emojiSentence = (p: string): string => `${words(28, p)} a🌍b end.`;
 		const longEmoji = `${emojiSentence('a')} ${emojiSentence('b')} ${emojiSentence('c')}`;
 		const emojiChunks = chunkSections(extractSections(longEmoji, DEFAULT_EXTRACT_OPTIONS), 'emoji.md');
 		expect(emojiChunks.length).toBe(2);

@@ -29,28 +29,43 @@ describe('simplifyInline', () => {
 	it('keeps snake_case intact but unwraps _italic_', () => {
 		expect(s('use snake_case_name and _this_ one')).toBe('use snake_case_name and this one');
 	});
-	it('uses the alias of a wikilink, else the target', () => {
-		expect(s('see [[Note|the alias]] and [[Other Note]]')).toBe('see the alias and Other Note');
+	it('excludes wikilinks, markdown links, and autolinks from the typing target while preserving separators', () => {
+		expect(s('see [[Note|the alias]] and [[Other Note]]')).toBe('see and');
+		expect(s('[[Note#Part]]')).toBe('');
+		expect(s('[docs](https://example.com/x)')).toBe('');
+		expect(s('First *prose* paragraph with [link](https://example.test).')).toBe('First prose paragraph with.');
+		expect(s('See [[UDP|the other protocol]] for contrast.')).toBe('See for contrast.');
+		expect(s('Visit <https://example.org> or https://example.com/docs_(v1).')).toBe('Visit or.');
+		expect(s('Check ([**bold** link](https://example.test) inside) parens.')).toBe('Check (inside) parens.');
 	});
-	it('reads a heading link as "Note > Heading"', () => {
-		expect(s('[[Note#Part]]')).toBe('Note > Part');
-	});
-	it('keeps link text and drops the url', () => {
-		expect(s('[docs](https://example.com/x)')).toBe('docs');
-	});
-	it('keeps inline code text without backticks, untouched by emphasis rules', () => {
-		expect(s('run `a*b*c` now')).toBe('run a*b*c now');
+	it('keeps inline code text without backticks, untouched by emphasis or read-only rules', () => {
+		expect(s('run `a*b*c` and `[link](url)` and `$x$` and `![alt](x.png)` and `🎉` now')).toBe(
+			'run a*b*c and [link](url) and $x$ and ![alt](x.png) and 🎉 now',
+		);
 	});
 	it('drops embeds and images', () => {
 		expect(s('before ![[pic.png]] after ![alt](x.png)')).toBe('before after');
+		expect(s('![[pic.png]] Caption here.')).toBe('Caption here.');
+		expect(s('Look ![[pic.png]]')).toBe('Look');
 	});
 	it('honours escapes', () => {
 		expect(s('2 \\* 3 \\* 4 and \\*not italic\\*')).toBe('2 * 3 * 4 and *not italic*');
 	});
-	it('drops inline math unless enabled, and does not eat prices', () => {
+	it('excludes inline math even when math option is true, without eating prices or symbols', () => {
 		expect(s('area is $a^2$ here')).toBe('area is here');
-		expect(simplifyInline('area is $a^2$ here', { math: true })).toBe('area is a^2 here');
+		expect(simplifyInline('area is $a^2$ here', { math: true })).toBe('area is here');
+		expect(simplifyInline('formula $$E = mc^2$$ end', { math: true })).toBe('formula end');
 		expect(s('costs $5 and $10 total')).toBe('costs $5 and $10 total');
+		expect(s('© 2026 a + b = c -> d €50 100%')).toBe('© 2026 a + b = c -> d €50 100%');
+	});
+	it('excludes standalone decorative emoji/icons without stripping embedded emoji or prose symbols', () => {
+		expect(s('🎉 Welcome home.')).toBe('Welcome home.');
+		expect(s('Café 🌍.')).toBe('Café.');
+		expect(s('Hello 🎉🔥 world!')).toBe('Hello world!');
+		expect(s('✓ Checked and ✅ Done!')).toBe('Checked and Done!');
+		expect(s('1️⃣ First and a1️⃣b')).toBe('First and a1️⃣b');
+		expect(s('A🌍B.')).toBe('A🌍B.');
+		expect(s('🎉 🔥')).toBe('');
 	});
 	it('strips html tags and block ids but not comparison signs', () => {
 		expect(s('a <b>bold</b> line ^abc123')).toBe('a bold line');
@@ -162,17 +177,18 @@ describe('extractSections', () => {
 		expect(extractSections('# Title\n\n## Another', opts())).toEqual([]);
 	});
 
-	it('skips block math unless enabled', () => {
+	it('excludes inline math even when math is enabled; block math stays skipped by default', () => {
 		expect(paragraphs('a\n\n$$\nx^2\n$$\n\nb')).toEqual(['a', 'b']);
-		expect(paragraphs('one $$x$$ line\n\n$$y$$\n\nend', { math: true })).toEqual(['one x line', 'y', 'end']);
+		expect(paragraphs('one $$x$$ line\n\n$$y$$\n\nend', { math: true })).toEqual(['one line', 'y', 'end']);
 	});
 
 	it('does not treat a hashtag line as a heading', () => {
 		expect(paragraphs('#tag at start')).toEqual(['#tag at start']);
 	});
 
-	it('keeps unicode: accents, CJK and emoji', () => {
-		expect(paragraphs('Café déjà vu 日本語のテキスト 🎉 done')).toEqual(['Café déjà vu 日本語のテキスト 🎉 done']);
+	it('keeps unicode: accents, CJK and embedded emoji while dropping standalone decorative emoji', () => {
+		expect(paragraphs('Café déjà vu 日本語のテキスト 🎉 done')).toEqual(['Café déjà vu 日本語のテキスト done']);
+		expect(paragraphs('A🌍B')).toEqual(['A🌍B']);
 	});
 
 	it('normalises to NFC', () => {
@@ -190,9 +206,9 @@ describe('extractSections', () => {
 	});
 
 	it('keeps UTF-16 slice offsets distinct from code-point feedback offsets', () => {
-		const map = extractSections('🎉 ok', opts())[0]?.provenance?.[0]?.spans[0];
-		expect(map?.practiceEnd).toBe(5);
-		expect(map?.feedbackEnd).toBe(4);
+		const map = extractSections('A🌍B ok', opts())[0]?.provenance?.[0]?.spans[0];
+		expect(map?.practiceEnd).toBe(7);
+		expect(map?.feedbackEnd).toBe(6);
 	});
 
 	it('maps emphasis, collapsed whitespace and excluded math as separate source contributions', () => {
@@ -206,11 +222,15 @@ describe('extractSections', () => {
 		expect(map?.spans.some((span) => span.practiceStart > 4 && span.sourceStart >= source.indexOf('$x$') + 3)).toBe(true);
 	});
 
-	it('maps Markdown link labels and autolinks in source order', () => {
-		const source = '[docs](https://example.test) <https://example.org>';
-		const map = extractSections(source, opts())[0]?.provenance?.[0];
+	it('excludes links, wikilinks, and autolinks while mapping surrounding prose in source order', () => {
+		const source = 'See [docs](https://example.test) and [[Note|Alias]] and <https://example.org> now.';
+		const section = extractSections(source, opts())[0];
+		const map = section?.provenance?.[0];
+		expect(section?.paragraphs).toEqual(['See and and now.']);
 		expect(map?.status).toBe('mapped');
-		expect(map?.spans.map((span) => span.practiceEnd - span.practiceStart).reduce((a, b) => a + b, 0)).toBe('docs https://example.org'.length);
+		expect(map?.spans.map((span) => span.practiceEnd - span.practiceStart).reduce((a, b) => a + b, 0)).toBe('See and and now.'.length);
+		expect(map?.spans.some((span) => source.slice(span.sourceStart, span.sourceEnd).includes('example.test'))).toBe(false);
+		expect(map?.spans.some((span) => source.slice(span.sourceStart, span.sourceEnd).includes('Alias'))).toBe(false);
 	});
 
 	it('maps typed heading text and soft lines with original CRLF UTF-16 offsets', () => {
@@ -229,11 +249,69 @@ describe('extractSections', () => {
 	});
 
 	it('maps composed and decomposed Unicode with explicit source offsets', () => {
-		const source = 'café 🎉';
+		const source = 'café A🌍B';
 		const map = extractSections(source, opts())[0]?.provenance?.[0];
 		expect(map?.status).toBe('mapped');
 		expect(map?.spans.some((span) => span.sourceEnd - span.sourceStart === 2)).toBe(true);
-		expect(map?.spans.at(-1)?.practiceEnd).toBe('café 🎉'.length);
+		expect(map?.spans.at(-1)?.practiceEnd).toBe('café A🌍B'.length);
+	});
+
+	it('drops entirely read-only paragraphs without inventing typeable text', () => {
+		const md = '[Only link](https://example.test)\n\n[[Only Wikilink]]\n\n🎉 🔥\n\nReal prose.';
+		expect(paragraphs(md)).toEqual(['Real prose.']);
+	});
+
+	it('selects only ad-type fenced prose in Type Block mode regardless of Include toggles', () => {
+		const md = [
+			'# Context heading',
+			'',
+			'Ordinary prose stays out.',
+			'',
+			'````AD-TYPE',
+			'# Selected heading',
+			'',
+			'- Selected list item.',
+			'$$x^2$$ Selected formula stays read-only.',
+			'````',
+			'',
+			'~~~ad-type',
+			'Second selected block.',
+			'~~~',
+			'',
+			'```ts',
+			'const outside = true;',
+			'```',
+		].join('\n');
+		const sections = extractSections(md, {
+			...DEFAULT_EXTRACT_OPTIONS,
+			headings: false,
+			lists: false,
+			quotes: false,
+			callouts: false,
+			tables: false,
+			math: true,
+			codeBlocks: 'exact',
+			typeBlock: true,
+		});
+		const pieces = sections.flatMap((section) => [section.headingPiece, ...section.pieces].filter((piece) => piece !== undefined));
+		expect(sections.flatMap((section) => section.paragraphs)).toEqual([
+			'Selected list item.',
+			'Selected formula stays read-only.',
+			'Second selected block.',
+		]);
+		expect(pieces.map((piece) => piece.sourceBlock?.kind)).toEqual(['heading', 'list-item', 'paragraph', 'paragraph']);
+		expect(pieces.every((piece, index) => piece.extractionOrder === index)).toBe(true);
+		expect(pieces.map((piece) => piece.sourceBlock?.sourceStart)).toEqual([
+			md.indexOf('# Selected heading'),
+			md.indexOf('- Selected list item.'),
+			md.indexOf('$$x^2$$ Selected formula stays read-only.'),
+			md.indexOf('Second selected block.'),
+		]);
+	});
+
+	it('keeps ad-type blocks read-only when Type Block mode is off, even when code inclusion is exact', () => {
+		const md = 'Before.\n\n```ad-type\nSelected later.\n```\n\n```ts\nconst code = true;\n```\n\nAfter.';
+		expect(paragraphs(md, { codeBlocks: 'exact' })).toEqual(['Before.', 'const code = true;', 'After.']);
 	});
 
 	it('emits stable piece IDs, monotonic extraction order, and coarse block ownership even when fine provenance fails', () => {

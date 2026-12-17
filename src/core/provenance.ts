@@ -1,5 +1,5 @@
 import type { ProvenanceMap, ProvenanceSpan } from './types';
-import { simplifyInline } from './extract/inline';
+import { ESCAPABLE, matchReadonlyInlineAt } from './extract/inline';
 
 /** Convert a code-point cursor offset to the UTF-16 offset required by String.slice. */
 export function codePointOffsetToUtf16(text: string, offset: number): number {
@@ -9,7 +9,7 @@ export function codePointOffsetToUtf16(text: string, offset: number): number {
 	for (const point of text) {
 		if (points === offset) return utf16;
 		points++;
-	utf16 += point.length;
+		utf16 += point.length;
 	}
 	if (points === offset) return utf16;
 	throw new RangeError('Code-point offset exceeds the text length');
@@ -26,6 +26,64 @@ interface MappedCharacter {
 	sourceEnd: number;
 }
 
+type MappedToken =
+	| { kind: 'char'; character: string; sourceStart: number; sourceEnd: number }
+	| { kind: 'excluded'; sourceStart: number; sourceEnd: number };
+
+const DELIMITER_PAIRS: ReadonlyArray<readonly [string, string]> = [
+	['***', '***'],
+	['**', '**'],
+	['*', '*'],
+	['__', '__'],
+	['_', '_'],
+	['~~', '~~'],
+	['==', '=='],
+];
+
+/** Find the closing delimiter offset if `open` at `cursor` forms a valid emphasis span. */
+export function findClosingEmphasis(source: string, cursor: number, limit: number, open: string): number {
+	const innerStart = cursor + open.length;
+	if (innerStart >= limit) return -1;
+	const firstInner = source[innerStart] ?? '';
+	if ((open === '*' || open === '_' || open === '__') && /\s/.test(firstInner)) return -1;
+	if (open.startsWith('_')) {
+		if (cursor > 0 && /\w/.test(source[cursor - 1] ?? '')) return -1;
+		if (firstInner === '_') return -1;
+	}
+
+	let pos = innerStart + 1;
+	while (pos + open.length <= limit) {
+		if (source[pos] === '\\' && pos + 1 < limit && ESCAPABLE.includes(source[pos + 1] ?? '')) {
+			pos += 2;
+			continue;
+		}
+		if (source[pos] === '`') {
+			const codeEnd = source.indexOf('`', pos + 1);
+			if (codeEnd > pos && codeEnd < limit) {
+				pos = codeEnd + 1;
+				continue;
+			}
+		}
+		const readonlyLen = matchReadonlyInlineAt(source, pos, limit, source, 0);
+		if (readonlyLen > 0) {
+			pos += readonlyLen;
+			continue;
+		}
+		if (source.startsWith(open, pos)) {
+			const prevChar = source[pos - 1] ?? '';
+			const afterChar = source[pos + open.length] ?? '';
+			const invalidSpace = (open === '*' || open === '_' || open === '__') && /\s/.test(prevChar);
+			const invalidUnderscore = open.startsWith('_') && (prevChar === '_' || (afterChar !== '' && /\w/.test(afterChar)));
+			const invalidStar = open === '*' && (prevChar === '*' || afterChar === '*');
+			if (!invalidSpace && !invalidUnderscore && !invalidStar) {
+				return pos;
+			}
+		}
+		pos++;
+	}
+	return -1;
+}
+
 /**
  * Map common inline Markdown transformations by walking source order. Returned practice offsets
  * are UTF-16 for String.slice; feedback offsets count Unicode code points. Unsupported syntax or
@@ -36,72 +94,133 @@ export function mapInlineProvenance(
 	canonical: string,
 	sourceOffset: number,
 	block: ProvenanceSpan['block'],
-	math: boolean,
+	_math: boolean,
 ): ProvenanceMap {
-	const chars: MappedCharacter[] = [];
+	const limit = source.replace(/\s\^[\w-]+$/, '').length;
+	const tokens: MappedToken[] = [];
+	const openDelimiters: string[] = [];
 	let cursor = 0;
-	let openDelimiter: string | null = null;
+
 	const emit = (value: string, start: number, end: number): void => {
-		for (const character of value) chars.push({ character, sourceStart: sourceOffset + start, sourceEnd: sourceOffset + end });
+		for (const character of value) {
+			tokens.push({ kind: 'char', character, sourceStart: sourceOffset + start, sourceEnd: sourceOffset + end });
+		}
 	};
-	const delimiterPairs: Array<[string, string]> = [['***', '***'], ['**', '**'], ['*', '*'], ['__', '__'], ['_', '_'], ['~~', '~~'], ['==', '==']];
-	while (cursor < source.length) {
-		const rest = source.slice(cursor);
-		const link = /^\[([^\]]*)\]\(([^)]*)\)/.exec(rest);
-		if (link) {
-			const label = link[1] ?? '';
-			const start = cursor + 1;
-			const labelMap = mapInlineProvenance(label, simplifyInline(label, { math }), sourceOffset + start, block, math);
-			if (labelMap.status !== 'mapped') return labelMap;
-			for (const span of labelMap.spans) {
-				const value = labelMapText(label, math).slice(span.practiceStart, span.practiceEnd);
-				emit(value, span.sourceStart - sourceOffset, span.sourceEnd - sourceOffset);
+
+	while (cursor < limit) {
+		const rest = source.slice(cursor, limit);
+
+		if (source[cursor] === '\\' && cursor + 1 < limit && ESCAPABLE.includes(source[cursor + 1] ?? '')) {
+			emit(source[cursor + 1] ?? '', cursor, cursor + 2);
+			cursor += 2;
+			continue;
+		}
+
+		if (source[cursor] === '`') {
+			const codeMatch = /^`([^`]+)`/.exec(rest);
+			if (codeMatch) {
+				const code = codeMatch[1] ?? '';
+				let i = 0;
+				while (i < code.length) {
+					if (code[i] === '\\' && i + 1 < code.length && ESCAPABLE.includes(code[i + 1] ?? '')) {
+						emit(code[i + 1] ?? '', cursor + 1 + i, cursor + 1 + i + 2);
+						i += 2;
+					} else {
+						const point = String.fromCodePoint(code.codePointAt(i) ?? 0);
+						emit(point, cursor + 1 + i, cursor + 1 + i + point.length);
+						i += point.length;
+					}
+				}
+				cursor += codeMatch[0].length;
+				continue;
 			}
-			cursor += link[0].length;
+		}
+
+		const readonlyLen = matchReadonlyInlineAt(source, cursor, limit, source, 0);
+		if (readonlyLen > 0) {
+			tokens.push({
+				kind: 'excluded',
+				sourceStart: sourceOffset + cursor,
+				sourceEnd: sourceOffset + cursor + readonlyLen,
+			});
+			cursor += readonlyLen;
 			continue;
 		}
-		const auto = /^<(https?:\/\/[^>\s]+)>/.exec(rest);
-		if (auto) { emit(auto[1] ?? '', cursor + 1, cursor + (auto[1] ?? '').length + 1); cursor += auto[0].length; continue; }
-		const mathMatch = /^\${1,2}(?=\S)([^$\n]*?\S)\${1,2}(?!\d)/.exec(rest);
-		if (mathMatch) {
-			const inside = mathMatch[1] ?? '';
-			if (math) emit(inside, cursor + (mathMatch[0].length - inside.length) / 2, cursor + (mathMatch[0].length + inside.length) / 2);
-			cursor += mathMatch[0].length;
+
+		const activeClose = openDelimiters.at(-1);
+		if (activeClose && rest.startsWith(activeClose)) {
+			cursor += activeClose.length;
+			openDelimiters.pop();
 			continue;
 		}
-		if (source[cursor] === '\\' && cursor + 1 < source.length) { emit(source[cursor + 1] ?? '', cursor, cursor + 2); cursor += 2; continue; }
-		if (openDelimiter && rest.startsWith(openDelimiter)) { cursor += openDelimiter.length; openDelimiter = null; continue; }
+
 		let delimiter: string | null = null;
-		for (const [open, close] of delimiterPairs) {
+		for (const [open] of DELIMITER_PAIRS) {
 			if (!rest.startsWith(open)) continue;
-			const closeAt = source.indexOf(close, cursor + open.length);
-			if (closeAt > cursor + open.length) { delimiter = open; break; }
+			if (findClosingEmphasis(source, cursor, limit, open) > cursor + open.length) {
+				delimiter = open;
+				break;
+			}
 		}
-		if (delimiter) { openDelimiter = delimiter; cursor += delimiter.length; continue; }
-		if (source[cursor] === '<' && /^<\/?[a-zA-Z][^>]*>/.test(rest)) return failedProvenance('HTML inline syntax is unsupported by the source mapper');
+		if (delimiter) {
+			openDelimiters.push(delimiter);
+			cursor += delimiter.length;
+			continue;
+		}
+
+		if (source[cursor] === '<' && /^<\/?[a-zA-Z][^>]*>/.test(rest)) {
+			return failedProvenance('HTML inline syntax is unsupported by the source mapper');
+		}
+
 		const point = String.fromCodePoint(source.codePointAt(cursor) ?? 0);
 		emit(point, cursor, cursor + point.length);
 		cursor += point.length;
 	}
 
-	// Collapse source whitespace to the exact single space produced by simplifyInline.
+	// Collapse whitespace and excluded-gap separators to match simplifyInline exactly.
 	const collapsed: MappedCharacter[] = [];
-	for (let i = 0; i < chars.length;) {
-		if (!/\s/u.test(chars[i]?.character ?? '')) { collapsed.push(chars[i] as MappedCharacter); i++; continue; }
+	for (let i = 0; i < tokens.length;) {
+		const token = tokens[i]!;
+		if (token.kind === 'char' && !/\s/u.test(token.character)) {
+			collapsed.push({ character: token.character, sourceStart: token.sourceStart, sourceEnd: token.sourceEnd });
+			i++;
+			continue;
+		}
 		let end = i + 1;
-		while (end < chars.length && /\s/u.test(chars[end]?.character ?? '')) end++;
-		if (collapsed.length > 0 && end < chars.length) {
-			const first = chars[i] as MappedCharacter;
-			let last = first;
-			for (let sourceIndex = i + 1; sourceIndex < end; sourceIndex++) {
-				const next = chars[sourceIndex] as MappedCharacter;
-				if (last.sourceEnd !== next.sourceStart) break;
-				last = next;
+		while (
+			end < tokens.length &&
+			(tokens[end]!.kind === 'excluded' || /\s/u.test((tokens[end] as { character?: string }).character ?? ''))
+		) {
+			end++;
+		}
+		let firstWs: (MappedToken & { kind: 'char' }) | null = null;
+		let lastWs: (MappedToken & { kind: 'char' }) | null = null;
+		for (let idx = i; idx < end; idx++) {
+			const entry = tokens[idx]!;
+			if (entry.kind === 'char') {
+				if (!firstWs) {
+					firstWs = entry;
+					lastWs = entry;
+				} else if (lastWs && lastWs.sourceEnd === entry.sourceStart) {
+					lastWs = entry;
+				}
 			}
-			collapsed.push({ character: ' ', sourceStart: first.sourceStart, sourceEnd: last.sourceEnd });
+		}
+		if (firstWs && lastWs && collapsed.length > 0 && end < tokens.length) {
+			const prevChar = collapsed.at(-1)?.character ?? '';
+			const nextToken = tokens[end];
+			const nextChar = nextToken?.kind === 'char' ? nextToken.character : '';
+			const endsWithExcludedBeforePunct =
+				tokens[end - 1]?.kind === 'excluded' && /[,.;:!?)}\]]/.test(nextChar);
+			const startsWithExcludedAfterOpen =
+				tokens[i]?.kind === 'excluded' && /[([{]/.test(prevChar);
+			if (!endsWithExcludedBeforePunct && !startsWithExcludedAfterOpen) {
+				collapsed.push({ character: ' ', sourceStart: firstWs.sourceStart, sourceEnd: lastWs.sourceEnd });
+			}
 		}
 		i = end;
 	}
+
 	// Normalize each base plus following combining marks as one source contribution.
 	const normalized: MappedCharacter[] = [];
 	for (let i = 0; i < collapsed.length;) {
@@ -130,8 +249,6 @@ export function mapInlineProvenance(
 	}
 	return { status: 'mapped', spans };
 }
-
-function labelMapText(text: string, math: boolean): string { return simplifyInline(text, { math }); }
 
 /** Validate half-open UTF-16 mapping ranges without trying to infer or search for source text. */
 export function isValidProvenance(map: ProvenanceMap, practiceLength: number): boolean {

@@ -81,7 +81,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		if (sourceBody[sourceCursor] === '\r' && sourceBody[sourceCursor + 1] === '\n') sourceCursor += 2;
 		else if (sourceBody[sourceCursor] === '\r' || sourceBody[sourceCursor] === '\n') sourceCursor++;
 	}
-	const inline = { math: options.math };
+	const inline = { math: options.math && !options.typeBlock };
 
 	const sections: ExtractedSection[] = [];
 	let current: ExtractedSection = { headingPath: [], heading: null, paragraphs: [], pieces: [] };
@@ -96,6 +96,9 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 	let quoteKind: ParagraphKind | null = null;
 	let lastWasList = false;
 	let fence: Fence | null = null;
+	let typeBlockMarker: string | null = null;
+	let savedHeadingStack: { level: number; text: string }[] | null = null;
+	const inTypeBlock = (): boolean => options.typeBlock === true && typeBlockMarker !== null;
 	let mathOpen = false;
 	const comments: CommentState = { closer: null };
 	let lineIndex = -1;
@@ -119,12 +122,13 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 						? 'Exact code uses literal layout without inline provenance'
 						: 'Code comment extraction uses coarse block ownership',
 				)
-				: mapInlineProvenance(markdown.slice(sourceStart, sourceEnd), text, sourceStart, { occurrence: occ, kind: spanKind }, options.math);
+				: mapInlineProvenance(markdown.slice(sourceStart, sourceEnd), text, sourceStart, { occurrence: occ, kind: spanKind }, options.math && !inTypeBlock());
 			const sourceBlock: CoarseSourceBlock = {
 				occurrence: occ,
 				kind,
 				sourceStart,
 				sourceEnd,
+				...(inTypeBlock() ? { language: 'ad-type' } : {}),
 				...(codeMeta ?? {}),
 			};
 			const piece: ExtractedPiece = {
@@ -158,7 +162,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		const { language, lines: body, start: fenceStart, end: fenceEnd } = fence;
 		fence = null;
 		const isQuery = QUERY_LANGUAGES.has(language.toLowerCase());
-		if (isQuery || options.codeBlocks === 'skip') {
+		if (options.typeBlock || language.toLowerCase() === 'ad-type' || isQuery || options.codeBlocks === 'skip') {
 			const occ = occurrence++;
 			current.skippedBlocks ??= [];
 			current.skippedBlocks.push({
@@ -219,6 +223,37 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		lineIndex++;
 		const lineStart = lineStarts[lineIndex] ?? 0;
 		const lineEnd = lineStart + raw.length;
+		if (options.typeBlock && !fence && typeBlockMarker !== null) {
+			const close = new RegExp(`^\\s*${typeBlockMarker[0] === '`' ? '`' : '~'}{${typeBlockMarker.length},}\\s*$`);
+			if (close.test(raw)) {
+				flush();
+				typeBlockMarker = null;
+				headingStack.splice(0, headingStack.length, ...(savedHeadingStack ?? []));
+				savedHeadingStack = null;
+				current = { headingPath: headingStack.map((h) => h.text), heading: null, paragraphs: [], pieces: [] };
+				sections.push(current);
+				quoteKind = null;
+				lastWasList = false;
+				mathOpen = false;
+				comments.closer = null;
+				continue;
+			}
+		}
+		if (options.typeBlock && !fence && typeBlockMarker === null) {
+			const candidate = FENCE_OPEN.exec(raw);
+			if (candidate?.[1] !== undefined) {
+				flush();
+				quoteKind = null;
+				lastWasList = false;
+				if ((candidate[2] ?? '').toLowerCase() === 'ad-type') {
+					typeBlockMarker = candidate[1];
+					savedHeadingStack = [...headingStack];
+				} else {
+					fence = { marker: candidate[1], language: candidate[2] ?? '', lines: [], start: lineStart, end: lineEnd };
+				}
+			}
+			continue;
+		}
 		if (fence) {
 			fence.end = lineEnd;
 			const close = new RegExp(`^\\s*${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`);
@@ -247,10 +282,15 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		// A line that was only a comment vanishes without breaking the paragraph around it.
 		if (trimmed === '' && raw.trim() !== '') continue;
 
-		if (trimmed.startsWith('$$')) {
+		const displayMath = /^\$\$(.+)\$\$$/.exec(trimmed);
+		if (displayMath?.[1] !== undefined) {
 			flush();
-			if (!(trimmed.length > 2 && trimmed.endsWith('$$'))) mathOpen = true;
-			else if (options.math) emit(simplifyInline(trimmed.slice(2, -2), inline), lineStart, lineEnd, 'math');
+			if (options.math && !inTypeBlock()) emit(simplifyInline(displayMath[1], inline), lineStart, lineEnd, 'math');
+			continue;
+		}
+		if (trimmed === '$$') {
+			flush();
+			mathOpen = true;
 			continue;
 		}
 
@@ -276,21 +316,27 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 			const headingStart = lineStart + line.indexOf(heading[2] ?? '');
 			let headingProvenance: ProvenanceMap | undefined;
 			let headingPiece: ExtractedPiece | undefined;
-			if (options.headings) {
+			if (options.headings || inTypeBlock()) {
 				const occ = occurrence++;
 				const order = nextOrder++;
-				headingProvenance = mapInlineProvenance(heading[2] ?? '', text, headingStart, { occurrence: occ, kind: 'heading' }, options.math);
+				headingProvenance = mapInlineProvenance(heading[2] ?? '', text, headingStart, { occurrence: occ, kind: 'heading' }, options.math && !inTypeBlock());
 				headingPiece = {
 					pieceId: makePieceId(order, 'heading', lineStart, lineEnd),
 					extractionOrder: order,
 					text,
-					sourceBlock: { occurrence: occ, kind: 'heading', sourceStart: lineStart, sourceEnd: lineEnd },
+					sourceBlock: {
+						occurrence: occ,
+						kind: 'heading',
+						sourceStart: lineStart,
+						sourceEnd: lineEnd,
+						...(inTypeBlock() ? { language: 'ad-type' } : {}),
+					},
 					provenance: headingProvenance,
 				};
 			}
 			current = {
 				headingPath: headingStack.map((h) => h.text),
-				heading: options.headings ? text : null,
+				heading: options.headings || inTypeBlock() ? text : null,
 				paragraphs: [],
 				pieces: [],
 				headingProvenance,
@@ -311,7 +357,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 			flush();
 			quoteKind = null;
 			lastWasList = false;
-			if (!options.tables || TABLE_SEPARATOR.test(line)) continue;
+			if (!(options.tables || inTypeBlock()) || TABLE_SEPARATOR.test(line)) continue;
 			const cells = trimmed
 				.slice(1, -1)
 				.split('|')
@@ -331,7 +377,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 			}
 			lastWasList = false;
 			if (startsGroup && quoteKind === 'callout') continue; // the type line is dropped
-			if (quoteKind === 'callout' ? !options.callouts : !options.quotes) continue;
+			if (quoteKind === 'callout' ? !(options.callouts || inTypeBlock()) : !(options.quotes || inTypeBlock())) continue;
 			if (body.trim() === '') {
 				flush();
 				continue;
@@ -349,7 +395,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		if (item) {
 			flush();
 			lastWasList = true;
-			if (!options.lists) continue;
+			if (!(options.lists || inTypeBlock())) continue;
 			const body = (item[3] ?? '').replace(TASK_MARKER, '');
 			const text = simplifyInline(body, inline);
 			if (text !== '') emit(options.listMarkers ? `${item[2] ?? ''} ${text}` : text, lineStart, lineEnd, 'list-item');
@@ -357,7 +403,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Extr
 		}
 
 		if (lastWasList && CONTINUATION.test(line)) {
-			if (!options.lists) continue;
+			if (!(options.lists || inTypeBlock())) continue;
 			const extra = simplifyInline(trimmed, inline);
 			const last = current.paragraphs.length - 1;
 			if (extra !== '' && last >= 0) {

@@ -50,6 +50,17 @@ describe('normaliseSettings', () => {
 		expect(out.includeTables).toBe(true);
 		expect(out.minAccuracyPercent).toBe(80);
 		expect(out.dayStartsAt).toBe('05:30');
+		expect(out.includeTypeBlocks).toBe(false);
+	});
+
+	it('retains Type Block selection and saved Include preferences while making its effective options explicit', () => {
+		const settings = normaliseSettings({ includeTypeBlocks: true, includeLists: false, includeMath: true, includeCodeBlocks: true });
+		expect(settings).toMatchObject({ includeTypeBlocks: true, includeLists: false, includeMath: true, includeCodeBlocks: true });
+		expect(toExtractOptions(settings)).toMatchObject({ typeBlock: true, lists: false, math: false, codeBlocks: 'exact' });
+	});
+
+	it('migrates the earlier Type Block setting name', () => {
+		expect(normaliseSettings({ typeBlock: true }).includeTypeBlocks).toBe(true);
 	});
 
 	it('drops values of the wrong type or unknown choices', () => {

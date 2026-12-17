@@ -1053,7 +1053,7 @@ describe('automatic progression across synthetic structural joins', () => {
 
 	it('advances across paragraph-paragraph, paragraph-list, list-list, and list-paragraph joins without extra keystrokes or artificial credit', () => {
 		const md = [
-			'Alpha 🌍.',
+			'Al🌍pha.',
 			'',
 			'- bravo one',
 			'  continued',
@@ -1066,34 +1066,34 @@ describe('automatic progression across synthetic structural joins', () => {
 
 		// Type every visible character across paragraph -> list -> list -> paragraph with no separator spaces between blocks.
 		// Include one real mistake in "Deltx." so accuracy and level-3 recallScore exclude synthetic joins.
-		typeChars(session, 'Alpha 🌍.');
-		expect(session.snapshot().typed).toBe('Alpha 🌍. ');
+		typeChars(session, 'Al🌍pha.');
+		expect(session.snapshot().typed).toBe('Al🌍pha. ');
 		typeChars(session, 'bravo one continued');
-		expect(session.snapshot().typed).toBe('Alpha 🌍. bravo one continued ');
+		expect(session.snapshot().typed).toBe('Al🌍pha. bravo one continued ');
 		typeChars(session, 'charlie two');
-		expect(session.snapshot().typed).toBe('Alpha 🌍. bravo one continued charlie two ');
+		expect(session.snapshot().typed).toBe('Al🌍pha. bravo one continued charlie two ');
 		clock.advance(10);
 		typeChars(session, 'Deltx.');
 
 		expect(session.snapshot().phase).toBe('finished');
 		const summary = session.toSummary()!;
-		const realChars = Array.from('Alpha 🌍.').length
+		const realChars = Array.from('Al🌍pha.').length
 			+ 'bravo one continued'.length
 			+ 'charlie two'.length
 			+ 'Deltx.'.length;
-		expect(realChars).toBe(8 + 19 + 11 + 6);
-		expect(summary.accuracy).toBeCloseTo(42 / 43, 6);
+		expect(realChars).toBe(7 + 19 + 11 + 6);
+		expect(summary.accuracy).toBeCloseTo(41 / 42, 6);
 		expect(summary.chunks[0]?.errors).toBe(1);
-		expect(summary.chunks[0]?.recallScore).toBeCloseTo(42 / 43, 6);
+		expect(summary.chunks[0]?.recallScore).toBeCloseTo(41 / 42, 6);
 		expect(summary.weakWords).toEqual([{ word: 'delta', errors: 1 }]);
-		// Only real in-sentence/in-item spaces ('Alpha 🌍.', 'bravo one continued', 'charlie two') count as space keystrokes (4, not 7).
+		// Only real in-sentence/in-item spaces ('Al🌍pha.', 'bravo one continued', 'charlie two') count as space keystrokes (3, not 6).
 		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown(md), config: cpConfig })!;
-		expect(cp.counters.keystrokes).toBe(43);
-		expect(cp.counters.correctKeystrokes).toBe(42);
+		expect(cp.counters.keystrokes).toBe(42);
+		expect(cp.counters.correctKeystrokes).toBe(41);
 		expect(cp.counters.incorrectKeystrokes).toBe(1);
-		expect(cp.counters.correctCharacters).toBe(42);
-		expect(summary.netWpm).toBeCloseTo((42 / 5) / (10 / 60), 6);
-		expect(summary.rawWpm).toBeCloseTo((43 / 5) / (10 / 60), 6);
+		expect(cp.counters.correctCharacters).toBe(41);
+		expect(summary.netWpm).toBeCloseTo((41 / 5) / (10 / 60), 6);
+		expect(summary.rawWpm).toBeCloseTo((42 / 5) / (10 / 60), 6);
 	});
 
 	it('advances across excluded read-only blocks and excluded headings, and locks wrapped lines ending on a synthetic join', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { codePointOffsetToUtf16, failedProvenance, isValidProvenance } from './provenance';
+import { simplifyInline } from './extract/inline';
+import { codePointOffsetToUtf16, failedProvenance, isValidProvenance, mapInlineProvenance } from './provenance';
 
 describe('provenance contracts', () => {
 	it('converts feedback code-point offsets to UTF-16 slice offsets', () => {
@@ -28,5 +29,30 @@ describe('provenance contracts', () => {
 		};
 		expect(isValidProvenance(mapped, 3)).toBe(true);
 		expect(failedProvenance('normalization boundary is ambiguous')).toEqual({ status: 'failed', spans: [], failure: 'normalization boundary is ambiguous' });
+	});
+
+	it('maps prose around read-only links, wikilinks, autolinks, math, embeds, and standalone emoji with exact source boundaries', () => {
+		const cases = [
+			'🎉 Welcome to [docs](https://example.test).',
+			'See [[UDP|the other protocol]] for contrast.',
+			'Visit <https://example.org> and https://example.com/path_(v1) today.',
+			'Before ![[pic.png]] middle ![alt](img.png) after $x^2$.',
+			'Check ([link](https://example.test) inside) parens.',
+			'Use snake_case_name with `a*b*c` and **bold *italic* end**.',
+		];
+		for (const source of cases) {
+			const canonical = simplifyInline(source, { math: true });
+			const map = mapInlineProvenance(source, canonical, 0, { occurrence: 0, kind: 'paragraph' }, true);
+			expect(map.status).toBe('mapped');
+			expect(isValidProvenance(map, canonical.length)).toBe(true);
+			expect(map.spans.map((s) => canonical.slice(s.practiceStart, s.practiceEnd)).join('')).toBe(canonical);
+		}
+	});
+
+	it('rejects unsupported inline HTML into failedProvenance rather than guessing', () => {
+		const source = 'Hello <span>world</span>!';
+		const canonical = simplifyInline(source, { math: false });
+		const map = mapInlineProvenance(source, canonical, 0, { occurrence: 0, kind: 'paragraph' }, false);
+		expect(map.status).toBe('failed');
 	});
 });

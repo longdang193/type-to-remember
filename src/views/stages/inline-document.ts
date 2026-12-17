@@ -2,8 +2,8 @@ import type { ChunkPiece, CoarseSourceBlock, ExtractedChunk } from '../../core/c
 import { layoutLiteralLines } from '../../core/chunk/lines';
 import type { LiteralLayoutLine } from '../../core/chunk/lines';
 import { stripFrontmatter } from '../../core/extract/frontmatter';
-import { simplifyInline } from '../../core/extract/inline';
-import { failedProvenance, isValidProvenance } from '../../core/provenance';
+import { ESCAPABLE, extractReadonlyInlineGap, matchReadonlyInlineAt, simplifyInline, stripInlineComments } from '../../core/extract/inline';
+import { failedProvenance, findClosingEmphasis, isValidProvenance, mapInlineProvenance } from '../../core/provenance';
 import { buildBlockSentenceAnchors, segmentSentences } from '../../core/sentence-anchors';
 import type { SentenceAnchor, SentenceRenderedRange } from '../../core/sentence-anchors';
 import type { Chunk, CodeBlockMode, ProvenanceMap, ProvenanceSpan } from '../../core/types';
@@ -22,9 +22,9 @@ const TABLE_SEPARATOR = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const QUOTE_PREFIX = /^\s*(?:>\s?)+/;
 const CALLOUT_HEAD = /^\[![\w-]+\][+-]?/;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+const TASK_MARKER = /^\[[ xX/-]\]\s+/;
 const CONTINUATION = /^(?:\s{2,}|\t)\S/;
 const HARD_BREAK_GAP = /^ {2,}\r?\n[ \t]*$/;
-const INLINE_MATH = /\${1,2}(?=\S)([^$\n]*?\S)\${1,2}(?!\d)/g;
 
 export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -78,6 +78,7 @@ export interface InlineInputSegment {
 	/** 0-based source block occurrence when block ownership is known. */
 	blockOccurrence?: number;
 	slices: InlineTextSlice[];
+	leadingGap?: InlineExcludedGap;
 	trailingGap?: InlineExcludedGap;
 	hardBreakAfter?: boolean;
 }
@@ -140,7 +141,12 @@ export interface InlineHeadingBlock {
 	anchors: SentenceAnchor[];
 	markers?: InlineDocumentAnchor[];
 	reducedFidelity?: boolean;
+	readonlyOnly?: boolean;
 }
+
+export type InlinePrefixPart =
+	| { kind: 'text'; text: string }
+	| { kind: 'gap'; gap: InlineExcludedGap };
 
 export interface InlineParagraphBlock {
 	kind: 'paragraph';
@@ -152,13 +158,25 @@ export interface InlineParagraphBlock {
 	segments: InlineInputSegment[];
 	/** Practice text before the first projected segment, kept visible when a sentence jump slices a chunk. */
 	leadingText?: string;
+	/** Source-ordered text and read-only gap prefix parts when omitted leading text contains read-only gaps. */
+	leadingPrefixParts?: InlinePrefixPart[];
 	anchors: SentenceAnchor[];
 	markers?: InlineDocumentAnchor[];
 	reducedFidelity?: boolean;
+	readonlyOnly?: boolean;
+}
+
+export interface InlineListItemEntry {
+	key: string;
+	sourceStart: number;
+	sourceEnd: number;
+	rawBody: string;
+	segments: InlineInputSegment[];
 }
 
 export interface InlineListBlock extends Omit<InlineParagraphBlock, 'kind'> {
 	kind: 'list';
+	items?: InlineListItemEntry[];
 }
 
 export interface InlineReadonlyBlock {
@@ -280,7 +298,7 @@ function isStandaloneImageParagraph(raw: string): boolean {
  * Parse raw Markdown into ordered structural source blocks with UTF-16 offsets, keeping
  * frontmatter and comments hidden as in reading view.
  */
-export function parseSourceBlocks(markdown: string, notePath = ''): InlineSourceBlock[] {
+export function parseSourceBlocks(markdown: string, notePath = '', typeBlockMode = false): InlineSourceBlock[] {
 	const lines = splitLinesWithOffsets(markdown);
 	const blocks: InlineSourceBlock[] = [];
 	const comments: CommentState = { closer: null };
@@ -323,6 +341,7 @@ export function parseSourceBlocks(markdown: string, notePath = ''): InlineSource
 	};
 
 	let fence: { marker: string; language: string; start: number; lines: string[]; end: number } | null = null;
+	let typeBlockMarker: string | null = null;
 	let mathFence: { start: number; end: number } | null = null;
 
 	const closeFence = (): void => {
@@ -350,12 +369,25 @@ export function parseSourceBlocks(markdown: string, notePath = ''): InlineSource
 			else fence.lines.push(raw);
 			continue;
 		}
+		if (typeBlockMode && typeBlockMarker !== null) {
+			const close = new RegExp(`^\\s*${typeBlockMarker[0] === '`' ? '`' : '~'}{${typeBlockMarker.length},}\\s*$`);
+			if (close.test(raw)) {
+				flushBuffer();
+				typeBlockMarker = null;
+				lastWasList = false;
+				continue;
+			}
+		}
 
 		const openFence = FENCE_OPEN.exec(raw);
 		if (openFence?.[1] !== undefined) {
 			flushBuffer();
 			lastWasList = false;
-			fence = { marker: openFence[1], language: openFence[2] ?? '', start, lines: [], end };
+			if (typeBlockMode && (openFence[2] ?? '').toLowerCase() === 'ad-type') {
+				typeBlockMarker = openFence[1];
+			} else {
+				fence = { marker: openFence[1], language: openFence[2] ?? '', start, lines: [], end };
+			}
 			continue;
 		}
 
@@ -525,8 +557,8 @@ function delimiterStyle(delimiter: string): InlineCharStyle {
 }
 
 /**
- * Scan inline source formatting (emphasis, highlight, strike, link labels, autolinks)
- * using the same delimiter precedence as `mapInlineProvenance`.
+ * Scan inline source formatting (emphasis, highlight, strike) using the same delimiter
+ * precedence as `mapInlineProvenance`, skipping read-only inline tokens and keeping inline code literal.
  */
 export function scanInlineStyles(source: string, sourceOffset: number, inherited: InlineCharStyle = {}): StyledRange[] {
 	const ranges: StyledRange[] = [];
@@ -561,57 +593,52 @@ export function scanInlineStyles(source: string, sourceOffset: number, inherited
 	];
 
 	let cursor = 0;
-	let openDelimiter: string | null = null;
+	const openDelimiters: string[] = [];
 	while (cursor < source.length) {
 		const rest = source.slice(cursor);
-		const activeStyle = openDelimiter ? mergeStyle(inherited, delimiterStyle(openDelimiter)) : inherited;
-
-		const link = /^\[([^\]]*)\]\(([^)]*)\)/.exec(rest);
-		if (link) {
-			const label = link[1] ?? '';
-			const labelRanges = scanInlineStyles(label, sourceOffset + cursor + 1, mergeStyle(activeStyle, { link: true }));
-			for (const r of labelRanges) ranges.push(r);
-			cursor += link[0].length;
-			continue;
+		let activeStyle = inherited;
+		for (const delim of openDelimiters) {
+			activeStyle = mergeStyle(activeStyle, delimiterStyle(delim));
 		}
 
-		const auto = /^<(https?:\/\/[^>\s]+)>/.exec(rest);
-		if (auto) {
-			const url = auto[1] ?? '';
-			pushRange(cursor + 1, cursor + 1 + url.length, mergeStyle(activeStyle, { link: true }));
-			cursor += auto[0].length;
-			continue;
-		}
-
-		const mathMatch = /^\${1,2}(?=\S)([^$\n]*?\S)\${1,2}(?!\d)/.exec(rest);
-		if (mathMatch) {
-			cursor += mathMatch[0].length;
-			continue;
-		}
-
-		if (source[cursor] === '\\' && cursor + 1 < source.length) {
+		if (source[cursor] === '\\' && cursor + 1 < source.length && ESCAPABLE.includes(source[cursor + 1] ?? '')) {
 			pushRange(cursor, cursor + 2, activeStyle);
 			cursor += 2;
 			continue;
 		}
 
-		if (openDelimiter && rest.startsWith(openDelimiter)) {
-			cursor += openDelimiter.length;
-			openDelimiter = null;
+		if (source[cursor] === '`') {
+			const codeMatch = /^`([^`]+)`/.exec(rest);
+			if (codeMatch) {
+				pushRange(cursor + 1, cursor + 1 + (codeMatch[1] ?? '').length, activeStyle);
+				cursor += codeMatch[0].length;
+				continue;
+			}
+		}
+
+		const readonlyLen = matchReadonlyInlineAt(source, cursor, source.length, source, 0);
+		if (readonlyLen > 0) {
+			cursor += readonlyLen;
+			continue;
+		}
+
+		const activeClose = openDelimiters.at(-1);
+		if (activeClose && rest.startsWith(activeClose)) {
+			cursor += activeClose.length;
+			openDelimiters.pop();
 			continue;
 		}
 
 		let delimiter: string | null = null;
-		for (const [open, close] of delimiterPairs) {
+		for (const [open] of delimiterPairs) {
 			if (!rest.startsWith(open)) continue;
-			const closeAt = source.indexOf(close, cursor + open.length);
-			if (closeAt > cursor + open.length) {
+			if (findClosingEmphasis(source, cursor, source.length, open) > cursor + open.length) {
 				delimiter = open;
 				break;
 			}
 		}
 		if (delimiter) {
-			openDelimiter = delimiter;
+			openDelimiters.push(delimiter);
 			cursor += delimiter.length;
 			continue;
 		}
@@ -629,13 +656,6 @@ function styleAt(ranges: readonly StyledRange[], offset: number): InlineCharStyl
 		if (offset >= r.start && offset < r.end) return r.style;
 	}
 	return {};
-}
-
-function extractInlineMathGap(rawGap: string): string | null {
-	// Ignore URL tail if the previous span was a Markdown link label before `](url)`.
-	const cleaned = rawGap.replace(/^\]\([^)]*\)/, '');
-	const matches = [...cleaned.matchAll(INLINE_MATH)].map((m) => m[0]);
-	return matches.length > 0 ? matches.join(' ') : null;
 }
 
 interface LineLocation {
@@ -936,11 +956,194 @@ function ensureSegments(block: InlineSourceBlock): InlineInputSegment[] {
 	return block.segments;
 }
 
+function recoverListItemProvenance(
+	rawMarkdown: string,
+	sourceBlock: CoarseSourceBlock,
+	canonicalText: string,
+): ProvenanceMap {
+	if (sourceBlock.kind !== 'list-item') {
+		return failedProvenance('Not a list item');
+	}
+	const rawItem = rawMarkdown.slice(sourceBlock.sourceStart, sourceBlock.sourceEnd);
+	if (rawItem.includes('\n') || rawItem.includes('\r')) {
+		return failedProvenance('List continuation mapping is unsupported');
+	}
+	const match = LIST_ITEM.exec(rawItem);
+	if (!match) {
+		return failedProvenance('List item marker could not be parsed');
+	}
+	const rawAfterMarker = match[3] ?? '';
+	const rawBody = rawAfterMarker.replace(TASK_MARKER, '');
+	if (rawBody === '') {
+		return failedProvenance('List item has no body');
+	}
+	const bodyStart = sourceBlock.sourceStart + (rawItem.length - rawBody.length);
+	return mapInlineProvenance(rawBody, canonicalText, bodyStart, { occurrence: sourceBlock.occurrence, kind: 'list-item' }, false);
+}
+
+function blockContentRange(block: InlineHeadingBlock | InlineParagraphBlock): { contentStart: number; contentEnd: number } {
+	if (block.kind === 'heading') {
+		const headingMatch = HEADING.exec(block.rawMarkdown);
+		const content = headingMatch?.[2] ?? '';
+		const contentStart = headingMatch ? block.sourceStart + block.rawMarkdown.indexOf(content) : block.sourceStart;
+		return { contentStart, contentEnd: contentStart + content.length };
+	}
+	return { contentStart: block.sourceStart, contentEnd: block.sourceEnd };
+}
+
+interface ParsedListItemRange {
+	sourceStart: number;
+	sourceEnd: number;
+	bodyStart: number;
+	rawBody: string;
+}
+
+function parseListItemRanges(rawMarkdown: string, blockStart: number): ParsedListItemRange[] {
+	const rawLines = rawMarkdown.replace(/\r\n?/g, '\n').split('\n');
+	const items: ParsedListItemRange[] = [];
+	let cursor = 0;
+	for (const raw of rawLines) {
+		const lineStart = blockStart + cursor;
+		const lineEnd = lineStart + raw.length;
+		cursor += raw.length;
+		if (rawMarkdown[cursor] === '\r' && rawMarkdown[cursor + 1] === '\n') cursor += 2;
+		else if (rawMarkdown[cursor] === '\r' || rawMarkdown[cursor] === '\n') cursor++;
+
+		const itemMatch = LIST_ITEM.exec(raw);
+		if (itemMatch) {
+			const rawAfterMarker = itemMatch[3] ?? '';
+			const bodyStart = lineStart + (raw.length - rawAfterMarker.length);
+			items.push({
+				sourceStart: lineStart,
+				sourceEnd: lineEnd,
+				bodyStart,
+				rawBody: rawAfterMarker,
+			});
+		} else if (items.length > 0 && CONTINUATION.test(raw)) {
+			const prev = items[items.length - 1]!;
+			prev.sourceEnd = lineEnd;
+			prev.rawBody += `\n${raw.trim()}`;
+		}
+	}
+	return items;
+}
+
+function splitPrefixWithGaps(prefixMarkdown: string, notePath: string): InlinePrefixPart[] | undefined {
+	const cleaned = stripInlineComments(prefixMarkdown);
+	const parts: InlinePrefixPart[] = [];
+	let hasGap = false;
+	let textStart = 0;
+	let cursor = 0;
+
+	const flushText = (end: number, spaceBeforeGap: boolean): void => {
+		if (end <= textStart) return;
+		const rawChunk = cleaned.slice(textStart, end);
+		const simplified = simplifyInline(rawChunk, { math: false });
+		if (simplified === '') return;
+		const needsTrailingSpace = spaceBeforeGap && /\s$/.test(rawChunk) && !/\s$/.test(simplified);
+		const text = needsTrailingSpace ? `${simplified} ` : simplified;
+		const prev = parts.at(-1);
+		if (prev?.kind === 'text') prev.text += text;
+		else parts.push({ kind: 'text', text });
+	};
+
+	while (cursor < cleaned.length) {
+		if (cleaned[cursor] === '\\' && cursor + 1 < cleaned.length && ESCAPABLE.includes(cleaned[cursor + 1] ?? '')) {
+			cursor += 2;
+			continue;
+		}
+		if (cleaned[cursor] === '`') {
+			const closeAt = cleaned.indexOf('`', cursor + 1);
+			if (closeAt > cursor + 1) {
+				cursor = closeAt + 1;
+				continue;
+			}
+		}
+		const len = matchReadonlyInlineAt(cleaned, cursor, cleaned.length, cleaned, 0);
+		if (len > 0) {
+			hasGap = true;
+			flushText(cursor, true);
+			const rawToken = cleaned.slice(cursor, cursor + len);
+			const prev = parts.at(-1);
+			if (prev?.kind === 'gap' && cleaned.slice(textStart, cursor).trim() === '') {
+				prev.gap.rawMarkdown = `${prev.gap.rawMarkdown} ${rawToken}`;
+			} else {
+				parts.push({ kind: 'gap', gap: { kind: 'gap', rawMarkdown: rawToken, notePath } });
+			}
+			cursor += len;
+			textStart = cursor;
+			continue;
+		}
+		const cp = cleaned.codePointAt(cursor) ?? 0;
+		cursor += String.fromCodePoint(cp).length;
+	}
+	flushText(cleaned.length, false);
+	return hasGap && parts.length > 0 ? parts : undefined;
+}
+
+function attachSourceGaps(
+	segments: readonly InlineInputSegment[],
+	rawMarkdown: string,
+	notePath: string,
+	contentStart: number,
+	contentEnd: number,
+	hasLeadingPrefix: boolean,
+): void {
+	if (segments.length === 0) return;
+
+	const firstBound = (seg: InlineInputSegment): number | undefined =>
+		seg.slices.find((s) => !s.synthetic && !s.coarseOnly && s.sourceStart !== undefined)?.sourceStart;
+	const lastBound = (seg: InlineInputSegment): number | undefined => {
+		for (let i = seg.slices.length - 1; i >= 0; i--) {
+			const s = seg.slices[i]!;
+			if (!s.synthetic && !s.coarseOnly && s.sourceEnd !== undefined) return s.sourceEnd;
+		}
+		return undefined;
+	};
+
+	const firstSeg = segments[0]!;
+	if (!hasLeadingPrefix && !firstSeg.leadingGap) {
+		const firstStart = firstBound(firstSeg);
+		if (firstStart !== undefined && firstStart > contentStart) {
+			const gap = extractReadonlyInlineGap(rawMarkdown.slice(contentStart, firstStart), rawMarkdown, contentStart);
+			if (gap !== null) firstSeg.leadingGap = { kind: 'gap', rawMarkdown: gap, notePath };
+		}
+	}
+
+	for (let i = 0; i + 1 < segments.length; i++) {
+		const prevSeg = segments[i]!;
+		const currSeg = segments[i + 1]!;
+		if (prevSeg.trailingGap || currSeg.leadingGap) continue;
+		const prevEnd = lastBound(prevSeg);
+		const currStart = firstBound(currSeg);
+		if (prevEnd === undefined || currStart === undefined || prevEnd >= currStart) continue;
+		const gap = extractReadonlyInlineGap(rawMarkdown.slice(prevEnd, currStart), rawMarkdown, prevEnd);
+		if (gap === null) continue;
+		if (prevSeg.hardBreakAfter) {
+			currSeg.leadingGap = { kind: 'gap', rawMarkdown: gap, notePath };
+		} else {
+			prevSeg.trailingGap = { kind: 'gap', rawMarkdown: gap, notePath };
+		}
+	}
+
+	const lastSeg = segments[segments.length - 1]!;
+	if (!lastSeg.trailingGap) {
+		const lastEnd = lastBound(lastSeg);
+		if (lastEnd !== undefined && lastEnd < contentEnd) {
+			const tailRaw = rawMarkdown.slice(lastEnd, contentEnd);
+			if (simplifyInline(tailRaw, { math: false }) === '') {
+				const gap = extractReadonlyInlineGap(tailRaw, rawMarkdown, lastEnd);
+				if (gap !== null) lastSeg.trailingGap = { kind: 'gap', rawMarkdown: gap, notePath };
+			}
+		}
+	}
+}
+
 function leadingPracticeText(block: InlineParagraphBlock): string | undefined {
 	const first = block.segments
 		.flatMap((segment) => segment.slices)
 		.find((slice) => !slice.synthetic && slice.sourceStart !== undefined);
-	if (!first?.sourceStart || first.sourceStart <= block.sourceStart) return undefined;
+	if (first?.sourceStart === undefined || first.sourceStart <= block.sourceStart) return undefined;
 	const sourceEnd = Math.min(first.sourceStart, block.sourceEnd);
 	const prefix = simplifyInline(block.rawMarkdown.slice(0, sourceEnd - block.sourceStart), { math: false });
 	return prefix === '' ? undefined : prefix;
@@ -999,7 +1202,10 @@ export function buildInlineDocument(
 			return { status: 'fallback', reason: 'Source Markdown is unavailable for inline rendering' };
 		}
 
-		const blocks = parseSourceBlocks(rawMarkdown, group.notePath);
+		const typeBlockMode = group.chunks.some(({ chunk }) =>
+			((chunk as ExtractedChunk).pieces ?? []).some((piece) => piece.sourceBlock?.language?.toLowerCase() === 'ad-type'),
+		);
+		const blocks = parseSourceBlocks(rawMarkdown, group.notePath, typeBlockMode);
 		const blockStyles = new Map<string, StyledRange[]>();
 		const getStyles = (block: InlineSourceBlock): StyledRange[] => {
 			if (block.kind !== 'heading' && block.kind !== 'paragraph' && block.kind !== 'list') return [];
@@ -1130,13 +1336,25 @@ export function buildInlineDocument(
 					const relPieceStart = Math.max(0, bodyStart - piece.chunkStart);
 					const relPieceEnd = Math.max(relPieceStart, bodyEnd - piece.chunkStart);
 
+					let effectiveProvenance = piece.provenance;
+					if (
+						effectiveProvenance.status !== 'mapped' &&
+						!entry.useSpanTarget &&
+						piece.sourceBlock?.kind === 'list-item' &&
+						piece.splitCount === 1 &&
+						!piece.focusedPrefixText
+					) {
+						const recovered = recoverListItemProvenance(rawMarkdown, piece.sourceBlock, piece.text);
+						if (recovered.status === 'mapped') effectiveProvenance = recovered;
+					}
+
 					// Determine whether Tier 1 precise provenance applies to this piece slice.
 					const canUseFine =
 						bodyEnd > bodyStart &&
-						hasExactSpanCoverage(piece.provenance, piece.text.length, relPieceStart, relPieceEnd) &&
+						hasExactSpanCoverage(effectiveProvenance, piece.text.length, relPieceStart, relPieceEnd) &&
 						(() => {
 							if (entry.useSpanTarget) {
-								return piece.provenance.spans
+								return effectiveProvenance.spans
 									.filter((s) => !s.synthetic && s.practiceEnd > relPieceStart && s.practiceStart < relPieceEnd)
 									.every((s) => findTargetBlockBySpan(blocks, s) !== null);
 							}
@@ -1144,13 +1362,14 @@ export function buildInlineDocument(
 						})();
 
 					if (canUseFine) {
-						const overlapping = piece.provenance.spans.filter(
+						const overlapping = effectiveProvenance.spans.filter(
 							(s) => s.practiceEnd > relPieceStart && s.practiceStart < relPieceEnd,
 						);
 						let currentSeg: InlineInputSegment | null = null;
 						let currentBlock: InlineSourceBlock | null = null;
 						let currentBlockOccurrence: number | undefined;
 						let prevNonSyntheticSpan: ProvenanceSpan | null = null;
+						let pendingLeadingGap: InlineExcludedGap | undefined;
 
 						const finalizeSeg = (): void => {
 							if (currentSeg && currentBlock) {
@@ -1187,10 +1406,14 @@ export function buildInlineDocument(
 
 							if (!span.synthetic && prevNonSyntheticSpan && currentBlock === targetBlock && prevNonSyntheticSpan.sourceEnd < span.sourceStart) {
 								const gapRaw = rawMarkdown.slice(prevNonSyntheticSpan.sourceEnd, span.sourceStart);
-								const mathExpr = extractInlineMathGap(gapRaw);
-								if (mathExpr !== null && currentSeg) {
-									currentSeg.trailingGap = { kind: 'gap', rawMarkdown: mathExpr, notePath: group.notePath };
-									finalizeSeg();
+								const gapExpr = extractReadonlyInlineGap(gapRaw, rawMarkdown, prevNonSyntheticSpan.sourceEnd);
+								if (gapExpr !== null) {
+									if (currentSeg) {
+										currentSeg.trailingGap = { kind: 'gap', rawMarkdown: gapExpr, notePath: group.notePath };
+										finalizeSeg();
+									} else {
+										pendingLeadingGap = { kind: 'gap', rawMarkdown: gapExpr, notePath: group.notePath };
+									}
 								}
 							}
 
@@ -1201,6 +1424,7 @@ export function buildInlineDocument(
 								currentBlockOccurrence !== undefined &&
 								span.block.occurrence !== currentBlockOccurrence;
 							if (currentBlock !== targetBlock || splitsListItem) {
+								pendingLeadingGap = undefined;
 								finalizeSeg();
 								currentBlock = targetBlock;
 							}
@@ -1216,7 +1440,9 @@ export function buildInlineDocument(
 									pieceId: entry.useSpanTarget ? undefined : piece.pieceId,
 									blockOccurrence: span.synthetic ? (currentBlockOccurrence ?? piece.sourceBlock?.occurrence) : span.block.occurrence,
 									slices: [],
+									...(pendingLeadingGap ? { leadingGap: pendingLeadingGap } : {}),
 								};
+								pendingLeadingGap = undefined;
 							}
 
 							const styles = span.synthetic ? [] : getStyles(targetBlock);
@@ -1502,12 +1728,45 @@ export function buildInlineDocument(
 			}
 		}
 
-		// Finalize anchors & markers on mapped source blocks.
+		// Finalize anchors, read-only gaps, and markers on mapped source blocks.
 		for (const block of blocks) {
+			if (typeBlockMode && (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'list') && block.segments.length === 0) {
+				block.readonlyOnly = true;
+			}
+			if (block.kind === 'paragraph' && block.segments.length === 0) {
+				if (simplifyInline(block.rawMarkdown, { math: false }) === '') block.readonlyOnly = true;
+			}
+			if (block.kind === 'heading' && block.segments.length === 0) {
+				const { contentStart, contentEnd } = blockContentRange(block);
+				if (simplifyInline(rawMarkdown.slice(contentStart, contentEnd), { math: false }) === '') block.readonlyOnly = true;
+			}
+			if (block.kind === 'list' && block.segments.length === 0) {
+				const itemRanges = parseListItemRanges(block.rawMarkdown, block.sourceStart);
+				if (
+					itemRanges.length > 0 &&
+					itemRanges.every((it) => simplifyInline(it.rawBody.replace(TASK_MARKER, ''), { math: false }) === '')
+				) {
+					block.readonlyOnly = true;
+				}
+			}
 			if (block.kind === 'paragraph' && block.segments.length > 0) {
 				block.leadingText ??= leadingPracticeText(block);
+				if (!block.reducedFidelity && block.leadingText) {
+					const firstSlice = block.segments
+						.flatMap((s) => s.slices)
+						.find((s) => !s.synthetic && !s.coarseOnly && s.sourceStart !== undefined);
+					if (firstSlice?.sourceStart !== undefined && firstSlice.sourceStart > block.sourceStart) {
+						const prefixRaw = rawMarkdown.slice(block.sourceStart, Math.min(firstSlice.sourceStart, block.sourceEnd));
+						block.leadingPrefixParts = splitPrefixWithGaps(prefixRaw, block.notePath);
+					}
+				}
 			}
 			if ((block.kind === 'heading' || block.kind === 'paragraph') && block.segments.length > 0) {
+				if (!block.reducedFidelity) {
+					const { contentStart, contentEnd } = blockContentRange(block);
+					const hasLeadingPrefix = block.kind === 'paragraph' && Boolean(block.leadingText || block.leadingPrefixParts);
+					attachSourceGaps(block.segments, rawMarkdown, block.notePath, contentStart, contentEnd, hasLeadingPrefix);
+				}
 				const anchorSegments: Array<{
 					key: string;
 					lineId: string;
@@ -1567,7 +1826,41 @@ export function buildInlineDocument(
 				}));
 				continue;
 			}
-			if ((block.kind === 'list' || (block.kind !== 'heading' && block.kind !== 'paragraph')) && block.segments && block.segments.length > 0) {
+			if ((block.kind === 'list' || (block.kind !== 'heading' && block.kind !== 'paragraph' && block.kind !== 'math')) && block.segments && block.segments.length > 0) {
+				if (block.kind === 'list' && !block.reducedFidelity) {
+					const itemRanges = parseListItemRanges(block.rawMarkdown, block.sourceStart);
+					if (itemRanges.length > 0) {
+						const itemSegGroups = new Map<number, InlineInputSegment[]>();
+						for (const seg of block.segments) {
+							const segStart = seg.slices.find((s) => !s.synthetic && !s.coarseOnly && s.sourceStart !== undefined)?.sourceStart;
+							const idx = segStart !== undefined
+								? itemRanges.findIndex((it) => segStart >= it.sourceStart && segStart <= it.sourceEnd)
+								: -1;
+							if (idx >= 0) {
+								const list = itemSegGroups.get(idx) ?? [];
+								list.push(seg);
+								itemSegGroups.set(idx, list);
+							}
+						}
+						for (const [idx, segs] of itemSegGroups) {
+							const itemRange = itemRanges[idx];
+							if (!itemRange) continue;
+							const bodyWithoutTask = itemRange.rawBody.replace(TASK_MARKER, '');
+							const bodyStart = itemRange.bodyStart + (itemRange.rawBody.length - bodyWithoutTask.length);
+							attachSourceGaps(segs, rawMarkdown, block.notePath, bodyStart, itemRange.sourceEnd, false);
+						}
+						const matchedSegCount = [...itemSegGroups.values()].reduce((sum, list) => sum + list.length, 0);
+						if (matchedSegCount === block.segments.length) {
+							block.items = itemRanges.map((itemRange, idx) => ({
+								key: `${block.key}:item:${idx}`,
+								sourceStart: itemRange.sourceStart,
+								sourceEnd: itemRange.sourceEnd,
+								rawBody: itemRange.rawBody,
+								segments: itemSegGroups.get(idx) ?? [],
+							}));
+						}
+					}
+				}
 				if (block.kind === 'code' && block.codeMode === 'exact') {
 					const codePieces = exactCodePiecesByBlockKey.get(block.key) ?? [];
 					const combinedRawCode = block.codeBody ?? codePieces.map((p) => p.text).join('\n');

@@ -70,6 +70,7 @@ class FakeBarElement {
 	}
 
 	click(): void {
+		if (this.disabled) return;
 		for (const listener of this.listeners.get('click') ?? []) listener();
 	}
 
@@ -147,5 +148,29 @@ describe('SessionBar', () => {
 		expect(findButtonByText(host, 'Copy')).toBeUndefined();
 		expect(findButtonByText(host, 'Fade')).toBeUndefined();
 		expect(findButtonByText(host, 'Hint')).toBeUndefined();
+	});
+
+	it('shows Type Block as the active Include mode and disables other Include chips without changing their saved values', () => {
+		const host = new FakeBarElement('div');
+		const onChange = vi.fn();
+		const bar = new SessionBar(host as unknown as HTMLElement, { onChange });
+		bar.update({ ...DEFAULT_SETTINGS, includeTypeBlocks: true, typeHeadings: true, includeLists: true, includeCodeBlocks: true }, true);
+
+		const typeBlock = findButtonByText(host, 'Type Block');
+		const headings = findButtonByText(host, 'Headings');
+		const lists = findButtonByText(host, 'Lists');
+		const code = findButtonByText(host, 'Code');
+		expect(typeBlock?.getAttribute('aria-pressed')).toBe('true');
+		expect(typeBlock?.disabled).toBe(false);
+		for (const chip of [headings, lists, code]) {
+			expect(chip?.getAttribute('aria-pressed')).toBe('false');
+			expect(chip?.disabled).toBe(true);
+			chip?.click();
+		}
+		expect(onChange).not.toHaveBeenCalled();
+
+		bar.update({ ...DEFAULT_SETTINGS, includeTypeBlocks: false, typeHeadings: true, includeLists: true, includeCodeBlocks: true }, true);
+		expect(findButtonByText(host, 'Lists')?.getAttribute('aria-pressed')).toBe('true');
+		expect(findButtonByText(host, 'Lists')?.disabled).toBe(false);
 	});
 });

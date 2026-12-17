@@ -30,7 +30,7 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 		try {
 			await this.store.update({ [key]: next });
 			// Rows that appear or disappear depending on another setting need re-evaluating.
-			if (key === 'lineLayout' || key === 'includeCodeBlocks' || key === 'typingStyle') this.refreshDomState();
+			if (key === 'lineLayout' || key === 'includeCodeBlocks' || key === 'typingStyle' || key === 'includeTypeBlocks') this.refreshDomState();
 		} catch (error) {
 			console.error('[type-to-remember] could not save settings', error);
 		}
@@ -82,14 +82,15 @@ export class TypeToRememberSettingTab extends PluginSettingTab {
 				type: 'group',
 				heading: 'Content',
 				items: [
-					{ name: 'Type headings', desc: 'Type each section heading as the first line of its chunk.', control: { type: 'toggle', key: 'typeHeadings' } },
-					{ name: 'Include lists', control: { type: 'toggle', key: 'includeLists' } },
-					{ name: 'Keep list markers', desc: 'Type the "-" or "1." in front of list items.', control: { type: 'toggle', key: 'listMarkers' } },
-					{ name: 'Include quotes', control: { type: 'toggle', key: 'includeQuotes' } },
-					{ name: 'Include callouts', control: { type: 'toggle', key: 'includeCallouts' } },
-					{ name: 'Include tables', desc: 'Each row is typed as "cell, cell, cell".', control: { type: 'toggle', key: 'includeTables' } },
-					{ name: 'Include maths', control: { type: 'toggle', key: 'includeMath' } },
-					{ name: 'Include code blocks', control: { type: 'toggle', key: 'includeCodeBlocks' } },
+					{ name: 'Type headings', desc: 'Type each section heading as the first line of its chunk.', control: { type: 'toggle', key: 'typeHeadings', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Include lists', control: { type: 'toggle', key: 'includeLists', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Keep list markers', desc: 'Type the "-" or "1." in front of list items.', control: { type: 'toggle', key: 'listMarkers', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Include quotes', control: { type: 'toggle', key: 'includeQuotes', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Include callouts', control: { type: 'toggle', key: 'includeCallouts', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Include tables', desc: 'Each row is typed as "cell, cell, cell".', control: { type: 'toggle', key: 'includeTables', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Include maths', desc: 'Maths remains read-only in Inline and Type Block practice.', control: { type: 'toggle', key: 'includeMath', disabled: () => true } },
+					{ name: 'Include code blocks', control: { type: 'toggle', key: 'includeCodeBlocks', disabled: () => this.store.get().includeTypeBlocks } },
+					{ name: 'Type Block', desc: 'Practise only prose inside ad-type fenced blocks. Other content stays visible as context.', control: { type: 'toggle', key: 'includeTypeBlocks' } },
 					{
 						name: 'Code block style',
 						desc: 'Type code exactly as written, or type only its comments.',

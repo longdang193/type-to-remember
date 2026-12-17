@@ -128,7 +128,7 @@ export function fingerprintMarkdown(markdown: string): string {
 
 /** Fixed-order encoding makes equivalent extraction and matching rules share one compatibility key. */
 export function checkpointConfigKey(config: CheckpointConfig): string {
-	return JSON.stringify([
+	const key: unknown[] = [
 		config.pipelineKey,
 		config.level,
 		config.preset,
@@ -144,7 +144,11 @@ export function checkpointConfigKey(config: CheckpointConfig): string {
 		config.matching.punctuationStrict,
 		config.matching.backspace,
 		config.matching.stopOnError,
-	]);
+	];
+	// Keep legacy non-Type-Block keys stable; the new eligibility affects only
+	// attempts that explicitly select Type Blocks.
+	if (config.extraction.typeBlock === true) key.push('ad-type-v1');
+	return JSON.stringify(key);
 }
 
 export function checkpointIsCompatible(

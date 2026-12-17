@@ -9,6 +9,7 @@ export const DEFAULT_EXTRACT_OPTIONS: ExtractOptions = {
 	tables: false,
 	math: false,
 	codeBlocks: 'skip',
+	typeBlock: false,
 };
 
 export const DEFAULT_CHUNK_LIMITS: ChunkLimits = {

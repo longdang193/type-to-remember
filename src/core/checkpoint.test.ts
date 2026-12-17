@@ -72,6 +72,15 @@ describe('attempt checkpoints', () => {
 		expect(checkpointIsCompatible(decoded as AttemptCheckpoint, '# Exact\r\ntext', { ...config, matching: { ...config.matching, caseSensitive: true } })).toBe(false);
 	});
 
+	it('invalidates checkpoints when effective Type Block eligibility changes', () => {
+		const saved = checkpoint();
+		saved.config = { ...config, extraction: { ...config.extraction, typeBlock: true } };
+		saved.configKey = checkpointConfigKey(saved.config);
+		const typeBlockConfig = { ...config, extraction: { ...config.extraction, typeBlock: true } };
+		expect(checkpointIsCompatible(saved, '# Exact\r\ntext', typeBlockConfig)).toBe(true);
+		expect(checkpointIsCompatible(saved, '# Exact\r\ntext', config)).toBe(false);
+	});
+
 	it('restores partial character states and all aggregates without replay or offline time', () => {
 		const restored = restoreCheckpointState(checkpoint());
 		expect(restored.characters.map(({ states }) => states)).toEqual([

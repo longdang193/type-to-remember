@@ -1228,7 +1228,8 @@ describe('Source-aware Inline Copy document and review', () => {
 		const p1 = docEl?.querySelector('.ttr-doc-paragraph');
 		const p1Chars = p1?.querySelectorAll('.ttr-char') ?? [];
 		expect(p1Chars.some((c) => c.classList.contains('ttr-style-em'))).toBe(true);
-		expect(p1Chars.some((c) => c.classList.contains('ttr-style-link'))).toBe(true);
+		expect(p1Chars.some((c) => c.classList.contains('ttr-style-link'))).toBe(false);
+		expect(mockState.renderMarkdownCalls.some((call) => call.markdown.includes('[link](https://example.test)') && call.sourcePath === 'folder/source.md')).toBe(true);
 
 		// Component lifecycle unloads when the view closes.
 		expect(mockState.loadedComponents).toBeGreaterThan(0);
@@ -1387,7 +1388,7 @@ describe('Source-aware Inline sentence practice markers', () => {
 	});
 
 	it('places the focused caret at a mid-paragraph sentence after reflow and retains surrounding structure', async () => {
-		const targetSentence = 'See the other protocol for contrast.';
+		const targetSentence = 'See for contrast.';
 		const paragraph = 'TEST is a **connection-oriented** protocol. It uses a three-way handshake: SYN, SYN-ACK, then ACK, so both sides agree on initial sequence numbers before any data flows. See [[UDP|the other protocol]] for contrast.';
 		const markdown = [
 			'# Networking',
@@ -1771,6 +1772,43 @@ describe('Source-aware Inline sentence practice markers', () => {
 	});
 });
 
+describe('exclusive Type Block practice', () => {
+	it('shows the specific non-blocking empty message when no Type Block exists', async () => {
+		const { root } = await setupView({
+			markdown: 'This ordinary note has no selected learning block.',
+			settings: { includeTypeBlocks: true },
+		});
+		const message = root.querySelector('.ttr-message');
+		expect(message?.querySelector('h3')?.textContent).toBe('No Type Blocks found in this note.');
+		expect(message?.querySelector('p')?.textContent).toBe('Disable Type Block to practise normal document content.');
+		expect(root.querySelectorAll('button').some((button) => button.textContent === 'Type Block')).toBe(true);
+		expect(root.querySelector('input')).toBeNull();
+	});
+
+	it('keeps a short nonempty Type Block eligible below the ordinary whole-note minimum', async () => {
+		const { view, root } = await setupView({
+			markdown: 'Ordinary context stays excluded.\n\n```ad-type\nOne short sentence.\n```',
+			settings: {
+				includeTypeBlocks: true,
+				minNoteWords: 20,
+				includeCodeBlocks: true,
+				includeLists: false,
+			},
+		});
+		expect(root.querySelector('.ttr-message')).toBeNull();
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe('One short sentence.');
+		const doc = root.querySelector('.ttr-inline-doc');
+		expect(doc?.querySelectorAll('.ttr-doc-code')).toHaveLength(0);
+		expect(doc?.querySelectorAll('.ttr-doc-paragraph').some((paragraph) =>
+			paragraph.querySelectorAll('.ttr-char').map((character) => character.textContent).join('') === 'One short sentence.',
+		)).toBe(true);
+		expect(doc?.querySelectorAll('.ttr-doc-readonly').some((block) =>
+			block.textContent.includes('Ordinary context stays excluded.') && block.querySelectorAll('.ttr-char').length === 0,
+		)).toBe(true);
+		expect(root.querySelector('.ttr-results')).toBeNull();
+	});
+});
+
 describe('Exact-code keyboard controls', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
@@ -1918,6 +1956,121 @@ describe('focused sentence attempts', () => {
 		expect(root.querySelector('input')).toBe(input);
 		expect((view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } })
 			.documentProgress.ranges).toContainEqual(expect.objectContaining({ typed: 'Sentence four.', completed: true }));
+	});
+
+	it('keeps an unfinished active sentence focused until every character is entered', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		typeChars(getActiveSession(view), 'Second sentence.');
+		root.querySelectorAll('.ttr-sentence-btn')[0]?.click();
+		const state = view as unknown as { documentProgress: { activeSentenceId: string | null; ranges: Array<{ typed: string; completed: boolean }> } };
+		expect(state.documentProgress.activeSentenceId).toBe(root.querySelectorAll('.ttr-sentence-btn')[0]?.dataset.sentenceAnchorId);
+		const input = root.querySelector('input')!;
+		input.value = 'F';
+		input.dispatch('input');
+
+		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(root.querySelector('.ttr-results')).toBeNull();
+		expect(state.documentProgress.ranges).not.toContainEqual(expect.objectContaining({ typed: 'F', completed: true }));
+
+		input.value = 'First sentence.';
+		input.dispatch('input');
+		expect(root.querySelector('input')).toBe(input);
+		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Third sentence\./);
+	});
+
+	it('does not complete or skip a focused sentence after one character', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'S';
+		input.dispatch('input');
+
+		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Second sentence\./);
+		expect(root.querySelector('.ttr-results')).toBeNull();
+		root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+		const ranges = (view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } }).documentProgress.ranges;
+		expect(ranges).toContainEqual(expect.objectContaining({ typed: 'S', completed: false }));
+	});
+
+	it.each([
+		{ stopOnError: true, completed: false },
+		{ stopOnError: false, completed: true },
+	])('checks each expected character before completing a focused sentence (stopOnError=$stopOnError)', async ({ stopOnError, completed }) => {
+		const { root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, stopOnError },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'Xecond sentence.';
+		input.dispatch('input');
+
+		expect(root.querySelectorAll('.ttr-sentence-btn')[1]?.disabled).toBe(completed);
+		expect(root.querySelector('.ttr-results')).toBeNull();
+	});
+
+	it('restores overlapping sentence edits and allows backspace without losing completed neighbors', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence. Fourth sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		typeChars(getActiveSession(view), 'First sentence. ');
+		root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'Second';
+		input.dispatch('input');
+		input.dispatch('keydown', { key: 'Backspace' });
+		input.value = 'Secon';
+		input.dispatch('input');
+		root.querySelectorAll('.ttr-sentence-btn')[3]?.click();
+
+		const progress = (view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } }).documentProgress;
+		expect(progress.ranges).toContainEqual(expect.objectContaining({ typed: 'First sentence.', completed: true }));
+		expect(progress.ranges).toContainEqual(expect.objectContaining({ typed: 'Secon', completed: false }));
+		expect(root.querySelectorAll('.ttr-sentence-btn')[0]?.disabled).toBe(true);
+	});
+
+	it('keeps Unicode feedback aligned to expected source character widths', async () => {
+		const { view, root } = await setupView({
+			markdown: '😀 alpha. Next sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[0]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'x';
+		input.dispatch('input');
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+
+		const surface = (view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
+		const states = surface[0]?.lines.flatMap((line) => line.charStates) ?? [];
+		expect(states[0]).toBe('wrong');
+		expect(states[1]).toBe('pending');
+	});
+
+	it('restores auto-consumed punctuation with neutral document feedback after navigation', async () => {
+		const { view, root } = await setupView({
+			markdown: 'Alpha, beta continues. Next sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, punctuationStrict: false },
+		});
+		const input = root.querySelector('input')!;
+		input.value = 'Alpha b';
+		input.dispatch('input');
+		const markers = root.querySelectorAll('.ttr-sentence-btn');
+		markers[1]?.click();
+		markers[0]?.click();
+
+		const surface = (view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
+		const states = surface[0]?.lines.flatMap((line) => line.charStates) ?? [];
+		expect(states[5]).toBe('pending');
+		expect(states.slice(0, 5).every((state) => state === 'correct')).toBe(true);
 	});
 
 	it('updates canonical character feedback and clears it after backspace in a marker-selected sentence', async () => {
@@ -2318,6 +2471,28 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		vi.unstubAllGlobals();
 	});
 
+	it('keeps auto-consumed punctuation neutral after checkpoint resume', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'Alpha, beta continues. Next sentence.' },
+			settings: { punctuationStrict: false },
+		});
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha b';
+		input.dispatch('input');
+		h.root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		h.root.querySelectorAll('.ttr-sentence-btn')[0]?.click();
+		await h.view.onClose();
+
+		const reopened = await h.openView();
+		const surface = (reopened.view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
+		const states = surface[0]?.lines.flatMap((line) => line.charStates) ?? [];
+		expect(states[5]).toBe('pending');
+		expect(states.slice(0, 5).every((state) => state === 'correct')).toBe(true);
+		findButton(reopened.root, 'Resume')!.click();
+		expect(getActiveSession(reopened.view).snapshot().phase).toBe('typing');
+		await reopened.view.onClose();
+	});
+
 	it('coalesces boundary writes, bounds continuous typing saves, and resumes full state without replay or offline time', async () => {
 		const h = await setupCheckpointHarness({
 			markdownByPath: {
@@ -2380,6 +2555,15 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		const startOverBtn = findButton(reopened.root, 'Start over');
 		expect(resumeBtn).toBeDefined();
 		expect(startOverBtn).toBeDefined();
+		const resumedViewState = reopened.view as unknown as { documentProgress: { activeSentenceId: string | null } };
+		const activeSentenceId = resumedViewState.documentProgress.activeSentenceId;
+		const resumeInput = reopened.root.querySelector('input')!;
+		resumeInput.dispatch('keydown', { key: 'Tab' });
+		resumeInput.value = 'unrequested input';
+		resumeInput.dispatch('input');
+		expect(resumedSession.snapshot().phase).toBe('paused');
+		expect(resumedSession.snapshot().typed).toBe('Alpxa bravo. Cha');
+		expect(resumedViewState.documentProgress.activeSentenceId).toBe(activeSentenceId);
 
 		// Resume, finish remaining text, and verify finalized summary keeps original attemptId and removes checkpoint.
 		resumeBtn!.click();

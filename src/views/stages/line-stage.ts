@@ -832,7 +832,9 @@ export class LineStage implements Stage {
 						roEl = this.createReadonlyBlock(host, block, state.component, allowFallback);
 						state.readonlyBlocks.set(block.key, roEl);
 					}
-					if (block.kind === 'paragraph' || (block.kind === 'list' && this.host.settings().includeLists)) {
+					const isReadonlyOnly =
+						(block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'list') && Boolean(block.readonlyOnly);
+					if (!isReadonlyOnly && (block.kind === 'paragraph' || (block.kind === 'list' && this.host.settings().includeLists))) {
 						roEl.addClass('ttr-doc-pending-source');
 					}
 					ordered.push(roEl);
@@ -857,24 +859,31 @@ export class LineStage implements Stage {
 					blockEl.dataset.reducedFidelity = 'true';
 					blockEl.setAttribute('aria-label', 'Practice text shown without exact Markdown source mapping');
 				}
-				const hasInlineGaps = segments.some((seg) => seg.trailingGap !== undefined);
+				const hasInlineGaps =
+					segments.some((seg) => seg.trailingGap !== undefined || seg.leadingGap !== undefined) ||
+					(block.kind === 'paragraph' && (block.leadingPrefixParts?.some((part) => part.kind === 'gap') ?? false));
 				blockEl.toggleClass('ttr-doc-has-gaps', hasInlineGaps);
 
-				const listGroups = block.kind === 'list' ? this.groupListSegments(block.key, segments, lineLookup) : null;
-				const gutterSegKeys = listGroups
+				const listItems = block.kind === 'list' ? block.items : undefined;
+				const listGroups = block.kind === 'list' && !listItems ? this.groupListSegments(block.key, segments, lineLookup) : null;
+				const gutterSegKeys = listItems
+					? new Set(listItems.map((item) => item.segments[0]?.key).filter((key): key is string => key !== undefined))
+					: listGroups
 					? new Set(listGroups.map((group) => group.segments[0]?.key).filter((key): key is string => key !== undefined))
 					: null;
 
+				const segByKey = new Map(segments.map((seg) => [seg.key, seg]));
 				const markersBySeg = new Map<string, SegmentSentenceMarker[]>();
 				const firstSegKey = segments[0]?.key;
 				for (const anchor of interactiveMarkers ? (block.markers ?? []) : []) {
 					const firstRange = anchor.ranges[0];
 					if (!firstRange) continue;
 					const list = markersBySeg.get(firstRange.segmentKey) ?? [];
+					const targetSeg = segByKey.get(firstRange.segmentKey);
 					list.push({
 						anchor,
 						localCharStart: firstRange.segmentCharStart,
-						isGutter: firstRange.segmentCharStart === 0 && (
+						isGutter: firstRange.segmentCharStart === 0 && !targetSeg?.leadingGap && (
 							gutterSegKeys
 								? gutterSegKeys.has(firstRange.segmentKey)
 								: (!hasInlineGaps || firstRange.segmentKey === firstSegKey)
@@ -884,22 +893,58 @@ export class LineStage implements Stage {
 				}
 
 				const blockChildren: HTMLElement[] = [];
-				if (block.kind === 'paragraph' && block.leadingText) {
-					let prefix = state.prefixes.get(block.key);
+				const ensurePrefixTextEl = (prefixKey: string, text: string): HTMLElement => {
+					let prefix = state.prefixes.get(prefixKey);
 					if (!prefix) {
 						prefix = blockEl.createSpan({ cls: 'ttr-inline-leading-pending' });
-						for (const char of block.leadingText) {
+						state.prefixes.set(prefixKey, prefix);
+					}
+					if (prefix.dataset.text !== text) {
+						prefix.empty();
+						for (const char of text) {
 							const cls = char === ' ' ? 'ttr-char ttr-space ttr-pending' : 'ttr-char ttr-pending';
 							prefix.createSpan({ cls, text: char });
 						}
-						state.prefixes.set(block.key, prefix);
+						prefix.dataset.text = text;
 					}
-					blockChildren.push(prefix);
-					wantedPrefixes.add(block.key);
+					wantedPrefixes.add(prefixKey);
+					return prefix;
+				};
+
+				if (block.kind === 'paragraph' && block.leadingPrefixParts && block.leadingPrefixParts.length > 0) {
+					for (let idx = 0; idx < block.leadingPrefixParts.length; idx++) {
+						const part = block.leadingPrefixParts[idx]!;
+						if (part.kind === 'text') {
+							blockChildren.push(ensurePrefixTextEl(`${block.key}:text:${idx}`, part.text));
+						} else {
+							const gapKey = `${block.key}:prefix-gap:${idx}`;
+							wantedGaps.add(gapKey);
+							let gapEl = state.gaps.get(gapKey);
+							if (!gapEl) {
+								gapEl = blockEl.createSpan({ cls: 'ttr-doc-readonly-inline' });
+								this.renderReadonlyMarkdown(part.gap.rawMarkdown, gapEl, part.gap.notePath, state.component, allowFallback);
+								state.gaps.set(gapKey, gapEl);
+							}
+							blockChildren.push(gapEl);
+						}
+					}
+				} else if (block.kind === 'paragraph' && block.leadingText) {
+					blockChildren.push(ensurePrefixTextEl(block.key, block.leadingText));
 				}
 				const renderSegmentNodes = (parentEl: HTMLElement, seg: InlineInputSegment, out: HTMLElement[]): void => {
 					const line = lineLookup.get(seg.lineId);
 					if (!line) return;
+					if (seg.leadingGap) {
+						const leadingKey = `${seg.key}:leading`;
+						wantedGaps.add(leadingKey);
+						let gapEl = state.gaps.get(leadingKey);
+						if (!gapEl) {
+							gapEl = parentEl.createSpan({ cls: 'ttr-doc-readonly-inline' });
+							this.renderReadonlyMarkdown(seg.leadingGap.rawMarkdown, gapEl, seg.leadingGap.notePath, state.component, allowFallback);
+							state.gaps.set(leadingKey, gapEl);
+						}
+						out.push(gapEl);
+					}
 					wantedSegs.add(seg.key);
 					let segDom = state.segments.get(seg.key);
 					if (!segDom) {
@@ -946,7 +991,31 @@ export class LineStage implements Stage {
 					}
 				};
 
-				if (listGroups) {
+				if (listItems) {
+					for (const item of listItems) {
+						wantedListItems.add(item.key);
+						let liEl = state.listItems.get(item.key);
+						if (item.segments.length === 0) {
+							if (!liEl) {
+								liEl = blockEl.createEl('li', { cls: 'ttr-doc-list-item ttr-doc-list-item-readonly' });
+								this.renderReadonlyMarkdown(item.rawBody, liEl, block.notePath, state.component, allowFallback);
+								state.listItems.set(item.key, liEl);
+							}
+							blockChildren.push(liEl);
+							continue;
+						}
+						if (!liEl) {
+							liEl = blockEl.createEl('li', { cls: 'ttr-doc-list-item' });
+							state.listItems.set(item.key, liEl);
+						}
+						const liChildren: HTMLElement[] = [];
+						for (const seg of item.segments) {
+							renderSegmentNodes(liEl, seg, liChildren);
+						}
+						this.reconcileChildren(liEl, liChildren);
+						blockChildren.push(liEl);
+					}
+				} else if (listGroups) {
 					for (const group of listGroups) {
 						wantedListItems.add(group.key);
 						let liEl = state.listItems.get(group.key);

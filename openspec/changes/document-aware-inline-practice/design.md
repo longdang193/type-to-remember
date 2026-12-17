@@ -72,6 +72,20 @@ value, completion state, and the original chunk's counters needed for summary
 and scheduling, plus one active range/sentence identity. Renderer, navigation,
 LineSession projection, and checkpoint restore all consume and update this
 record. Do not keep a second checkpoint-only or renderer-only progress model.
+Sentence completion is computed from accepted per-character coverage in this
+canonical record. A range's `completed` summary flag does not establish
+coverage for characters missing from its typed value or explicit
+auto-consumed offsets. On navigation or save, treat the outgoing projection's
+actual edited interval as an authoritative replacement: remove or trim
+superseded partial coverage inside that interval, preserve coverage outside
+it, and do not let an empty untouched projection overwrite genuine progress.
+Genuinely completed content remains complete unless explicitly restarted.
+The rendered character feedback and marker completion use the reconciled
+coverage decision.
+For live completion, inspect every required character in every anchor range;
+an accepted live character is not sufficient to return success for the whole
+sentence. Return incomplete as soon as a required character lacks accepted
+coverage and complete only after the entire range set has passed.
 Build the visible document from the original ordered chunks and source Markdown,
 not the active focused projection. A projection supplies only the active input
 position and its live typing state. Keep pending and partial sentence markers
@@ -112,6 +126,10 @@ proves completion; keep eligible text typeable through its practice
 representation. A configured time or word-count limit ends that limited
 exercise with partial progress and without document-completion credit; it
 does not launch another projection.
+Sequential progression first verifies that the active sentence is complete.
+A completed sentence later in the document cannot cause the active unfinished
+sentence to be abandoned. Once the active sentence completes, progression may
+skip completed ranges and select the next unfinished range.
 
 Checkpoint snapshots are deferred but coherent. Before replacing a projection,
 capture its state against that projection's own range metadata. A scheduled
@@ -207,6 +225,27 @@ ordinary spaces inside practice text, and do not alter exact-code whitespace.
 Structural advancement is internal progress: it creates no typed keystroke,
 mistake, or accuracy credit. Excluded content remains visible and read-only
 while typing advances to the next eligible range.
+Inline/display formulas, Markdown link labels, wikilinks, autolinks, decorative
+icons/emoji, images, and embeds are presentation content: retain their
+source-position rendering as local read-only gaps, do not add them to required
+typing or completion, and preserve meaningful separators and sentence
+boundaries around the gaps. Reuse existing extraction/provenance and native
+Markdown rendering; do not add a separate rich-content renderer.
+Apply the same exclusion decision to extraction and provenance, including
+leading, internal, trailing, and entirely read-only paragraphs. `includeMath`
+is not an active Include choice for document-aware Inline or Type Block; any
+retained use in another typing style must be scoped to that style. Exact-code
+content remains literal; do not strip markup-like strings or symbols from
+code, and do not remove arbitrary symbols from prose when identifying
+decorative emoji or icons. Recognize only standalone decorative Unicode emoji
+sequences and supported Markdown/HTML/plugin-renderable elements. A local
+fallback may reduce styling but cannot reintroduce excluded text or block
+surrounding typing.
+Render the source paragraph once; do not duplicate it beside a second
+typeable copy. Use the original note path for relative links and embeds.
+Determine read-only gaps from source ownership, not only from two adjacent
+mapped typing spans, so excluded elements at the beginning, end, or across
+typing-line boundaries remain represented.
 
 Render paragraph segments inline so browser wrapping follows the source
 paragraph rather than internal typing-line boundaries. Keep list segments
@@ -306,6 +345,13 @@ progression continues to wrap to the earliest unfinished sentence. Intercept
 these shortcuts only during active practice input and outside IME composition.
 When practice is paused, normal Tab focus traversal resumes. Provide an
 explicit Restart chunk control so navigation cannot destroy progress.
+For the actively edited range, each captured input value supersedes the prior
+partial value even when shorter after backspace. Resolve overlap by using the
+outgoing projection's edited interval as the replacement boundary; do not
+union stale prefixes or choose the longest value. Pending projection
+snapshots cannot erase progress from other ranges. Restoring uses the
+reconciled canonical coverage, so unrelated completed content outside the
+edited interval remains intact.
 
 ## Checkpoint format and migration
 
@@ -328,6 +374,19 @@ For checkpoint compatibility:
   checkpoint's progress or active position itself is unreliable.
 - Changed source starts fresh. Corrupt state starts fresh with a concise,
   nonblocking notice.
+- Keep a loaded resumable session paused until explicit Resume selection. Use
+  canonical source position as the primary target and sentence ID as
+  supporting metadata; when position resolution fails, select the earliest
+  unfinished range. Restore the latest corrected partial input and
+  auto-consumed punctuation feedback from existing checkpoint fields.
+- Changes to effective extraction eligibility, including read-only inline
+  exclusions or Type Block selection, invalidate checkpoints whose practice
+  text no longer matches.
+- Compare effective extraction settings only: inactive normal Include
+  controls while Type Block is enabled do not invalidate an otherwise
+  compatible Type Block checkpoint. Waiting at the Resume choice adds no
+  active practice time; closing without choosing preserves the existing
+  checkpoint unchanged.
 
 Use a simple version change and fallback. Do not add a general migration
 framework or mandatory dialog. Keep whole-note Inline Copy scope, one active

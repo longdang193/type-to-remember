@@ -24,6 +24,15 @@ source blocks. It also requests natural paragraph wrapping and a light
 active-sentence underline. The exact runtime cause of the reported paragraph-
 to-list stall is still unknown.
 
+A later runtime report shows a sentence marker appearing completed after only
+the first word was typed, while the remaining text is still pending. Source
+inspection of commit `e0f9263` identifies a successful return inside the
+per-character completion loop: after the first uncovered live character is
+accepted, the function can report the whole sentence complete without checking
+the remaining characters. The inspected checkpoint records the sentence as
+partial, but does not establish the exact live event. The completion contract
+and regression case below require checking the full sentence range.
+
 ## Required behavior
 
 - Use one authoritative practice state for actual typed ranges and the active
@@ -42,6 +51,16 @@ to-list stall is still unknown.
   keyboard navigation.
   Skipped content stays pending. Reaching the end of one focused projection
   does not complete a document with unfinished required content.
+- Sentence completion is derived from canonical accepted character coverage.
+  Every required character in an anchor must be checked before it is complete;
+  accepting one live character cannot complete the sentence. Range completion
+  must agree with typed or explicitly auto-consumed character coverage.
+- The latest actual input for the active range replaces older partial input,
+  including shorter values produced by backspace. Resume reconstructs the
+  contiguous typed prefix from all relevant retained ranges, not the first
+  matching range.
+- Automatic progression cannot leave an unfinished active sentence merely
+  because a later sentence is already complete.
 - Save non-contiguous completed and partial ranges with the active sentence so
   close and resume restore the same state without replaying input.
 - Capture coarse source-block ownership before text simplification, splitting,
@@ -59,6 +78,14 @@ to-list stall is still unknown.
   eligible sentence markers, and prior feedback remain in their original
   blocks; skipped ranges stay pending. Returning to an unfinished sentence
   restores its partial input.
+- Keep inline/display formulas, link labels, autolinks, decorative icons/emoji,
+  images, and embeds visible in their source positions without requiring them
+  as typing input or crediting them. Preserve meaningful spaces and sentence
+  boundaries around read-only content; use the existing extraction,
+  provenance, and Markdown-rendering paths. In document-aware Inline and Type
+  Block, `includeMath` is not an active Include choice and formulas remain
+  read-only. If retained for another typing style, scope it explicitly there;
+  exact code remains literal.
 - Keep code in its source block. In exact-code practice, a literal tab
   represents four practice spaces; the source note is not rewritten and
   matching is not described as byte-exact for tabs. Enter and blank lines
@@ -70,6 +97,11 @@ to-list stall is still unknown.
   reliable. Missing metrics are never fabricated for scheduling. Start fresh
   when the missing history prevents a safe continuation; corrupted checkpoints
   show a concise notice and do not block practice.
+- Load a resumable checkpoint in a paused state until the learner selects
+  Resume. Restore the canonical source position first, use sentence identity
+  as supporting metadata, and fall back to the earliest unfinished content
+  when the saved position is unavailable. Restore the latest corrected input
+  and neutral feedback for auto-consumed punctuation.
 - Completed-document review remains read-only: preserve structure and results,
   with no active caret, progress mutation, or checkpoint mutation. Hide
   sentence markers in review.
@@ -108,6 +140,9 @@ to-list stall is still unknown.
   whole-note Inline Copy resume.
 - Correct per-chunk counters, defer checkpoint construction to flush, and use
   the session engine's Unicode character semantics.
+- Map typed feedback with expected source-character widths in UTF-16 offsets,
+  so a mistyped supplementary Unicode character does not shift feedback for
+  subsequent source characters.
 - Build each deferred checkpoint from one coherent current session and
   projection. Navigation first captures the old projection, then replaces any
   pending save with the current state; failed writes retain dirty progress for
@@ -142,7 +177,9 @@ to-list stall is still unknown.
   renderer, local checkpoint store, and chunk scheduling.
 - Do not add a general-purpose non-sequential typing engine, second visible
   focused-attempt workflow, custom Markdown/code renderer, database, migration
-  framework, browser-test infrastructure, or new user settings.
+  framework, or browser-test infrastructure. This correction change adds no
+  settings; the sole proposed setting exception, `includeTypeBlocks`, is
+  specified separately in `exclusive-type-block-practice`.
 - Keep durable resume limited to whole-note Inline Copy.
 
 ## Review evidence and limits
@@ -183,3 +220,19 @@ punctuation-consumption accounting, required spaces across layout boundaries,
 paused/IME keyboard behavior, mounted presentation, configured exercise
 limits, and Fade/Hint fallback. It reviewed the proposal artifacts only; tests
 and Obsidian behavior remain unverified.
+
+The inline review of `e0f9263` identifies the premature successful return in
+the sentence-completion character loop as the source-level cause of
+one-character false completion. It also reports source-level hazards in
+partial-input merging/restoration, automatic skipping, Resume pause/position
+handling, auto-consumed punctuation feedback, Unicode source offsets, and
+read-only inline content. These findings were not reproduced in Obsidian.
+Their required outcomes are captured here; the regression tasks remain open
+until automated and runtime checks establish them.
+
+The Phase 10 proposal review approves the correction strategy and requests
+targeted clarifications for authoritative edited-interval replacement,
+keystroke-level no-skip behavior, effective Resume compatibility, and
+read-only extraction/rendering boundaries. Its Type Block requirement is
+specified as the separate P1 change `exclusive-type-block-practice`; P0
+corrections remain independent of that feature.

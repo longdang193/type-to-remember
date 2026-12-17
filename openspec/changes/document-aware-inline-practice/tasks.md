@@ -56,7 +56,7 @@
 - [x] Keep one sequential LineSession projection at a time; before a jump,
   merge typed values, completion states, and counters into canonical range
   progress, then project the selected sentence through the remaining content.
-- [x] Preserve partial/completed feedback in the rendered source after live
+- [ ] Preserve partial/completed feedback in the rendered source after live
   typing, corrections, and forward/backward jumps; stale canonical snapshots
   must not delay or omit character feedback.
 - [ ] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
@@ -73,7 +73,7 @@
 
 - [x] Persist non-contiguous completed/partial ranges, stable source identity,
   and the active sentence in the existing checkpoint store.
-- [x] Restore non-contiguous ranges and partial input without replaying input;
+- [ ] Restore non-contiguous ranges and partial input without replaying input;
   verify the sentence 1/2, jump to 6, partial input, close/reopen scenario.
 - [x] Persist accurate per-chunk counters and required per-run mistake data;
   do not infer missing history or scheduling credit.
@@ -192,7 +192,7 @@ the behavior is reproduced or ruled out and the regression checks pass.
   unresolved mapping must not count as completion.
 - [x] Advance to later unfinished content, then wrap to the earliest
   unfinished content when no later pending range remains.
-- [x] Keep completed sentence markers visible but disabled and reject stale
+- [ ] Keep completed sentence markers visible but disabled and reject stale
   activations; pending and partial markers remain usable and restore partial
   input.
 
@@ -219,7 +219,7 @@ the behavior is reproduced or ruled out and the regression checks pass.
   advances to unfinished content and shows results only after required
   content is complete. A configured time/word limit ends a limited exercise
   with partial progress and no false document-completion credit.
-- [x] Verify a completed marker is disabled and stale activation leaves the
+- [ ] Verify a completed marker is disabled and stale activation leaves the
   active sentence unchanged; verify partial markers restore input.
 - [x] Verify retained range coverage handles overlap, fragments, and
   cross-chunk sentences without treating unresolved mapping as complete.
@@ -240,13 +240,13 @@ Obsidian; verify the user-visible outcomes before closing runtime acceptance.
 
 ### P0 — Make completion and recovery consistent
 
-- [x] Use typing-engine accepted progress as the single sentence-completion
+- [ ] Use typing-engine accepted progress as the single sentence-completion
   rule for markers, mouse/keyboard activation, and automatic progression,
   including accepted errors when Stop on error is disabled.
-- [x] Skip completed sentences as sequential typing reaches them inside an
+- [ ] Skip completed sentences as sequential typing reaches them inside an
   active projection, preserving canonical progress and continuing at the next
   unfinished sentence without replay.
-- [x] Immediately update only affected marker state on completion/reset; give
+- [ ] Immediately update only affected marker state on completion/reset; give
   completed markers muted disabled styling with no interactive hover paint.
 - [x] When required canonical progress remains but an anchor cannot be
   resolved, continue at the first unfinished canonical position; unresolved
@@ -294,7 +294,7 @@ Obsidian; verify the user-visible outcomes before closing runtime acceptance.
 
 ### Regression proof
 
-- [x] Test Stop on error on/off completion agreement across marker state,
+- [ ] Test Stop on error on/off completion agreement across marker state,
   mouse/keyboard activation, and automatic progression; test immediate marker
   refresh after completion and reset, plus skipping completed sentences within
   a projection.
@@ -321,3 +321,60 @@ Obsidian; verify the user-visible outcomes before closing runtime acceptance.
   ordinary typing, navigation, and automatic progression.
 - [ ] Run targeted automated checks and verify the full interaction in
   Obsidian; the review itself did not execute either.
+
+## Phase 9 — Close the inline review findings
+
+The reviews of `e0f9263` identify a premature successful return in the
+sentence-completion loop and risks in progress reconciliation, automatic
+skipping, Resume, Unicode feedback, and read-only content. These are source
+findings; the reviewed reports did not verify them in Obsidian. Reopened
+completion and restoration tasks above are consolidated into this acceptance
+phase.
+
+### P0 — Completion, progress, and Resume
+
+- [ ] Check every required character in every anchor range before reporting
+  completion; test one-character/one-word prefixes with Stop on error on and
+  off, plus fully typed wrong text with both settings.
+- [ ] Reconcile the outgoing projection's actual edited interval as an
+  authoritative replacement: delete/trim superseded partial overlap only
+  inside that interval, preserve neighboring completed progress, ignore empty
+  untouched projections, and keep genuine completion until explicit restart.
+- [ ] Restore corrected prefixes from the reconciled coverage; verify an older
+  broad `Congestiox` range cannot revive deleted `ox` after restoring the
+  latest `Congesti` prefix, navigation, and close/reopen.
+- [ ] After each input event in an unfinished sentence, verify a later
+  completed sentence cannot trigger a jump; after the current sentence
+  completes, verify normal skipping resumes.
+- [ ] Keep checkpoint loading paused until Resume; prevent timer, Tab/Shift+Tab,
+  and marker activation from advancing a pending choice. Preserve checkpoint
+  and active time when the learner waits or closes without choosing.
+- [ ] Restore by original chunk identity and canonical offset, not visual line
+  index; fall back to the earliest unfinished content for completed,
+  excluded, unresolved, or end-of-document positions with gaps, while keeping
+  still-valid partial progress when its visual anchor is unavailable.
+- [ ] Verify Start over uses the existing explicit confirmation and affects
+  only the selected attempt; test effective extraction compatibility without
+  invalidating checkpoints for inactive settings.
+
+### P1 — Source feedback and read-only content
+
+- [x] Advance source feedback offsets using expected source-character UTF-16
+  widths; test a mistyped supplementary character followed by visible text.
+- [x] Keep formulas, link labels, wikilinks, autolinks, decorative emoji/icons,
+  images, and embeds visible but read-only at leading, internal, trailing,
+  and whole-paragraph positions. Preserve separators, sentence boundaries,
+  relative link context, and local fallback without duplicate source text.
+- [x] Verify Include Maths cannot make formulas typeable in Inline/Type Block;
+  it is not shown as active in those modes, exact-code content remains literal,
+  and symbol exclusion is limited to recognized decorative elements.
+- [x] Restore neutral feedback for auto-consumed punctuation after navigation
+  and checkpoint Resume without typing credit.
+- [x] Run focused automated regressions for typing, corrections, navigation,
+  rendering, focus, and paused Resume.
+- [ ] Verify typing, corrections, navigation, rendering, focus, and paused
+  Resume in Obsidian.
+
+The independent P1 Type Block setting and its extraction tasks are specified in
+`openspec/changes/exclusive-type-block-practice`; those tasks remain separate
+from the P0 inline corrections.

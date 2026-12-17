@@ -13,6 +13,7 @@ const INCLUDE_TOGGLES: { key: BooleanKey; label: string }[] = [
 	{ key: 'includeQuotes', label: 'Quotes' },
 	{ key: 'includeTables', label: 'Tables' },
 	{ key: 'includeCallouts', label: 'Callouts' },
+	{ key: 'includeTypeBlocks', label: 'Type Block' },
 	{ key: 'includeCodeBlocks', label: 'Code' },
 ];
 
@@ -133,7 +134,8 @@ export class SessionBar {
 				'Include',
 				INCLUDE_TOGGLES.map(({ key, label }) => ({
 					label,
-					active: settings[key],
+					active: key === 'includeTypeBlocks' ? settings.includeTypeBlocks : !settings.includeTypeBlocks && settings[key],
+					disabled: key !== 'includeTypeBlocks' && settings.includeTypeBlocks,
 					onClick: () => this.handlers.onChange({ [key]: !settings[key] }),
 				})),
 			);
@@ -187,7 +189,7 @@ export class SessionBar {
 	private renderChips(
 		parent: HTMLElement,
 		label: string,
-		chips: { label: string; active: boolean; onClick: () => void }[],
+		chips: { label: string; active: boolean; disabled?: boolean; onClick: () => void }[],
 		alwaysEnabled = false,
 	): void {
 		const row = parent.createDiv({ cls: 'ttr-chip-row' });
@@ -200,7 +202,7 @@ export class SessionBar {
 				text: chip.label,
 				attr: { 'aria-pressed': String(chip.active) },
 			});
-			button.disabled = !(this.enabled || alwaysEnabled);
+			button.disabled = !(this.enabled || alwaysEnabled) || Boolean(chip.disabled);
 			button.addEventListener('click', chip.onClick);
 		}
 	}

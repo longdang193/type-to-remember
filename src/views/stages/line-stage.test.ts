@@ -1,10 +1,152 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { chunkSections } from '../../core/chunk/chunk';
+import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
+import { extractSections } from '../../core/extract/extract';
+import { DEFAULT_SETTINGS } from '../../core/settings';
+import { createLineSession } from '../../modes/line/session';
+import type { LineSessionDeps } from '../../modes/line/session';
 import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
 import type { InlineDocumentBlock, InlineInputSegment } from './inline-document';
+import { LineStage } from './line-stage';
+import type { StageHost } from './stage';
+
+vi.mock('obsidian', () => ({
+	Component: class {
+		load(): void {}
+		unload(): void {}
+	},
+	setIcon: () => {},
+}));
+
+class TestElement {
+	readonly tagName: string;
+	readonly classList = {
+		tokens: new Set<string>(),
+		add: (...cls: string[]) => cls.flatMap((c) => c.split(/\s+/)).filter(Boolean).forEach((t) => this.classList.tokens.add(t)),
+		remove: (...cls: string[]) => cls.flatMap((c) => c.split(/\s+/)).filter(Boolean).forEach((t) => this.classList.tokens.delete(t)),
+		toggle: (t: string, force?: boolean) => {
+			const on = force ?? !this.classList.tokens.has(t);
+			if (on) this.classList.tokens.add(t);
+			else this.classList.tokens.delete(t);
+			return on;
+		},
+		contains: (t: string) => this.classList.tokens.has(t),
+	};
+	readonly dataset: Record<string, string> = {};
+	readonly style: Record<string, string> = {};
+	readonly children: TestElement[] = [];
+	parentElement: TestElement | null = null;
+	textContent = '';
+	value = '';
+	disabled = false;
+	private readonly attrs = new Map<string, string>();
+	private readonly listeners = new Map<string, Array<(ev: unknown) => void>>();
+
+	constructor(tag: string, readonly ownerDocument: { activeElement: TestElement | null }) {
+		this.tagName = tag.toUpperCase();
+	}
+
+	get firstChild(): TestElement | null {
+		return this.children[0] ?? null;
+	}
+	get nextSibling(): TestElement | null {
+		if (!this.parentElement) return null;
+		const i = this.parentElement.children.indexOf(this);
+		return i >= 0 ? (this.parentElement.children[i + 1] ?? null) : null;
+	}
+	get isConnected(): boolean {
+		return false;
+	}
+	addClass(...cls: string[]): void { this.classList.add(...cls); }
+	removeClass(...cls: string[]): void { this.classList.remove(...cls); }
+	toggleClass(cls: string, force?: boolean): void { this.classList.toggle(cls, force); }
+	hasClass(cls: string): boolean { return this.classList.contains(cls); }
+	setText(text: string): void { this.textContent = text; }
+	setCssProps(props: Record<string, string>): void { Object.assign(this.style, props); }
+	setAttribute(name: string, value: string): void { this.attrs.set(name, value); }
+	getAttribute(name: string): string | null { return this.attrs.get(name) ?? null; }
+	empty(): void {
+		for (const c of this.children) c.parentElement = null;
+		this.children.length = 0;
+		this.textContent = '';
+	}
+	remove(): void {
+		if (!this.parentElement) return;
+		const i = this.parentElement.children.indexOf(this);
+		if (i >= 0) this.parentElement.children.splice(i, 1);
+		this.parentElement = null;
+	}
+	appendChild<T extends TestElement>(child: T): T {
+		child.remove();
+		child.parentElement = this;
+		this.children.push(child);
+		return child;
+	}
+	insertBefore<T extends TestElement>(child: T, ref: TestElement | null): T {
+		if (!ref) return this.appendChild(child);
+		child.remove();
+		const i = this.children.indexOf(ref);
+		if (i < 0) return this.appendChild(child);
+		child.parentElement = this;
+		this.children.splice(i, 0, child);
+		return child;
+	}
+	createEl(tag: string, opts?: { cls?: string; text?: string; attr?: Record<string, string> }): TestElement {
+		const el = new TestElement(tag, this.ownerDocument);
+		if (opts?.cls) el.addClass(opts.cls);
+		if (opts?.text !== undefined) el.setText(opts.text);
+		if (opts?.attr) for (const [k, v] of Object.entries(opts.attr)) el.setAttribute(k, v);
+		return this.appendChild(el);
+	}
+	createDiv(opts?: { cls?: string; text?: string; attr?: Record<string, string> }): TestElement {
+		const el = new TestElement('div', this.ownerDocument);
+		if (opts?.cls) el.addClass(opts.cls);
+		if (opts?.text !== undefined) el.setText(opts.text);
+		if (opts?.attr) for (const [k, v] of Object.entries(opts.attr)) el.setAttribute(k, v);
+		return this.appendChild(el);
+	}
+	createSpan(opts?: { cls?: string; text?: string; attr?: Record<string, string> }): TestElement {
+		const el = new TestElement('span', this.ownerDocument);
+		if (opts?.cls) el.addClass(opts.cls);
+		if (opts?.text !== undefined) el.setText(opts.text);
+		if (opts?.attr) for (const [k, v] of Object.entries(opts.attr)) el.setAttribute(k, v);
+		return this.appendChild(el);
+	}
+	addEventListener(type: string, cb: (ev: unknown) => void): void {
+		const list = this.listeners.get(type) ?? [];
+		list.push(cb);
+		this.listeners.set(type, list);
+	}
+	focus(): void { this.ownerDocument.activeElement = this; }
+	setSelectionRange(): void {}
+	getBoundingClientRect(): { width: number; height: number; top: number; bottom: number } { return { width: 0, height: 0, top: 0, bottom: 0 }; }
+	querySelectorAll(selector: string): TestElement[] {
+		const out: TestElement[] = [];
+		const match = (el: TestElement): boolean => selector.startsWith('.') ? el.hasClass(selector.slice(1)) : el.tagName === selector.toUpperCase();
+		const walk = (node: TestElement): void => {
+			for (const c of node.children) {
+				if (match(c)) out.push(c);
+				walk(c);
+			}
+		};
+		walk(this);
+		return out;
+	}
+}
+
+function makeDeps(): LineSessionDeps {
+	let ms = Date.UTC(2026, 9, 22, 10, 0, 0);
+	let ids = 0;
+	return { now: () => (ms += 500), newId: () => `s-${++ids}`, tzOffsetMinutes: () => 60 };
+}
 
 const segment = { key: 'list-line', slices: [{ text: 'first item' }] } as InlineInputSegment;
 
 describe('inline document controls', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
 	it('keeps extracted list text in the active typing surface', () => {
 		const list = {
 			kind: 'list',
@@ -21,5 +163,82 @@ describe('inline document controls', () => {
 
 	it('makes sentence navigation controls explicit and identifiable', () => {
 		expect(sentenceButtonLabel('It uses a three-way handshake.')).toBe('Go to sentence: It uses a three-way handshake.');
+	});
+
+	it('renders leading, internal, trailing, and whole-paragraph read-only gaps and mixed lists with source context', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+
+		const md = [
+			'[Docs](docs.md) Start prose [mid](mid.md) end. 🎉',
+			'',
+			'[Only link paragraph](only.md)',
+			'',
+			'- [Read-only bullet](ro.md)',
+			'- 📌 Typeable bullet',
+		].join('\n');
+
+		const chunks = chunkSections(extractSections(md, { ...DEFAULT_EXTRACT_OPTIONS, lists: true }), 'folder/note.md');
+		const session = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+
+		const renderedGaps: Array<{ markdown: string; sourcePath: string }> = [];
+		const host: StageHost = {
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1, includeLists: true }),
+			session: () => session,
+			level: () => 1,
+			matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null,
+			renderChunkOrigin: () => {},
+			pace: () => 40,
+			afterRender: () => {},
+			sourceMarkdown: (path) => (path === 'folder/note.md' ? md : undefined),
+			renderMarkdown: async (markdown, el, sourcePath) => {
+				renderedGaps.push({ markdown, sourcePath });
+				(el as unknown as TestElement).setText(markdown);
+			},
+		};
+
+		const root = new TestElement('div', doc);
+		const stage = new LineStage(host);
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+
+		const docEl = root.querySelectorAll('.ttr-inline-doc')[0]!;
+		const p0 = docEl.querySelectorAll('.ttr-doc-paragraph')[0]!;
+		expect(p0.hasClass('ttr-doc-has-gaps')).toBe(true);
+		expect(p0.querySelectorAll('.ttr-doc-readonly-inline').map((el) => el.textContent)).toEqual([
+			'[Docs](docs.md)',
+			'[mid](mid.md)',
+			'🎉',
+		]);
+		expect(p0.querySelectorAll('.ttr-char').filter((el) => !el.hasClass('ttr-synthetic')).map((el) => el.textContent).join('')).toBe('Start prose end.');
+		// Sentence button after leading gap uses inline marker rather than overlapping the leading gap.
+		expect(p0.querySelectorAll('.ttr-sentence-btn')[0]?.hasClass('ttr-sentence-btn-inline')).toBe(true);
+
+		const readonlyPara = docEl.querySelectorAll('.ttr-doc-readonly').find((el) => el.hasClass('ttr-doc-paragraph'));
+		expect(readonlyPara).toBeDefined();
+		expect(readonlyPara?.hasClass('ttr-doc-pending-source')).toBe(false);
+		expect(readonlyPara?.querySelectorAll('.ttr-char')).toHaveLength(0);
+
+		const listItems = docEl.querySelectorAll('.ttr-doc-list-item');
+		expect(listItems).toHaveLength(2);
+		expect(listItems[0]?.hasClass('ttr-doc-list-item-readonly')).toBe(true);
+		expect(listItems[0]?.textContent).toBe('[Read-only bullet](ro.md)');
+		expect(listItems[1]?.querySelectorAll('.ttr-doc-readonly-inline').map((el) => el.textContent)).toEqual(['📌']);
+		expect(listItems[1]?.querySelectorAll('.ttr-char').map((el) => el.textContent).join('')).toBe('Typeable bullet');
+
+		expect(renderedGaps.every((call) => call.sourcePath === 'folder/note.md')).toBe(true);
 	});
 });

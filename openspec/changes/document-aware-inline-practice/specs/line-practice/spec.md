@@ -148,6 +148,16 @@ caret or feedback.
 - **AND** it does not remain on the preceding segment or shift after Unicode
   characters
 
+#### Scenario: Keep source feedback aligned after a supplementary mismatch
+
+- **GIVEN** expected source text contains a supplementary Unicode character
+- **WHEN** the learner types a different supplementary character before
+  continuing with later source characters
+- **THEN** feedback for later characters remains aligned to their expected
+  source positions
+- **AND** source offsets advance by the expected character's UTF-16 width,
+  not the typed character's width
+
 ### Requirement: Advance across structural document boundaries
 
 Document-aware Inline practice SHALL advance across synthetic separators used
@@ -176,6 +186,85 @@ count as typed characters, mistakes, or additional accuracy credit.
 - **THEN** the read-only content remains visible in its source position
 - **AND** it is not required input or credited practice
 - **AND** exact-code whitespace remains unchanged when code is eligible
+
+### Requirement: Keep excluded inline content visible and read-only
+
+Excluded inline content SHALL remain visible in source position without being
+required or credited as typing. Preserve meaningful separators and sentence
+boundaries; a local render failure SHALL NOT block surrounding eligible
+prose.
+
+#### Scenario: Type around inline math and links
+
+- **GIVEN** eligible prose contains an inline or display formula or a
+  Markdown link between ordinary words
+- **WHEN** Inline practice renders and types the prose
+- **THEN** the formula and link remain visible in their source positions
+- **AND** only surrounding eligible prose is required input
+- **AND** meaningful spaces remain between the surrounding words
+- **AND** relative link and embed rendering retains the original note path
+- **AND** Include Maths is not active in document-aware Inline or Type Block
+
+#### Scenario: Keep link labels and decorative elements read-only
+
+- **GIVEN** eligible prose contains a Markdown link, wikilink, autolink,
+  decorative icon or emoji, image, or embed
+- **WHEN** Inline practice renders and types the prose
+- **THEN** the element remains visible at its source position
+- **AND** its label or decorative content is not required input or typing
+  credit
+- **AND** decorative symbol handling does not strip arbitrary prose symbols
+
+#### Scenario: Keep read-only content at a paragraph boundary
+
+- **GIVEN** excluded math, an icon, image, or embed occurs at the beginning,
+  end, or typing-line boundary of eligible prose
+- **WHEN** the Inline document is rendered
+- **THEN** the excluded element remains in its source position
+- **AND** its presence does not create typing credit, a false sentence
+  boundary, or a gap that blocks typing
+
+#### Scenario: Preserve separators around excluded inline content
+
+- **GIVEN** prose contains `A $x$ B`, `$x$ is the solution`, or
+  `The solution is $x$`
+- **WHEN** formulas are excluded from document-aware Inline practice
+- **THEN** the required prose is respectively `A B`, `is the solution`, or
+  `The solution is`
+- **AND** a meaningful word separator remains where needed, without hidden
+  separator keystrokes or synthetic typing credit
+
+#### Scenario: Render an entirely read-only paragraph
+
+- **GIVEN** a paragraph contains only excluded math, links, or embeds
+- **WHEN** the Inline document is rendered
+- **THEN** the original content remains visible with no typing target or
+  sentence marker
+- **AND** later eligible prose remains accessible
+
+#### Scenario: Preserve literal exact-code content
+
+- **GIVEN** eligible exact code contains formulas, URLs, emoji, or
+  Markdown-looking characters
+- **WHEN** exact-code practice is prepared
+- **THEN** those characters remain literal required code input
+- **AND** prose-only exclusions do not strip or reinterpret them
+
+#### Scenario: Keep a local renderer failure read-only
+
+- **GIVEN** a decorative or plugin-provided inline element cannot be rendered
+  by an available native renderer
+- **WHEN** the surrounding prose is practised
+- **THEN** local fallback does not add the excluded element to required input
+- **AND** typing the surrounding eligible prose continues
+
+#### Scenario: Preserve exact-code characters
+
+- **GIVEN** eligible exact code contains math-like text, URLs, emoji, or
+  Markdown-looking characters
+- **WHEN** exact-code practice is prepared
+- **THEN** those characters remain literal required code input
+- **AND** prose-only exclusions do not strip or reinterpret them
 
 ### Requirement: Keep keyboard input functional when visual mapping is incomplete
 
@@ -327,6 +416,24 @@ unmapped range SHALL also use its stable practice-piece ID.
   range state
 - **AND** untyped and skipped ranges remain incomplete
 
+### Requirement: Reconcile edits in overlapping progress ranges
+
+When a projection is saved or replaced, its actual edited interval SHALL
+replace superseded partial coverage within that interval while preserving
+coverage outside it. Empty untouched projections SHALL NOT overwrite genuine
+progress. Completed content SHALL remain complete unless explicitly restarted.
+
+#### Scenario: Restore partial input from overlapping ranges
+
+- **GIVEN** an older broad range stores `Congestiox`, the latest edited
+  interval stores `Congesti`, and unrelated completed content exists outside
+  that interval
+- **WHEN** the learner navigates away, closes and reopens, then returns
+- **THEN** restoration uses the latest edited interval rather than first-match
+  order, longest-prefix selection, or a union of stale overlaps
+- **AND** `ox` is not reintroduced
+- **AND** completed progress outside the edited interval remains unchanged
+
 ### Requirement: Replace the active LineSession on navigation
 
 Only one sequential LineSession SHALL be active at a time. It SHALL cover the
@@ -346,11 +453,61 @@ that state, preserving prior ranges and leaving skipped ranges untouched.
 
 ### Requirement: Keep completed sentence markers disabled
 
-A sentence SHALL be complete when the typing engine accepts all its required
-practice input, based on actual retained range coverage. Renderer state, mouse
-and keyboard navigation, and automatic progression SHALL use this same
-completion decision. The navigation handler SHALL reject completed targets,
-including stale activation events.
+Sentence completion SHALL require canonical accepted coverage of every
+required character, from typed input or explicit auto-consumption. A range-level
+completed flag SHALL NOT cover characters lacking that evidence, and newer
+partial or reset progress SHALL invalidate stale completion. Markers, character
+feedback, navigation, and automatic progression SHALL use this same decision;
+stale activations SHALL be rejected.
+
+#### Scenario: Keep a partially typed sentence marker available after a jump
+
+- **GIVEN** a sentence such as “Congestion control to protect the network” is
+  pending
+- **AND** the learner types only “Congestion”
+- **WHEN** the learner activates a different sentence
+- **THEN** the first sentence marker remains enabled because required
+  characters remain uncovered
+- **AND** the typed prefix retains its accepted character feedback while the
+  remaining characters stay pending
+- **AND** returning to the first sentence restores the partial input
+
+#### Scenario: Ignore stale range completion beyond typed coverage
+
+- **GIVEN** a retained range has a completed flag but its typed and
+  automatically consumed progress leaves required sentence characters
+  uncovered
+- **WHEN** sentence completion and marker state are evaluated
+- **THEN** the uncovered characters keep the sentence incomplete
+- **AND** the marker remains enabled and the sentence remains eligible for
+  navigation
+
+#### Scenario: Check every character before completing a sentence
+
+- **GIVEN** the active sentence contains more than one required character and
+  Stop on error is disabled
+- **WHEN** the learner types only its first required character
+- **THEN** the sentence remains incomplete
+- **AND** its marker remains enabled
+- **AND** completion is reported only after every required character is
+  accepted or explicitly auto-consumed
+
+#### Scenario: Do not complete fully typed incorrect input when Stop on error is on
+
+- **GIVEN** Stop on error is enabled and at least one required character is
+  incorrect
+- **WHEN** the learner has entered text up to the end of the sentence
+- **THEN** typed length alone does not complete the sentence
+- **AND** its marker remains enabled until the typing engine accepts the
+  incorrect character
+
+#### Scenario: Require coverage for every resolved anchor range
+
+- **GIVEN** a sentence spans multiple source ranges and only some ranges have
+  reliable mapping or accepted progress
+- **WHEN** completion is evaluated
+- **THEN** the unresolved or uncovered range prevents sentence completion
+- **AND** partially resolved anchors do not prove whole-sentence completion
 
 #### Scenario: Ignore a completed sentence marker
 
@@ -392,6 +549,18 @@ completed input or crediting skipped content.
 - **THEN** progression advances directly from sentence 2 to sentence 4
 - **AND** completed sentences 3 and 5 are not replayed
 - **AND** document results appear without requiring sentences 3 or 5 again
+
+#### Scenario: Keep the active sentence after every input event
+
+- **GIVEN** the active sentence is unfinished, the immediately following
+  sentence is complete, and a later sentence is pending
+- **WHEN** the learner types one character or word into the active sentence
+- **THEN** after that input event the active sentence remains the typing target
+- **AND** the completed neighbor does not cause a jump to the later pending
+  sentence
+- **WHEN** the active sentence is completed
+- **THEN** normal progression skips the completed neighbor and selects the
+  next unfinished sentence
 
 ### Requirement: Respect configured exercise limits
 
@@ -787,8 +956,8 @@ fresh ordinary practice attempt.
 
 Durable checkpoints SHALL remain limited to whole-note Inline Copy with
 device-local storage and one active writer. Compatibility SHALL require exact
-source and practice configuration; theme and viewport changes alone SHALL NOT
-invalidate a checkpoint.
+source and effective practice configuration, including eligible inline
+content; theme and viewport changes alone SHALL NOT invalidate a checkpoint.
 
 #### Scenario: Resume unchanged source
 
@@ -798,6 +967,56 @@ invalidate a checkpoint.
   time are restored without replaying input
 - **AND** offline time is excluded
 - **AND** layout is recalculated for the current viewport
+
+#### Scenario: Keep a loaded checkpoint paused until Resume
+
+- **GIVEN** a compatible checkpoint contains saved progress
+- **WHEN** the learner opens the practice view
+- **THEN** the saved position and progress are prepared while input remains
+  paused
+- **AND** typing, the active timer, Tab/Shift+Tab, and marker activation do not
+  start or advance practice while the choice is pending
+- **AND** typing and the active timer begin only after the learner selects
+  Resume
+
+#### Scenario: Preserve the checkpoint while the choice is pending
+
+- **GIVEN** a checkpoint has loaded and the learner has not selected Resume
+  or Start over
+- **WHEN** the learner waits or closes the practice view
+- **THEN** the checkpoint contents remain unchanged
+- **AND** time spent waiting is not counted as active practice time
+
+#### Scenario: Start over from the resume choice
+
+- **GIVEN** a compatible checkpoint is loaded and the learner is choosing how
+  to continue
+- **WHEN** the learner selects Start over through the existing confirmation
+- **THEN** practice begins as a fresh attempt without applying the saved
+  progress
+- **AND** the action affects only the selected attempt
+
+#### Scenario: Resolve Resume from canonical position
+
+- **GIVEN** a checkpoint's active sentence identity is stale or points to a
+  completed sentence
+- **AND** its original chunk identity and canonical source offset identify an
+  unfinished range
+- **WHEN** the learner selects Resume
+- **THEN** practice resumes at that canonical position, independent of visual
+  line indices
+- **AND** the sentence's retained partial input and caret position are restored
+- **AND** when that position cannot be resolved, practice selects the
+  earliest unfinished range, including when the saved position points to
+  excluded content or the document end while gaps remain
+
+#### Scenario: Preserve partial input when its visual anchor is unavailable
+
+- **GIVEN** a checkpoint retains partial input for an unfinished canonical
+  range but its visual sentence anchor cannot be resolved
+- **WHEN** the learner selects Resume
+- **THEN** the partial range remains available and is not discarded
+- **AND** practice continues from the earliest reliable unfinished position
 
 #### Scenario: Source or practice rules changed
 
@@ -824,6 +1043,15 @@ from navigation and rendering.
 - **THEN** sentences 1 and 2 remain complete
 - **AND** sentences 3–5 remain pending
 - **AND** sentence 6 restores its partial input and active position
+
+#### Scenario: Restore corrected partial input and optional punctuation
+
+- **GIVEN** a checkpoint was saved after correcting partial input with
+  backspace and after optional punctuation was auto-consumed
+- **WHEN** the learner resumes
+- **THEN** the latest corrected prefix is restored without deleted characters
+- **AND** auto-consumed punctuation retains neutral feedback without typing
+  credit
 
 ### Requirement: Finalize durable checkpoints safely
 
@@ -1016,6 +1244,8 @@ a sentence completes SHALL NOT be attributed to the next sentence.
 - **WHEN** the learner resumes the checkpoint
 - **THEN** the canonical source position is restored without replay
 - **AND** automatic consumption is not counted as typed activity
+- **AND** the consumed punctuation retains neutral feedback in the document
+  surface
 
 ### Requirement: Preserve word separators while matching prose lines
 
