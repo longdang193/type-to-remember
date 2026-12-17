@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { chunkSections } from '../../core/chunk/chunk';
 import type { ExtractedChunk } from '../../core/chunk/chunk';
@@ -845,5 +847,64 @@ describe('buildInlineDocument', () => {
 		const ranges = scanInlineStyles('[**bold** text](https://example.test)', 0);
 		expect(ranges.some((r) => r.style.link && r.style.strong)).toBe(true);
 		expect(ranges.some((r) => r.style.link && !r.style.strong)).toBe(true);
+	});
+
+	it('covers every eligible non-empty line in multiline exact-code marker ranges', () => {
+		const md = '```ts\nconst a = 1;\n\nconst b = 2;\nconst c = 3;\n```';
+		const chunk = chunkSections(extractSections(md, opts({ codeBlocks: 'exact' })), 'code.md')[0]!;
+		const literal = layoutLiteralLines(chunk.text);
+		const doc = buildInlineDocument([{
+			chunk,
+			chunkIndex: 0,
+			lines: literal.map((l, lineIndex) => ({
+				id: `0:${lineIndex}`,
+				chunkIndex: 0,
+				lineIndex,
+				text: l.text,
+				status: lineIndex === 0 ? 'active' : 'pending',
+				typed: '',
+				cursor: 0,
+				charStates: evaluateLine(l.text, '', DEFAULT_MATCH_OPTIONS),
+			})),
+		}], new Map([['code.md', md]]));
+
+		expect(doc.status).toBe('ready');
+		if (doc.status !== 'ready') return;
+		const codeBlock = doc.sections[0]?.blocks[0];
+		expect(codeBlock?.kind).toBe('code');
+		if (codeBlock?.kind !== 'code') return;
+
+		expect(codeBlock.markers).toHaveLength(1);
+		const marker = codeBlock.markers?.[0];
+		expect(marker?.ranges.map((r) => ({
+			lineIndex: r.lineIndex,
+			lineCharStart: r.lineCharStart,
+			lineCharEnd: r.lineCharEnd,
+		}))).toEqual([
+			{ lineIndex: 0, lineCharStart: 0, lineCharEnd: 'const a = 1;'.length },
+			{ lineIndex: 2, lineCharStart: 0, lineCharEnd: 'const b = 2;'.length },
+			{ lineIndex: 3, lineCharStart: 0, lineCharEnd: 'const c = 3;'.length },
+		]);
+	});
+
+	it('keeps inline paragraph/list segments seamless and code markers visible in styles.css', () => {
+		const css = readFileSync(resolve(process.cwd(), 'styles.css'), 'utf8');
+		const inlineDocBlock = css.match(/\.ttr-lines\.ttr-inline-doc\s*\{[^}]*\}/)?.[0] ?? '';
+		expect(inlineDocBlock).toContain('--ttr-word-space: normal;');
+
+		const blockGutterRule = css.match(/\.ttr-inline-doc\s+\.ttr-doc-block:not\(\.ttr-doc-readonly,\s*\.ttr-doc-hr\)\s*\{[^}]*\}/)?.[0] ?? '';
+		expect(blockGutterRule).toContain('padding-left: 1.75rem;');
+
+		const promptResetRule = css.match(/\.ttr-inline-doc\s+\.ttr-doc-block\s+\.ttr-prompt,\s*\.ttr-practice\s+\.ttr-inline-doc\s+\.ttr-doc-block\s+\.ttr-inline-input\s*\{[^}]*\}/)?.[0] ?? '';
+		expect(promptResetRule).toContain('padding-inline: 0;');
+		expect(promptResetRule).toContain('border-inline-width: 0;');
+
+		const codeBlockRule = css.match(/\.ttr-doc-code\s*\{[^}]*\}/)?.[0] ?? '';
+		expect(codeBlockRule).toContain('overflow-x: auto;');
+		expect(codeBlockRule).toContain('white-space: pre;');
+		expect(codeBlockRule).toContain('padding-block:');
+
+		const codePromptRule = css.match(/\.ttr-doc-code\s+\.ttr-prompt\s*\{[^}]*\}/)?.[0] ?? '';
+		expect(codePromptRule).toContain('white-space: pre;');
 	});
 });

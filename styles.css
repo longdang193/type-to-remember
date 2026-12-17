@@ -154,6 +154,7 @@
 	overflow-x: hidden;
 	overscroll-behavior: contain;
 	scroll-padding-block: 20%;
+	--ttr-word-space: normal;
 }
 
 .ttr-inline-line {
@@ -233,7 +234,10 @@
 }
 
 .ttr-doc-code {
+	box-sizing: border-box;
 	max-width: 100%;
+	padding-block: 0.35rem;
+	padding-right: var(--size-4-2);
 	overflow-x: auto;
 	white-space: pre;
 }
@@ -241,6 +245,10 @@
 .ttr-doc-code > .ttr-inline-line {
 	display: block;
 	margin: 0;
+	white-space: pre;
+}
+
+.ttr-doc-code .ttr-prompt {
 	white-space: pre;
 }
 
@@ -302,12 +310,6 @@
 	display: inline;
 }
 
-.ttr-inline-doc .ttr-doc-list-item > .ttr-inline-line .ttr-prompt,
-.ttr-practice .ttr-inline-doc .ttr-doc-list-item > .ttr-inline-line .ttr-inline-input {
-	padding-inline: 0;
-	border-inline-width: 0;
-}
-
 .ttr-inline-leading-pending {
 	font-family: var(--font-monospace);
 	font-size: var(--ttr-line-size);
@@ -323,10 +325,15 @@
 	word-spacing: var(--ttr-word-space);
 }
 
-/* Leave a subtle left gutter inside source-aware blocks while keeping prompt and input character-aligned. */
+/* Place the navigation gutter on semantic blocks so internal inline segments stay seamless. */
+.ttr-inline-doc .ttr-doc-block:not(.ttr-doc-readonly, .ttr-doc-hr) {
+	padding-left: 1.75rem;
+}
+
 .ttr-inline-doc .ttr-doc-block .ttr-prompt,
 .ttr-practice .ttr-inline-doc .ttr-doc-block .ttr-inline-input {
-	padding-left: 1.75rem;
+	padding-inline: 0;
+	border-inline-width: 0;
 }
 
 .ttr-sentence-anchor {

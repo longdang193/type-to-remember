@@ -799,8 +799,9 @@ function buildContainerMarkers(
 	const segs = block.segments ?? [];
 	if (segs.length === 0) return [];
 	if (block.kind === 'code' && block.codeMode === 'exact') {
-		const nonEmpty = segs.find((s) => s.charEnd > s.charStart) ?? segs[0];
-		if (!nonEmpty) return [];
+		const eligible = segs.filter((s) => s.charEnd > s.charStart);
+		const targetSegs = eligible.length > 0 ? eligible : (segs[0] ? [segs[0]] : []);
+		if (targetSegs.length === 0) return [];
 		return [{
 			kind: 'source',
 			id: `${block.notePath}:${occurrence}:code:${block.sourceStart}-${block.sourceEnd}:0`,
@@ -813,16 +814,16 @@ function buildContainerMarkers(
 			sourceStart: block.sourceStart,
 			sourceEnd: block.sourceEnd,
 			exactSource: false,
-			ranges: [{
-				lineId: nonEmpty.lineId,
-				chunkIndex: nonEmpty.chunkIndex,
-				lineIndex: nonEmpty.lineIndex,
-				segmentKey: nonEmpty.key,
-				lineCharStart: nonEmpty.charStart,
-				lineCharEnd: nonEmpty.charEnd,
+			ranges: targetSegs.map((seg) => ({
+				lineId: seg.lineId,
+				chunkIndex: seg.chunkIndex,
+				lineIndex: seg.lineIndex,
+				segmentKey: seg.key,
+				lineCharStart: seg.charStart,
+				lineCharEnd: seg.charEnd,
 				segmentCharStart: 0,
-				segmentCharEnd: nonEmpty.charEnd - nonEmpty.charStart,
-			}],
+				segmentCharEnd: seg.charEnd - seg.charStart,
+			})),
 		}];
 	}
 
