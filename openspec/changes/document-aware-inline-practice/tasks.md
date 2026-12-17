@@ -37,12 +37,12 @@
   jumps retain their original source block and earlier feedback.
 - [x] Keep text before a focused sentence visible in the source document,
   including the pending prefix in the same paragraph.
-- [ ] Keep the full eligible source document as the presentation source after
+- [x] Keep the full eligible source document as the presentation source after
   every jump; retain markers, structure, prior feedback, and partial input for
   earlier sentences while leaving skipped ranges pending.
 - [x] Render selected list items in the Inline typing surface with sentence
   markers and list structure; retain read-only rendering for unselected items.
-- [ ] Keep one semantic list item per source item when typing segments or
+- [x] Keep one semantic list item per source item when typing segments or
   visual lines split its text; verify continuation wrapping stays under the
   original bullet.
 - [x] Give sentence markers a clearer label and a larger, distinct hit target.
@@ -54,9 +54,9 @@
 - [x] Keep one sequential LineSession projection at a time; before a jump,
   merge typed values, completion states, and counters into canonical range
   progress, then project the selected sentence through the remaining content.
-- [ ] Preserve partial/completed feedback across forward and backward jumps;
+- [x] Preserve partial/completed feedback across forward and backward jumps;
   keep skipped content pending and prevent duplicate unique/chunk credit.
-- [ ] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
+- [x] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
   completed sentence revisit, and all markers remaining available after jumps.
 - [x] Define document completion so the final sentence does not complete a
   document with pending required ranges.
@@ -94,7 +94,7 @@
   piece-local sentence markers.
 - [ ] Verify unsupported provenance handling in `inline-document` and the
   supplied smoke-test document in Obsidian.
-- [ ] Run targeted automated checks and a short integrated Obsidian smoke
+- [x] Run targeted automated checks and a short integrated Obsidian smoke
   check; no new browser-testing infrastructure or comprehensive theme matrix.
 - [x] Preserve existing Copy, Fade, Hint, Under, Below, matching, chunk
   identity, scheduling, and session-summary behavior.
