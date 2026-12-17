@@ -1022,11 +1022,16 @@ export class PracticeView extends ItemView {
 		this.session = attempt;
 		this.saved = false;
 		this.resultsShown = false;
-		this.stage?.destroy();
-		this.stage = createStage('lines', this.stageHost);
-		const stageEl = this.renderShell();
-		this.stage.mount(stageEl);
-		if (!this.stage.relayout(true)) this.stage.render();
+		if (this.stage instanceof LineStage) {
+			this.stage.prepareSentenceJump();
+			this.stage.render();
+		} else {
+			this.stage?.destroy();
+			this.stage = createStage('lines', this.stageHost);
+			const stageEl = this.renderShell();
+			this.stage.mount(stageEl);
+			if (!this.stage.relayout(true)) this.stage.render();
+		}
 		this.updateStats();
 	}
 
@@ -1356,7 +1361,7 @@ export class PracticeView extends ItemView {
 		this.updateStats();
 	}
 
-	private firstPendingAnchor(main: LineSession): InlineDocumentAnchor | null {
+	private firstPendingAnchor(main: LineSession, afterAnchorId = this.documentProgress?.activeSentenceId): InlineDocumentAnchor | null {
 		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
 		if (built.status !== 'ready') return null;
 		const anchors = [...built.markers].sort((a, b) => {
@@ -1366,7 +1371,11 @@ export class PracticeView extends ItemView {
 				(ar?.lineIndex ?? 0) - (br?.lineIndex ?? 0) ||
 				(ar?.lineCharStart ?? 0) - (br?.lineCharStart ?? 0);
 		});
-		for (const anchor of anchors) {
+		const activeIndex = anchors.findIndex((anchor) => anchor.id === afterAnchorId);
+		for (let offset = 1; offset <= anchors.length; offset++) {
+			const index = activeIndex < 0 ? offset - 1 : (activeIndex + offset) % anchors.length;
+			const anchor = anchors[index];
+			if (!anchor) continue;
 			const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
 			if (content && !this.isAnchorComplete(main, anchor)) return anchor;
 		}

@@ -183,6 +183,11 @@ export class LineStage implements Stage {
 		this.input?.focus();
 	}
 
+	/** Keep the mounted Inline document while moving its active typing projection. */
+	prepareSentenceJump(): void {
+		this.followInlineCaret = true;
+	}
+
 	// ---- input -------------------------------------------------------------------------------
 
 	/** Identifies which line is active, so a change means the line rows must be rebuilt. */

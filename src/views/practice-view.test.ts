@@ -1444,7 +1444,7 @@ describe('Source-aware Inline sentence practice markers', () => {
 		expect(targetLine?.text.startsWith('initial sequence')).toBe(true);
 		targetButton?.click();
 
-		// startFocusedAttempt rebuilds the stage; give the projected stage the same measurable pane width.
+		// startFocusedAttempt keeps the mounted stage; give its projected layout the same measurable pane width.
 		const projectionStage = (view as unknown as { stage: LineStage }).stage;
 		const projectionProbe = root.querySelector('.ttr-probe')!;
 		const projectionProbeChar = projectionProbe.querySelector('span')!;
@@ -1811,13 +1811,17 @@ describe('focused sentence attempts', () => {
 	});
 
 	it('starts typing at the selected sentence from its single accessible marker', async () => {
-		const markdown = 'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.';
+		mockState.renderMarkdownCalls = [];
+		const markdown = 'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.\n\n> Read-only quote.';
 		const { view, doc, root, appended } = await setupView({
 			markdown,
-			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, includeQuotes: false },
 		});
 		const main = getActiveSession(view);
 		const input = root.querySelector('input')!;
+		const mountedInput = input;
+		const renderedReadOnlyBlockCount = mockState.renderMarkdownCalls.length;
+		expect(renderedReadOnlyBlockCount).toBeGreaterThan(0);
 		input.value = 'Erst';
 		input.dispatch('input');
 		const action = root.querySelectorAll('.ttr-sentence-btn')[1];
@@ -1828,7 +1832,9 @@ describe('focused sentence attempts', () => {
 		expect(focused).not.toBe(main);
 		expect(focused.snapshot().chunk?.text).toBe('Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.');
 		expect(focused.document()[0]?.lines[0]?.charStates.every((state) => state === 'pending')).toBe(true);
-		expect(doc.activeElement).toBe(root.querySelector('input'));
+		expect(root.querySelector('input')).toBe(mountedInput);
+		expect(doc.activeElement).toBe(mountedInput);
+		expect(mockState.renderMarkdownCalls).toHaveLength(renderedReadOnlyBlockCount);
 		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 		expect(appended).toHaveLength(0);
 	});
@@ -1903,7 +1909,7 @@ describe('focused sentence attempts', () => {
 		expect(root.querySelectorAll('.ttr-sentence-btn')).toHaveLength(5);
 	});
 
-	it('keeps completed feedback and does not duplicate credit when revisiting a completed sentence', async () => {
+	it('preserves completed feedback while completed sentence markers are disabled', async () => {
 		const markdown = 'First sentence. Second sentence. Third sentence. Fourth sentence. Fifth sentence.';
 		const { view, root } = await setupView({
 			markdown,
@@ -1912,13 +1918,39 @@ describe('focused sentence attempts', () => {
 		const firstId = root.querySelectorAll('.ttr-sentence-btn')[0]?.dataset.sentenceAnchorId;
 		typeChars(getActiveSession(view), 'First sentence. ');
 		root.querySelectorAll('.ttr-sentence-btn')[4]!.click();
-		root.querySelectorAll('.ttr-sentence-btn')[0]!.click();
+		const focused = getActiveSession(view);
+		const completedMarker = root.querySelectorAll('.ttr-sentence-btn')[0]!;
+		expect(completedMarker.disabled).toBe(true);
+		completedMarker.click();
+		expect(getActiveSession(view)).toBe(focused);
 
 		const viewState = view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } };
 		expect(viewState.documentProgress.ranges.filter((range) => range.typed === 'First sentence.' && range.completed)).toHaveLength(1);
 		expect(root.querySelectorAll('.ttr-sentence-btn').map((button) => button.dataset.sentenceAnchorId)).toContain(firstId);
 		const surface = (view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
 		expect(surface[0]?.lines.flatMap((line) => line.charStates).slice(0, 15).every((state) => state === 'correct')).toBe(true);
+	});
+
+	it('advances to later unfinished sentences before wrapping to an earlier gap', async () => {
+		const { view, root, timers } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const buttons = root.querySelectorAll('.ttr-sentence-btn');
+		buttons[1]?.click();
+		const second = getActiveSession(view);
+		second.finish();
+		timers[0]?.();
+		expect(getActiveSession(view)).not.toBe(second);
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe('Third sentence.');
+		expect(root.querySelector('.ttr-results')).toBeNull();
+
+		const input = root.querySelector('input')!;
+		input.value = 'Third sentence.';
+		input.dispatch('input');
+		expect(root.querySelector('input')).toBe(input);
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe('First sentence. Second sentence. Third sentence.');
+		expect(root.querySelector('.ttr-results')).toBeNull();
 	});
 
 	it('disables completed markers and ignores stale activation while pending markers remain usable', async () => {
