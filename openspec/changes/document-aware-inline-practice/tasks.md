@@ -58,8 +58,8 @@
 - [x] Preserve partial/completed feedback in the rendered source after live
   typing, corrections, and forward/backward jumps; stale canonical snapshots
   must not delay or omit character feedback.
-- [x] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
-  completed sentence revisit, and all markers remaining available after jumps.
+- [ ] Exercise sentence 1 → 5 → 2 navigation, unfinished input restoration,
+  completed marker refusal, and pending markers remaining available after jumps.
 - [x] Define document completion so the final sentence does not complete a
   document with pending required ranges.
 - [x] Define chunk restart to clear only the active original chunk's ranges
@@ -168,3 +168,63 @@ static-analysis findings; verify the user-visible outcomes in Obsidian.
 - [ ] Verify marker alignment, active-sentence underline across wrapped text,
   natural paragraph wrapping, Unicode caret placement, and no obscured or
   clipped punctuation in the regression note.
+
+## Phase 7 — Coherent checkpoints and whole-document completion
+
+The review of `a56ae734` reports static source hazards; tests and Obsidian
+runtime behavior were not verified in that review. Keep these tasks open until
+the behavior is reproduced or ruled out and the regression checks pass.
+
+### P0 — Preserve coherent progress and finish only the document
+
+- [x] Ensure a deferred checkpoint never combines a captured LineSession with
+  offsets or focused-attempt metadata from a later projection.
+- [x] Capture the outgoing projection before navigation and replace pending
+  deferred work with the latest coherent current state.
+- [x] Retain dirty progress after a failed storage write and retry it on the
+  next ordinary save or lifecycle flush without an aggressive retry loop.
+- [x] Use one whole-document completion decision for input completion and
+  timer transitions; a finished projection cannot finish the full Inline
+  document while required ranges remain pending.
+- [x] Find unfinished content by actual retained range coverage, including
+  fragmented/overlapping ranges and sentences spanning multiple chunks;
+  unresolved mapping must not count as completion.
+- [x] Advance to later unfinished content, then wrap to the earliest
+  unfinished content when no later pending range remains.
+- [x] Keep completed sentence markers visible but disabled and reject stale
+  activations; pending and partial markers remain usable and restore partial
+  input.
+
+### P1 — Correct Inline spacing and code navigation
+
+- [x] Remove padding, border, and extra word spacing at internal paragraph
+  and list typing-segment boundaries; reserve navigation gutter once per
+  semantic block.
+- [x] Keep code navigation markers visible in short code blocks; reserve the
+  marker gutter and retain horizontal scrolling styles for long code lines.
+- [x] Determine multiline exact-code completion from every eligible line,
+  not only the first non-empty typing segment.
+- [x] Retain the mounted document stage and input during navigation where
+  practical, without delaying correctness or focus recovery.
+
+### Regression proof
+
+- [x] Reproduce the final-sentence/deferred-save/navigation race; verify there
+  is no invalid-checkpoint error and close/reopen restores completed and
+  partial progress.
+- [x] Force a checkpoint write failure in the writer test, then verify the next
+  explicit flush retries the latest coherent progress without a retry loop.
+- [x] Complete out of order within a document; verify input completion
+  and timer completion both advance to unfinished content and show results
+  only after all required content is complete.
+- [x] Verify a completed marker is disabled and stale activation leaves the
+  active sentence unchanged; verify partial markers restore input.
+- [x] Verify retained range coverage handles overlap, fragments, and
+  cross-chunk sentences without treating unresolved mapping as complete.
+- [x] Verify paragraph/list word spacing at segment boundaries and marker
+  visibility in the scratch note; verify multiline exact code in automated
+  tests.
+- [ ] In Obsidian, verify long code lines remain horizontally scrollable and
+  cross-chunk completion/resume works through the full workflow.
+- [ ] Verify stage and input continuity during sentence navigation in
+  Obsidian.

@@ -9,6 +9,12 @@ list stall remains unconfirmed. Treat the hazards as implementation targets
 and verify the user-visible outcomes in Obsidian. Do not describe the suspected
 runtime causes as reproduced facts.
 
+The follow-up review of `a56ae734` did not run tests or Obsidian. Treat its
+checkpoint, projection completion, pending-range, marker, spacing, and code
+navigation findings as source-level hazards that require regression coverage
+and runtime acceptance; the generic checkpoint notification and exact CSS
+clipping behavior remain unconfirmed at runtime.
+
 ## Canonical ownership
 
 Use one representation for each responsibility:
@@ -57,9 +63,10 @@ LineSession projection, and checkpoint restore all consume and update this
 record. Do not keep a second checkpoint-only or renderer-only progress model.
 Build the visible document from the original ordered chunks and source Markdown,
 not the active focused projection. A projection supplies only the active input
-position and its live typing state. Keep every eligible sentence marker
-available after forward or backward jumps; render prior partial and completed
-feedback from the canonical range record and leave skipped ranges pending.
+position and its live typing state. Keep pending and partial sentence markers
+available after forward or backward jumps; completed markers remain visible
+but disabled. Render prior partial and completed feedback from the canonical
+range record and leave skipped ranges pending.
 
 Define the user-visible transitions as follows:
 
@@ -67,11 +74,9 @@ Define the user-visible transitions as follows:
   input immediately.
 - A jump preserves the exact partial typed value and feedback at the previous
   range. It neither completes that range nor marks intervening ranges as typed.
-- A previously completed sentence can be selected and typed again from its
-  first character. Preserve its unique completion state; new keystrokes may
-  contribute to typing activity statistics but cannot earn duplicate
-  completion credit. Before moving away, merge the new activity into the same
-  original chunk totals.
+- A completed sentence cannot be reactivated from its marker. Ignore stale
+  activation events for completed ranges. Pending and partial sentences remain
+  selectable, and returning to a partial sentence restores its typed value.
 - Restarting a chunk clears all typed ranges and chunk counters for that
   original chunk and preserves every other chunk's progress and counters.
 - Completing the last sentence does not complete or finalize the document
@@ -81,6 +86,38 @@ Define the user-visible transitions as follows:
   for skipped content.
 - Closing or switching away saves completed and partial ranges plus the active
   source anchor. Resume restores those ranges and partial input without replay.
+
+## Whole-document completion and navigation
+
+A focused LineSession reports only whether its current projection is finished.
+The practice view owns the whole-document decision and uses the same transition
+after input and timer ticks: capture the current projection, resolve actual
+completion for each semantic sentence from retained range coverage, activate
+the earliest unfinished eligible sentence, or show results only when every
+required range is complete. A completed target is not an unfinished target.
+Sentence coverage can combine overlapping or fragmented saved ranges and can
+span multiple chunks. Unresolved visual mapping never proves completion; keep
+unresolved eligible text typeable through its existing practice representation.
+
+Checkpoint snapshots are deferred but coherent. Before replacing a projection,
+capture its state against that projection's own range metadata. A scheduled
+snapshot must either read the current session and its matching projection at
+flush time or be replaced after navigation; it must not combine an old session
+with new offsets. Preserve the active writer ownership check. On storage failure,
+retain dirty progress and retry on the next ordinary save or lifecycle flush
+using the latest coherent snapshot. Do not add a transaction layer or retry
+loop.
+
+## Inline spacing and code markers
+
+Paragraph and list typing segments inherit their natural text flow. Internal
+segment boundaries add no horizontal padding or border, and Inline document
+word spacing is consistent with ordinary prose. Put any navigation gutter on
+the semantic paragraph/list container once, not on each typing segment. Keep
+code markers inside the visible content area of horizontally scrollable code.
+For multiline exact code, determine completion from every eligible code line;
+a marker may remain one per block. Preserve literal spaces, tabs, line breaks,
+and long-line scrolling.
 
 One canonical range record avoids separate state machines for navigation,
 rendering, and checkpoint persistence. Preserve existing per-chunk counters

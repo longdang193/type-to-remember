@@ -81,13 +81,14 @@ and a usable hit target without obscuring sentence text.
 - **AND** the selected sentence stays in the same paragraph after that prefix
 - **AND** text before the target is not omitted from the document
 
-#### Scenario: Keep all sentence markers available after a forward jump
+#### Scenario: Keep pending markers available after a forward jump
 
 - **GIVEN** the learner activates a later sentence while earlier eligible
   sentences are pending, partial, or complete
 - **WHEN** the active typing position moves forward
 - **THEN** the full source document remains the presentation source
-- **AND** earlier eligible sentences remain visible and navigable
+- **AND** earlier pending or partial sentences remain visible and navigable
+- **AND** earlier completed sentences remain visible with disabled markers
 - **AND** their structure and retained character feedback remain unchanged
 - **AND** skipped ranges remain pending without receiving practice credit
 
@@ -268,18 +269,19 @@ SHALL remain independently addressable in either representation.
 Sentence navigation SHALL support repeated jumps without changing the saved
 Inline preference or adding a separate visible practice action. Skipped text
 SHALL remain pending and receive no completion, statistics, or scheduling
-credit. Genuine prior progress SHALL remain available; revisiting completed
-text SHALL NOT duplicate progress or credit.
+credit. Genuine prior progress SHALL remain available. Pending and partial
+sentences SHALL remain selectable; completed sentences SHALL remain visible
+but their markers SHALL be disabled and activation SHALL be ignored.
 
 #### Scenario: Jump without awarding skipped progress
 
-- **GIVEN** the learner navigates past pending text or revisits a completed
-  sentence
+- **GIVEN** the learner navigates past pending text or attempts to activate a
+  completed sentence
 - **WHEN** the new target becomes active
 - **THEN** skipped text remains pending and receives no completion, statistics,
   or scheduling credit
 - **AND** actual prior progress remains available
-- **AND** revisiting completed text does not duplicate progress or credit
+- **AND** a completed sentence does not become the active target
 
 #### Scenario: Navigate duplicate sentences and reflow
 
@@ -321,19 +323,28 @@ that state, preserving prior ranges and leaving skipped ranges untouched.
 - **AND** the new LineSession covers the selected sentence through the
   remaining practice content
 
-### Requirement: Retype completed sentences without duplicate credit
+### Requirement: Keep completed sentence markers disabled
 
-A previously completed sentence SHALL remain selectable and typeable. New
-keystrokes SHALL count as typing activity, but SHALL NOT award unique document
-or chunk completion again. Retyping SHALL begin at the sentence's first
-character and merge new activity into the same original chunk totals.
+A sentence with complete retained practice coverage SHALL remain visible in
+the source document, but its marker SHALL be disabled and distinguishable from
+pending or partial markers. The navigation handler SHALL reject activation of
+a completed target, including stale activation events. Completion SHALL be
+determined from actual retained range coverage, not one exact range ID.
 
-#### Scenario: Retype a completed sentence
+#### Scenario: Ignore a completed sentence marker
 
-- **GIVEN** a sentence was previously completed
-- **WHEN** the learner selects and types it again
-- **THEN** new keystrokes may contribute to typing activity statistics
-- **AND** unique completion and chunk completion are not awarded twice
+- **GIVEN** a sentence's eligible text is fully complete, possibly across
+  multiple or overlapping retained ranges
+- **WHEN** the learner views or attempts to activate its marker
+- **THEN** the marker remains visible and disabled
+- **AND** the active practice position does not change
+
+#### Scenario: Keep a partial sentence selectable
+
+- **GIVEN** a sentence has retained partial input but is not complete
+- **WHEN** the learner activates its marker
+- **THEN** it becomes the active target
+- **AND** its prior partial input is restored
 
 #### Scenario: Restart the active chunk
 
@@ -358,6 +369,92 @@ character and merge new activity into the same original chunk totals.
 - **THEN** the chunk receives no completion credit
 - **AND** it may be completed only after all required eligible content is
   actually practised
+
+#### Scenario: Return to the earliest unfinished sentence
+
+- **GIVEN** completed and pending sentences occur before and after the active
+  sentence, including a sentence whose eligible text spans multiple chunks
+- **WHEN** the active projection finishes or its timer reaches completion
+- **THEN** the next unfinished sentence after the current position becomes
+  active when one remains
+- **AND** when no later unfinished sentence remains, the earliest unfinished
+  sentence becomes active
+- **AND** completed sentences are skipped
+- **AND** all required content must be complete before whole-document results
+  are shown
+
+#### Scenario: Do not finish whole-document practice from a projection
+
+- **GIVEN** a focused projection reports finished while required document text
+  remains pending
+- **WHEN** typing or a timer tick observes that finished phase
+- **THEN** the shared whole-document completion decision selects unfinished
+  content
+- **AND** the results view is not shown
+
+### Requirement: Keep deferred checkpoints coherent across navigation
+
+Deferred checkpoint construction SHALL use a session and projection whose
+range metadata belong to the same navigation state. Before replacing a
+projection, its latest progress SHALL be captured against that projection.
+Pending deferred work SHALL be replaced or resolved against the current
+coherent state while retaining the active writer ownership guard.
+
+#### Scenario: Navigate before a deferred save flushes
+
+- **GIVEN** a checkpoint save is pending for the active sentence projection
+- **WHEN** the learner activates another sentence before the flush
+- **THEN** the old projection is captured with its own offsets and typed value
+- **AND** the deferred save uses one coherent current session/projection
+- **AND** checkpoint validation accepts the valid progress
+
+### Requirement: Retry failed checkpoint writes
+
+When a checkpoint write fails, dirty progress SHALL remain available for retry
+on the next ordinary save or lifecycle flush using the latest coherent
+snapshot. Retry behavior SHALL NOT use an aggressive loop or remove checkpoint
+validation.
+
+#### Scenario: Retry a failed checkpoint write
+
+- **GIVEN** a checkpoint write fails while the attempt remains active
+- **WHEN** the next ordinary save or close flush occurs
+- **THEN** the latest coherent dirty progress is attempted again
+- **AND** an older snapshot cannot overwrite newer progress
+
+### Requirement: Preserve Inline spacing across typing segments
+
+Internal typing-segment boundaries in Inline paragraphs and list items SHALL
+not add visible horizontal padding, borders, or extra word spacing. Reserve
+navigation gutter space once at the semantic block level. Actual source word
+separators and exact-code whitespace SHALL remain meaningful.
+
+#### Scenario: Render adjacent paragraph segments
+
+- **GIVEN** one paragraph is represented by multiple typing segments
+- **WHEN** the paragraph is displayed or a sentence becomes active
+- **THEN** segment boundaries add no visible gap
+- **AND** paragraph wrapping and ordinary word spacing remain natural
+
+### Requirement: Keep code markers visible and multiline completion accurate
+
+Sentence or block navigation markers in horizontally scrollable code SHALL
+remain fully visible in a reserved code-block gutter. Long code lines SHALL
+remain horizontally scrollable. Completion for multiline exact code SHALL
+require all eligible code content, not only the first non-empty segment.
+
+#### Scenario: Navigate a short code block
+
+- **GIVEN** a short eligible code block has a navigation marker
+- **WHEN** the code block is rendered or horizontally scrolled
+- **THEN** the marker remains visible and does not cover code text
+- **AND** long code lines retain horizontal scrolling
+
+#### Scenario: Complete multiline exact code
+
+- **GIVEN** an eligible exact-code block contains multiple non-empty lines
+- **WHEN** the first line is completed but later lines remain pending
+- **THEN** the code block and its containing practice range remain incomplete
 
 ### Requirement: Preserve eligible code and exact whitespace in place
 

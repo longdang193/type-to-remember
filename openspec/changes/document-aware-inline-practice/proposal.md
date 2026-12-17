@@ -37,10 +37,10 @@ to-list stall is still unknown.
   remaining practice content. Restarting a chunk clears only that chunk's
   ranges and counters.
 - Jumps preserve partial and completed feedback. The selected sentence becomes
-  typeable immediately, including a previously completed sentence. Repeated
-  typing may count as new typing activity, but cannot increase unique
-  completion or award the same chunk completion twice. Skipped content stays
-  pending. Reaching the final sentence does not complete a document with gaps.
+  typeable immediately when it is pending or partial. Completed sentences
+  remain visible with disabled markers and cannot become active targets.
+  Skipped content stays pending. Reaching the end of one focused projection
+  does not complete a document with unfinished required content.
 - Save non-contiguous completed and partial ranges with the active sentence so
   close and resume restore the same state without replaying input.
 - Capture coarse source-block ownership before text simplification, splitting,
@@ -106,6 +106,18 @@ to-list stall is still unknown.
   whole-note Inline Copy resume.
 - Correct per-chunk counters, defer checkpoint construction to flush, and use
   the session engine's Unicode character semantics.
+- Build each deferred checkpoint from one coherent current session and
+  projection. Navigation first captures the old projection, then replaces any
+  pending save with the current state; failed writes retain dirty progress for
+  a later ordinary flush or close.
+- Use one whole-document completion decision for input and timer transitions.
+  Resolve the earliest unfinished sentence from actual retained range
+  coverage, including overlapping ranges and sentences spanning chunks; do not
+  treat an unresolved visual mapping as completion.
+- Keep Inline word spacing consistent across internal typing-segment
+  boundaries. Keep code-block navigation markers visible within horizontally
+  scrolling code, and determine multiline code completion from all eligible
+  code content.
 - Replace obsolete tests that assert scroll-only navigation or whole-document
   fallback. Verify behavior with targeted automated checks and a short
   Obsidian smoke check. Include real caret placement, immediate typing and
@@ -135,3 +147,11 @@ reported symptoms plus static source hazards. Its author did not run tests or
 reproduce the behavior in Obsidian. In particular, paragraph-to-list stalls
 and actual native caret/focus behavior remain runtime acceptance checks, not
 confirmed root causes or completed fixes.
+
+The follow-up review of `a56ae734` identifies checkpoint/session projection
+mixing, divergent timer and input completion paths, unreliable pending-sentence
+resolution, enabled completed markers, segment-boundary spacing, and code
+marker/multiline completion hazards. These are source-level findings, not
+runtime reproductions: the review did not run tests or Obsidian. The exact
+checkpoint exception and code-marker clipping remain runtime checks. Record
+the required behavior and verify it before treating the findings as resolved.

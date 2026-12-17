@@ -1784,6 +1784,42 @@ describe('Exact-code keyboard controls', () => {
 		vi.unstubAllGlobals();
 	});
 
+	it('keeps multiline exact-code sentence incomplete until every eligible line is complete', async () => {
+		const markdown = '```ts\nconst a = 1;\n\nconst b = 2;\n```';
+		const { view } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: true, codeBlockMode: 'exact' },
+		});
+		const session = getActiveSession(view);
+		const state = view as unknown as {
+			stage: LineStage;
+			originalChunks: Chunk[];
+			anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): Array<{ chunkIndex: number; startOffset: number; endOffset: number }>;
+			isAnchorComplete(main: LineSession, anchor: InlineDocumentAnchor): boolean;
+			documentProgress: { activeSentenceId: string | null; ranges: Array<{ rangeId: string; chunkId: string; startOffset: number; endOffset: number; typed: string; completed: boolean }> };
+		};
+		const built = (state.stage as unknown as { sourceDoc: { status: 'ready'; markers: InlineDocumentAnchor[] } }).sourceDoc;
+		const marker = built.markers[0];
+		const chunk = state.originalChunks[0];
+		if (!marker || !chunk) throw new Error('Expected an exact-code block marker and chunk');
+		const bounds = state.anchorBounds(session, marker);
+		expect(bounds).toHaveLength(2);
+
+		const progress = bounds.map((bound) => ({
+			rangeId: `${chunk.id}:${bound.startOffset}:${bound.endOffset}`,
+			chunkId: chunk.id,
+			startOffset: bound.startOffset,
+			endOffset: bound.endOffset,
+			typed: chunk.text.slice(bound.startOffset, bound.endOffset),
+			completed: true,
+		}));
+		state.documentProgress = { activeSentenceId: null, ranges: progress.slice(0, 1) };
+		expect(state.isAnchorComplete(session, marker)).toBe(false);
+
+		state.documentProgress.ranges = progress;
+		expect(state.isAnchorComplete(session, marker)).toBe(true);
+	});
+
 	it('uses Tab for four spaces and exposes an accessible chunk restart control', async () => {
 		const markdown = '```ts\n    let x = 1;\n```';
 		const { view, root } = await setupView({
@@ -2300,6 +2336,41 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		expect(sessions[0]?.sessionId).toBe(attemptId);
 		expect(sessions[0]?.weakWords).toEqual([{ word: 'alpha', errors: 1 }]);
 		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
+		await reopened.view.onClose();
+	});
+
+	it('saves the completed final sentence coherently before wrapping to an earlier gap', async () => {
+		const markdown = 'Alpha bravo. Charlie delta.';
+		const h = await setupCheckpointHarness({ markdownByPath: { 'note.md': markdown } });
+		h.root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = h.root.querySelector('input')!;
+		input.value = 'Charlie delt';
+		input.dispatch('input');
+		input.value = 'Charlie delta.';
+		input.dispatch('input');
+
+		const wrapped = getActiveSession(h.view);
+		expect(wrapped.snapshot().chunk?.text).toMatch(/^Alpha bravo\./);
+		input.value = 'Al';
+		input.dispatch('input');
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('note.md')) ?? 'null') as AttemptCheckpoint | null;
+		expect(saved?.documentProgress?.ranges).toEqual(expect.arrayContaining([
+			expect.objectContaining({ typed: 'Charlie delta.', completed: true }),
+			expect.objectContaining({ typed: 'Al', completed: false }),
+		]));
+		expect(saved?.position.chunkId).toBe(wrapped.snapshot().chunk?.id);
+
+		await h.view.onClose();
+		const reopened = await h.openView();
+		const restored = (reopened.view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } }).documentProgress;
+		expect(restored.ranges).toEqual(expect.arrayContaining([
+			expect.objectContaining({ typed: 'Charlie delta.', completed: true }),
+			expect.objectContaining({ typed: 'Al', completed: false }),
+		]));
+		expect(reopened.root.querySelector('input')?.value).toBe('Al');
 		await reopened.view.onClose();
 	});
 
