@@ -1288,3 +1288,153 @@ migration framework.
 - **THEN** the checkpoint is rejected using the existing pipeline-version
   compatibility check
 - **AND** a fresh attempt is available without a migration framework
+
+### Requirement: Complete sentences only after checking required coverage
+
+An Inline sentence SHALL be complete only when every required character in
+every anchor range has accepted coverage. Stop on error being disabled permits
+incorrect entered characters, but SHALL NOT permit missing characters to be
+treated as complete. Missing input SHALL remain incomplete under either error
+setting. Completion SHALL agree across markers, navigation, automatic
+progression, Resume, and whole-document completion.
+
+#### Scenario: Keep a typed prefix incomplete
+
+- **GIVEN** the required sentence is `Congestion control to protect the network`
+- **WHEN** the learner types only `Congestion`
+- **THEN** only the entered prefix has typed feedback
+- **AND** the remaining characters remain pending
+- **AND** the sentence is incomplete with Stop on error enabled or disabled
+- **AND** its marker remains available
+
+#### Scenario: Require every character when errors are allowed
+
+- **GIVEN** Stop on error is disabled and a required sentence has untyped
+  characters after its first correctly typed character
+- **WHEN** sentence completion is evaluated
+- **THEN** the sentence remains incomplete until all required characters have
+  been entered or explicitly auto-consumed under the matching rules
+
+#### Scenario: Reject incorrect required characters when errors stop input
+
+- **GIVEN** Stop on error is enabled and at least one required character is
+  incorrect or missing
+- **WHEN** sentence completion is evaluated
+- **THEN** the sentence remains incomplete
+
+### Requirement: Keep sentence markers synchronized with completion
+
+Each sentence marker's disabled state SHALL reflect the current shared
+completion decision after input, source-document reconciliation, navigation,
+progress restoration, and explicit restart. Marker synchronization SHALL NOT
+depend on whether character-span rendering changes. Reusing the mounted stage
+or marker node SHALL NOT preserve stale completion state.
+
+#### Scenario: Re-enable a reused marker when its sentence is partial
+
+- **GIVEN** a sentence marker was disabled by an earlier completion state
+- **AND** current canonical progress says that sentence is partial or pending
+- **WHEN** the learner navigates and the source document reuses its marker node
+- **THEN** the marker becomes enabled
+- **AND** its character feedback reflects current progress
+- **AND** the stage and input remain mounted
+
+#### Scenario: Disable a marker only after full completion
+
+- **GIVEN** a sentence is incomplete
+- **WHEN** input or a render refreshes marker state
+- **THEN** its marker remains enabled
+- **WHEN** all required characters become complete
+- **THEN** its marker becomes disabled without requiring navigation away and back
+
+### Requirement: Capture progress across sequential practice
+
+When a focused projection is replaced or checkpointed, the system SHALL capture
+actual edits across the outgoing projection, including later sentences reached
+sequentially after the original marker selection. It SHALL use current session
+state and the canonical edited interval. Untouched pending or merely restored
+suffixes SHALL NOT overwrite retained progress. Genuine completed neighboring
+coverage SHALL remain complete until explicit restart.
+
+#### Scenario: Retain sequentially reached text and partial progress
+
+- **GIVEN** practice begins at an earlier sentence and sequential typing
+  completes a later sentence before partially typing `Congestion`
+- **WHEN** the learner jumps to another sentence
+- **THEN** the completed later sentence remains complete
+- **AND** the `Congestion` prefix and its feedback remain partial
+- **AND** untouched later content remains pending
+
+### Requirement: Prefer current edits within edited progress intervals
+
+A current edit SHALL supersede older partial coverage within its canonical
+edited interval, including a shorter value or deletion to an empty value.
+Retained partial progress applies outside the current edited interval.
+Completed coverage remains complete until explicit restart. Completion,
+rendering, and restoration SHALL use the same precedence.
+
+#### Scenario: Apply a shorter correction over an older partial
+
+- **GIVEN** retained progress contains a longer partial value for a sentence
+- **WHEN** the learner backspaces to a shorter prefix or deletes the value
+- **AND** navigates away or saves
+- **THEN** the latest edited interval contains only the shorter value or no
+  typed value
+- **AND** characters removed by the edit are not restored from the older range
+
+### Requirement: Base automatic skipping on the current canonical sentence
+
+Automatic skipping SHALL resolve the sentence containing the actual canonical
+caret, not a stale sentence ID from the original marker selection. It SHALL NOT
+leave that current sentence while required characters remain.
+
+#### Scenario: Do not skip an unfinished current sentence
+
+- **GIVEN** an earlier marker-selected sentence is followed by sequential
+  progress into a different sentence
+- **AND** the sentence at the current canonical caret is unfinished
+- **WHEN** a later sentence is already complete and an input event is handled
+- **THEN** automatic progression stays on the unfinished current sentence
+- **AND** it advances only after that sentence is complete
+
+### Requirement: Resume from canonical progress
+
+Resume SHALL use the saved original chunk identity and canonical character
+offset as its primary position; sentence identity is supplementary. If the
+position is unavailable, excluded, or complete, Resume SHALL choose the
+earliest unfinished eligible position and retain valid partial progress. The
+session remains paused until the learner explicitly chooses Resume.
+
+#### Scenario: Resume after sequential progress beyond the selected marker
+
+- **GIVEN** a checkpoint's sentence ID identifies the initial marker target
+- **AND** its canonical position is later because practice continued
+  sequentially
+- **WHEN** the learner selects Resume
+- **THEN** practice restores at the saved canonical chunk and character offset
+- **AND** retained completed and partial ranges remain intact
+
+### Requirement: Use required practice characters for whole-document completion
+
+Whole-document completion SHALL use the same required-character policy as
+sentence completion. Required word spaces and exact-code whitespace count.
+Automatically consumed structural separators and excluded content SHALL NOT
+become independent required targets. Eligible required content remains
+practicable through canonical fallback when a visual sentence anchor cannot
+be resolved.
+
+#### Scenario: Complete sentences across a structural separator
+
+- **GIVEN** every eligible sentence in a document is complete and the ranges
+  are separated by an automatically consumed structural separator
+- **WHEN** whole-document completion is evaluated
+- **THEN** the separator does not block completion
+- **AND** required word spaces within the sentences remain required
+
+#### Scenario: Keep unresolved required content available
+
+- **GIVEN** eligible canonical practice content has no resolvable visual
+  sentence anchor
+- **WHEN** the practice view resolves pending work or completion
+- **THEN** the unresolved content is not treated as complete
+- **AND** it remains typeable through the existing canonical fallback

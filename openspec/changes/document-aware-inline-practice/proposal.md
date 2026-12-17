@@ -236,3 +236,11 @@ keystroke-level no-skip behavior, effective Resume compatibility, and
 read-only extraction/rendering boundaries. Its Type Block requirement is
 specified as the separate P1 change `exclusive-type-block-practice`; P0
 corrections remain independent of that feature.
+
+The static review of `fc904f1` finds the premature successful return still in
+the per-character completion loop and identifies additional source-level
+risks in reused marker synchronization, sequential progress capture, live vs.
+retained partial precedence, automatic skipping, whole-document whitespace
+coverage, and canonical-position Resume. The review did not reproduce the
+combined sequence in Obsidian. This follow-up tightens the behavioral contract
+and regression targets without adding a new progress or completion subsystem.

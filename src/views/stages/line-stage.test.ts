@@ -165,6 +165,57 @@ describe('inline document controls', () => {
 		expect(sentenceButtonLabel('It uses a three-way handshake.')).toBe('Go to sentence: It uses a three-way handshake.');
 	});
 
+	it('refreshes reused sentence markers when completion changes without changing character spans', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+		const md = 'First sentence. Second sentence.';
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const session = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		let complete = false;
+		const host: StageHost = {
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => session,
+			level: () => 1,
+			matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null,
+			renderChunkOrigin: () => {},
+			pace: () => 40,
+			afterRender: () => {},
+			sourceMarkdown: (path) => (path === 'note.md' ? md : undefined),
+			isSentenceComplete: () => complete,
+		};
+		const root = new TestElement('div', doc);
+		const stage = new LineStage(host);
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+
+		const marker = root.querySelectorAll('.ttr-sentence-btn')[0]!;
+		const spans = root.querySelectorAll('.ttr-char');
+		expect(marker.disabled).toBe(false);
+
+		complete = true;
+		stage.render();
+		expect(marker.disabled).toBe(true);
+		expect(root.querySelectorAll('.ttr-char')).toEqual(spans);
+
+		complete = false;
+		stage.render();
+		expect(marker.disabled).toBe(false);
+		expect(root.querySelectorAll('.ttr-char')).toEqual(spans);
+	});
+
 	it('renders leading, internal, trailing, and whole-paragraph read-only gaps and mixed lists with source context', () => {
 		const doc = { activeElement: null as TestElement | null };
 		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });

@@ -26,6 +26,18 @@ keyboard escape/IME behavior, mounted presentation, exercise limits, and
 learning-level fallback. It reviewed proposal artifacts only; it did not run
 tests or verify these behaviors in Obsidian.
 
+The static review of `fc904f1` reports that the per-character completion loop
+still returns success before validating the remaining characters. It also
+identifies source-level hazards where a reused marker can retain stale disabled
+state, sequentially reached progress is excluded by a stale selected-sentence
+filter, persisted partial coverage can hide newer live edits, automatic skip
+uses the original selected sentence after the caret advances, raw chunk
+coverage can treat non-required structural separators as missing, and Resume
+can target a stale sentence ID instead of the canonical position. The review
+describes these as source findings and explicitly says the combined runtime
+sequence was not reproduced in Obsidian. Treat the requested fixes as required
+behavior; retain Obsidian reproduction and smoke checks as open acceptance.
+
 ## Canonical ownership
 
 Use one representation for each responsibility:
@@ -86,6 +98,12 @@ For live completion, inspect every required character in every anchor range;
 an accepted live character is not sufficient to return success for the whole
 sentence. Return incomplete as soon as a required character lacks accepted
 coverage and complete only after the entire range set has passed.
+An incomplete range remains incomplete when Stop on error is disabled; that
+setting permits incorrect typed characters but never missing required
+characters. Live input for the current edited interval takes precedence over
+older partial records, including deletion to an empty prefix. Preserve genuine
+completed coverage until explicit restart and use retained partial coverage
+outside the current edited interval.
 Build the visible document from the original ordered chunks and source Markdown,
 not the active focused projection. A projection supplies only the active input
 position and its live typing state. Keep pending and partial sentence markers
@@ -97,8 +115,23 @@ Define the user-visible transitions as follows:
 
 - Activating an unfinished sentence moves the active position and focuses the
   input immediately. Completed sentences cannot be reactivated.
+- Marker disabled state is synchronized from the current shared completion
+  decision whenever the source document is reconciled, an input event changes
+  progress, or progress is restored/reset. Marker refresh is independent of
+  whether character spans need DOM updates; reusing the stage cannot preserve
+  stale disabled state.
 - A jump preserves the exact partial typed value and feedback at the previous
   range. It neither completes that range nor marks intervening ranges as typed.
+- Capture actual edits made throughout the outgoing sequential projection,
+  including sentences reached after the original marker selection. Use the
+  canonical edited interval and current session state; untouched pending or
+  restored suffixes do not overwrite retained progress.
+- Live edits are authoritative inside their edited interval, including a
+  shorter value or deletion to empty. Retained partials apply outside that
+  interval, and genuine completed coverage persists until explicit restart.
+- Automatic skipping resolves the sentence containing the actual canonical
+  caret. A later completed sentence cannot cause the current unfinished
+  sentence to be abandoned.
 - A completed sentence cannot be reactivated from its marker. Ignore stale
   activation events for completed ranges. Pending and partial sentences remain
   selectable, and returning to a partial sentence restores its typed value.
@@ -109,8 +142,15 @@ Define the user-visible transitions as follows:
 - A chunk earns completion credit only after all of its required eligible
   content has actually been practised. No jump or partial range grants credit
   for skipped content.
+- Sentence and document completion use one required-character policy.
+  Required word spaces and exact-code whitespace count; consumed structural
+  separators and excluded content are not independent required targets.
+  Required canonical content remains typeable if a visual anchor is missing.
 - Closing or switching away saves completed and partial ranges plus the active
-  source anchor. Resume restores those ranges and partial input without replay.
+  original chunk identity and canonical offset. Resume restores those ranges
+  and partial input without replay; sentence ID is supporting metadata. If the
+  saved position is invalid, excluded, or complete, resume at the earliest
+  unfinished eligible position.
 
 ## Whole-document completion and navigation
 
@@ -466,3 +506,9 @@ These are delivery priorities, not runtime stages or approval gates.
 The revised proposal review conditionally approves the direction and recommends
 these behavioral clarifications. It does not report implementation changes,
 test results, or a reproduced Obsidian hover defect.
+
+The review of `fc904f1` is static source evidence. It did not run tests or
+reproduce the full Congestion navigation sequence in Obsidian. Its completion,
+marker, capture, precedence, skipping, whole-document coverage, and Resume
+findings are recorded as required behavior and acceptance targets, not as
+runtime-confirmed symptoms.

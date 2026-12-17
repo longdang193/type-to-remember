@@ -1189,6 +1189,7 @@ export class LineStage implements Stage {
 		const textChanged = dom.text !== segText || dom.styleKey !== styleKey || dom.anchorKey !== anchorKey;
 		const statesMatch = dom.spans.every((_span, localIndex) => dom.states[localIndex] === (line.charStates[seg.charStart + localIndex] ?? 'pending'));
 		if (!textChanged && statesMatch && dom.status === line.status && dom.typed === line.typed && dom.cursor === line.cursor) {
+			this.updateSentenceMarkerStates(dom);
 			return;
 		}
 		if (textChanged) {
@@ -1255,13 +1256,7 @@ export class LineStage implements Stage {
 		for (let i = 0; i < dom.spans.length; i++) {
 			this.updateSourceCharacter(dom, line, seg.charStart + i, i);
 		}
-		dom.prompt.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
-			const id = button.dataset.sentenceAnchorId;
-			const anchor = id && this.sourceDoc?.status === 'ready'
-				? this.sourceDoc.markers.find((item) => item.id === id)
-				: undefined;
-			button.disabled = Boolean(anchor && this.isSentenceComplete(anchor));
-		});
+		this.updateSentenceMarkerStates(dom);
 		const typedCp = Array.from(line.typed).length;
 		const isDone = line.status === 'completed' || (line.status === 'active' && !isActiveSeg && typedCp >= seg.charEnd);
 		dom.row.toggleClass('ttr-inline-active', isActiveSeg);
@@ -1270,6 +1265,16 @@ export class LineStage implements Stage {
 		if (dom.row.dataset.lineId !== line.id) dom.row.dataset.lineId = line.id;
 		dom.typed = line.typed;
 		dom.cursor = line.cursor;
+	}
+
+	private updateSentenceMarkerStates(dom: InlineSegDom): void {
+		dom.prompt.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
+			const id = button.dataset.sentenceAnchorId;
+			const anchor = id && this.sourceDoc?.status === 'ready'
+				? this.sourceDoc.markers.find((item) => item.id === id)
+				: undefined;
+			button.disabled = Boolean(anchor && this.isSentenceComplete(anchor));
+		});
 	}
 
 	private updateSourceSegmentProgress(

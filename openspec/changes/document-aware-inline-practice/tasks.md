@@ -378,3 +378,62 @@ phase.
 The independent P1 Type Block setting and its extraction tasks are specified in
 `openspec/changes/exclusive-type-block-practice`; those tasks remain separate
 from the P0 inline corrections.
+
+## Phase 10 — Reconcile inline completion and retained progress
+
+The static review of `fc904f1` finds the earlier premature-success control flow
+still present and identifies source-level risks in marker synchronization,
+sequential capture, live-vs-retained precedence, automatic skipping,
+whole-document required coverage, and Resume position selection. The review did
+not reproduce the combined Congestion navigation sequence in Obsidian. Treat
+runtime symptoms as unconfirmed until the interaction checks below are run.
+
+### P0 — Use one complete and current progress decision
+
+- [x] Remove successful early returns from per-character sentence validation;
+  return complete only after every required character in every anchor range
+  has accepted coverage. Missing input remains incomplete with Stop on error
+  both on and off.
+- [x] Synchronize reused sentence marker disabled state after render,
+  navigation, input, restore, and restart independently from character-span
+  change detection. Avoid rebuilding the document solely to refresh markers.
+- [x] Capture actual edited intervals throughout the outgoing projection,
+  including sentences reached sequentially after initial marker selection;
+  leave untouched pending/restored suffixes unchanged and preserve completed
+  neighboring ranges.
+- [x] Prefer current edits over old partials inside the edited interval,
+  including shorter/backspaced values and deletion to empty. Retain old partial
+  coverage only outside that interval and keep completed progress until restart.
+- [x] Base automatic skipping on the sentence at the actual canonical caret;
+  a later completed sentence cannot skip an unfinished current sentence.
+- [x] Use the shared required-character policy for whole-document completion:
+  require word spaces and exact-code whitespace, ignore consumed structural
+  separators and excluded content, and keep unresolved required text typeable.
+- [x] Restore Resume from original chunk identity and canonical offset, using
+  sentence ID only as a hint; if unavailable or complete, choose the earliest
+  unfinished eligible position and retain valid partial progress.
+
+### Regression proof
+
+- [x] Add targeted tests for one-character and one-word prefixes, Stop on error
+  both on/off, missing and incorrect characters, and full sentence completion.
+- [x] Test that a reused disabled marker becomes enabled when its current
+  completion predicate becomes false without changing character spans; verify
+  completion/reset refreshes it immediately.
+- [x] Test sequential completion and partial `Congestion` capture followed by
+  navigation, Backspace/delete corrections, navigation, and checkpoint resume.
+- [x] Test that a later completed sentence cannot trigger automatic skipping
+  while the sentence at the current canonical caret is unfinished.
+- [x] Test whole-document completion with required interword spaces,
+  auto-consumed structural separators, excluded content, unresolved anchors,
+  and configured timed/word-count limits.
+- [ ] Test Resume after sequential progress beyond the originally selected
+  sentence, plus unavailable, excluded, and already-complete saved positions.
+- [ ] In Obsidian, reproduce the fresh-note Congestion scenario with Stop on
+  error on/off: type `Congestion`, navigate away and back, confirm marker,
+  prefix feedback, caret, and partial input; then complete it and verify marker
+  state. Also reach the sentence sequentially and verify checkpoint Resume.
+
+The review is static evidence: it did not run tests or reproduce the combined
+runtime sequence. Keep these tasks open until automated and Obsidian checks
+establish the outcomes.

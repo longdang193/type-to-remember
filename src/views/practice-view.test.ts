@@ -1824,6 +1824,7 @@ describe('Exact-code keyboard controls', () => {
 		const state = view as unknown as {
 			stage: LineStage;
 			originalChunks: Chunk[];
+			matchOptions: ReturnType<typeof toMatchOptions>;
 			anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): Array<{ chunkIndex: number; startOffset: number; endOffset: number }>;
 			isAnchorComplete(main: LineSession, anchor: InlineDocumentAnchor): boolean;
 			documentProgress: { activeSentenceId: string | null; ranges: Array<{ rangeId: string; chunkId: string; startOffset: number; endOffset: number; typed: string; completed: boolean }> };
@@ -1848,6 +1849,13 @@ describe('Exact-code keyboard controls', () => {
 
 		state.documentProgress.ranges = progress;
 		expect(state.isAnchorComplete(session, marker)).toBe(true);
+
+		state.documentProgress.ranges = progress.map((range) => ({
+			...range,
+			typed: range.typed.replace(' ', ''),
+		}));
+		state.matchOptions = { ...state.matchOptions, stopOnError: false };
+		expect(state.isAnchorComplete(session, marker)).toBe(false);
 	});
 
 	it('uses Tab for sentence navigation and exposes an explicit chunk restart control', async () => {
@@ -2016,6 +2024,20 @@ describe('focused sentence attempts', () => {
 		expect(root.querySelector('.ttr-results')).toBeNull();
 	});
 
+	it.each([true, false])('does not complete a focused sentence with a missing suffix (stopOnError=%s)', async (stopOnError) => {
+		const { root } = await setupView({
+			markdown: 'First sentence. Second sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, stopOnError },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'Second sentnce.';
+		input.dispatch('input');
+
+		expect(root.querySelectorAll('.ttr-sentence-btn')[1]?.disabled).toBe(false);
+		expect(root.querySelector('.ttr-results')).toBeNull();
+	});
+
 	it('restores overlapping sentence edits and allows backspace without losing completed neighbors', async () => {
 		const { view, root } = await setupView({
 			markdown: 'First sentence. Second sentence. Third sentence. Fourth sentence.',
@@ -2036,6 +2058,25 @@ describe('focused sentence attempts', () => {
 		expect(progress.ranges).toContainEqual(expect.objectContaining({ typed: 'First sentence.', completed: true }));
 		expect(progress.ranges).toContainEqual(expect.objectContaining({ typed: 'Secon', completed: false }));
 		expect(root.querySelectorAll('.ttr-sentence-btn')[0]?.disabled).toBe(true);
+	});
+
+	it('supersedes a partial with deletion to empty while preserving completed neighbors', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		typeChars(getActiveSession(view), 'First sentence. ');
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const input = root.querySelector('input')!;
+		input.value = 'Second';
+		input.dispatch('input');
+		input.value = '';
+		input.dispatch('input');
+		root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+
+		const ranges = (view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } }).documentProgress.ranges;
+		expect(ranges).toContainEqual(expect.objectContaining({ typed: 'First sentence.', completed: true }));
+		expect(ranges).toContainEqual(expect.objectContaining({ typed: '', completed: false }));
 	});
 
 	it('keeps Unicode feedback aligned to expected source character widths', async () => {
@@ -2467,6 +2508,82 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		mockState.renderMarkdownReject = false;
 	});
 
+	it.each([null, 'stale-sentence-id'])('resumes at the canonical position when the saved sentence ID is %s', async (activeSentenceId) => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'Alpha bravo.\n\nCharlie delta echo.' },
+		});
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha bravo. Cha';
+		input.dispatch('input');
+		await h.view.onClose();
+
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('note.md')) ?? 'null') as AttemptCheckpoint;
+		saved.documentProgress = { ...(saved.documentProgress ?? { ranges: [] }), activeSentenceId };
+		h.adapter.files.set(cpFilePath('note.md'), JSON.stringify(saved));
+
+		const reopened = await h.openView();
+		const session = getActiveSession(reopened.view);
+		expect(session.snapshot().phase).toBe('paused');
+		expect(session.snapshot().chunk?.text).toMatch(/^Charlie delta echo/);
+		expect(findButton(reopened.root, 'Resume')).toBeDefined();
+		await reopened.view.onClose();
+	});
+
+	it('falls back to the earliest unfinished sentence when the saved canonical position is complete', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'Alpha bravo.\n\nCharlie delta echo.' },
+		});
+		const input = h.root.querySelector('input')!;
+		input.value = 'Alpha bravo. Cha';
+		input.dispatch('input');
+		await h.view.onClose();
+
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('note.md')) ?? 'null') as AttemptCheckpoint;
+		saved.position.characterOffset = 0;
+		if (saved.documentProgress) saved.documentProgress.activeSentenceId = null;
+		h.adapter.files.set(cpFilePath('note.md'), JSON.stringify(saved));
+
+		const reopened = await h.openView();
+		const session = getActiveSession(reopened.view);
+		expect(session.snapshot().phase).toBe('paused');
+		expect(session.snapshot().chunk?.text).toMatch(/^Charlie delta echo/);
+		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
+		await reopened.view.onClose();
+	});
+
+	it('captures a sequential partial across navigation, deletion, and checkpoint resume', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'First sentence. Middle sentence. Congestion control works. Last sentence.' },
+		});
+		h.root.querySelectorAll('.ttr-sentence-btn')[0]?.click();
+		const input = h.root.querySelector('input')!;
+		input.value = 'First sentence. Middle sentence. Congestion';
+		input.dispatch('input');
+		h.root.querySelectorAll('.ttr-sentence-btn')[3]?.click();
+
+		const viewState = h.view as unknown as {
+			documentProgress: { ranges: Array<{ typed: string; completed: boolean }> };
+		};
+		expect(viewState.documentProgress.ranges).toContainEqual(expect.objectContaining({ typed: 'Congestion', completed: false }));
+		h.root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+		const congestionInput = h.root.querySelector('input')!;
+		expect(congestionInput.value).toBe('Congestion');
+		congestionInput.value = '';
+		congestionInput.dispatch('input');
+		await h.view.onClose();
+
+		const reopened = await h.openView();
+		const resumed = getActiveSession(reopened.view);
+		expect(resumed.snapshot().phase).toBe('paused');
+		expect(reopened.root.querySelector('input')?.value).toBe('');
+		findButton(reopened.root, 'Resume')!.click();
+		const resumedInput = reopened.root.querySelector('input')!;
+		resumedInput.value = 'Congestion control works.';
+		resumedInput.dispatch('input');
+		expect(reopened.root.querySelectorAll('.ttr-sentence-btn')[2]?.disabled).toBe(true);
+		await reopened.view.onClose();
+	});
+
 	afterEach(() => {
 		vi.unstubAllGlobals();
 	});
@@ -2546,9 +2663,12 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		expect(resumedSession.snapshot().phase).toBe('paused');
 		expect(resumedSession.snapshot().activeSeconds).toBe(activeBeforeClose);
 		expect(resumedSession.snapshot().accuracy).toBeCloseTo(accuracyBeforeClose);
-		expect(resumedSession.snapshot().typed).toBe('Alpxa bravo. Cha');
+		expect(resumedSession.snapshot().typed).toBe('Cha');
 		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
-		expect(resumedSession.document()[0]?.lines[0]?.charStates[3]).toBe('wrong');
+		const resumedProgress = (reopened.view as unknown as {
+			documentProgress: { ranges: Array<{ typed: string; completed: boolean }> };
+		}).documentProgress;
+		expect(resumedProgress.ranges).toContainEqual(expect.objectContaining({ typed: 'Alpxa bravo.', completed: true }));
 
 		// Offers Resume and Start over in the pause overlay.
 		const resumeBtn = findButton(reopened.root, 'Resume');
@@ -2562,7 +2682,7 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		resumeInput.value = 'unrequested input';
 		resumeInput.dispatch('input');
 		expect(resumedSession.snapshot().phase).toBe('paused');
-		expect(resumedSession.snapshot().typed).toBe('Alpxa bravo. Cha');
+		expect(resumedSession.snapshot().typed).toBe('Cha');
 		expect(resumedViewState.documentProgress.activeSentenceId).toBe(activeSentenceId);
 
 		// Resume, finish remaining text, and verify finalized summary keeps original attemptId and removes checkpoint.
