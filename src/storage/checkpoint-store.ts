@@ -234,7 +234,12 @@ export class CheckpointWriter {
 		const produced = factory ? factory() : pending;
 		const snapshot = produced ? structuredClone(produced) : null;
 		if (!snapshot) return this.chain.then(() => undefined);
-		const run = this.chain.then(() => this.store.save(snapshot));
+		const run = this.chain.then(() => this.store.save(snapshot)).catch((error: unknown) => {
+			// Keep the failed state dirty for the next explicit update or lifecycle flush.
+			// A newer update queued during the write always wins.
+			if (this.latest === null && this.latestFactory === null) this.latest = snapshot;
+			throw error;
+		});
 		this.chain = run.catch(() => undefined);
 		return run;
 	}

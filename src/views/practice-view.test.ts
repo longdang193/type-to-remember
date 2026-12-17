@@ -29,6 +29,7 @@ import { PracticeView } from './practice-view';
 import { SessionBar } from './session-bar';
 import { LineStage } from './stages/line-stage';
 import type { StageHost } from './stages/stage';
+import type { InlineDocumentAnchor } from './stages/inline-document';
 
 interface FakeCreateOptions {
 	cls?: string;
@@ -1920,6 +1921,92 @@ describe('focused sentence attempts', () => {
 		expect(surface[0]?.lines.flatMap((line) => line.charStates).slice(0, 15).every((state) => state === 'correct')).toBe(true);
 	});
 
+	it('disables completed markers and ignores stale activation while pending markers remain usable', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const main = getActiveSession(view);
+		const input = root.querySelector('input')!;
+		input.value = 'First sentence.';
+		input.dispatch('input');
+
+		const markers = root.querySelectorAll('.ttr-sentence-btn') as FakeButtonElement[];
+		expect(markers[0]?.disabled).toBe(true);
+		expect(markers[1]?.disabled).toBe(false);
+		markers[0]?.click();
+		expect(getActiveSession(view)).toBe(main);
+		markers[1]?.click();
+		expect(getActiveSession(view)).not.toBe(main);
+	});
+
+	it('wraps input and timer completion to the earliest unfinished sentence before showing results', async () => {
+		const inputRun = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		inputRun.root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+		const third = getActiveSession(inputRun.view);
+		const input = inputRun.root.querySelector('input')!;
+		input.value = 'Third sentence.';
+		input.dispatch('input');
+		expect(getActiveSession(inputRun.view)).not.toBe(third);
+		expect(getActiveSession(inputRun.view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(inputRun.root.querySelector('.ttr-results')).toBeNull();
+
+		const timerRun = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		timerRun.root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
+		const timed = getActiveSession(timerRun.view);
+		timed.finish();
+		timerRun.timers[0]?.();
+		expect(getActiveSession(timerRun.view)).not.toBe(timed);
+		expect(getActiveSession(timerRun.view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(timerRun.root.querySelector('.ttr-results')).toBeNull();
+	});
+
+	it('resolves pending sentences from partial overlapping progress ranges across source chunks', async () => {
+		const { view } = await setupView({
+			chunks: [makeChunk('First.'), makeChunk('Second.', 1)],
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const main = getActiveSession(view);
+		const state = view as unknown as {
+			isAnchorComplete(session: LineSession, anchor: InlineDocumentAnchor): boolean;
+			documentProgress: { activeSentenceId: string | null; ranges: Array<{ rangeId: string; chunkId: string; startOffset: number; endOffset: number; typed: string; completed: boolean }> };
+			originalChunks: Chunk[];
+		};
+		const firstLine = main.document()[0]?.lines[0];
+		const secondLine = main.document()[1]?.lines[0];
+		if (!firstLine || !secondLine) throw new Error('Expected one line in each source chunk');
+		const firstRange = { lineId: firstLine.id, chunkIndex: 0, lineIndex: 0, segmentKey: 'first', lineCharStart: 0, lineCharEnd: 6, segmentCharStart: 0, segmentCharEnd: 6 };
+		const secondRange = { lineId: secondLine.id, chunkIndex: 1, lineIndex: 0, segmentKey: 'second', lineCharStart: 0, lineCharEnd: 7, segmentCharStart: 0, segmentCharEnd: 7 };
+		const crossChunk: InlineDocumentAnchor = {
+			kind: 'source', id: 'cross-chunk', notePath: 'note.md', blockKey: 'cross', blockKind: 'paragraph',
+			blockOccurrence: 0, sentenceIndex: 0, text: 'First. Second.', sourceStart: 0, sourceEnd: 14, exactSource: true,
+			ranges: [firstRange, secondRange],
+		};
+		const first: InlineDocumentAnchor = { ...crossChunk, id: 'first-only', text: 'First.', sourceEnd: 6, ranges: [firstRange] };
+		const [firstChunk, secondChunk] = state.originalChunks;
+		if (!firstChunk || !secondChunk) throw new Error('Expected two source chunks');
+		state.documentProgress = {
+			activeSentenceId: null,
+			ranges: [
+				{ rangeId: 'first-a', chunkId: firstChunk.id, startOffset: 0, endOffset: 4, typed: 'Firs', completed: true },
+				{ rangeId: 'first-b', chunkId: firstChunk.id, startOffset: 3, endOffset: 6, typed: 'st.', completed: true },
+				{ rangeId: 'second-a', chunkId: secondChunk.id, startOffset: 0, endOffset: 3, typed: 'Sec', completed: true },
+			],
+		};
+		expect(state.isAnchorComplete(main, first)).toBe(true);
+		expect(state.isAnchorComplete(main, crossChunk)).toBe(false);
+		state.documentProgress.ranges.push({
+			rangeId: 'second-b', chunkId: secondChunk.id, startOffset: 3, endOffset: 7, typed: 'ond.', completed: true,
+		});
+		expect(state.isAnchorComplete(main, crossChunk)).toBe(true);
+	});
+
 	it('keeps completed and skipped sentence ranges distinct across a jump and reopen', async () => {
 		const markdown = 'Satz eins. Satz zwei. Satz drei. Satz vier. Satz fünf. Satz sechs.';
 		const h = await setupCheckpointHarness({ markdownByPath: { 'a.md': markdown }, initialState: { path: 'a.md' } });
@@ -2182,6 +2269,27 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		expect(sessions[0]?.weakWords).toEqual([{ word: 'alpha', errors: 1 }]);
 		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
 		await reopened.view.onClose();
+	});
+
+	it('builds a deferred checkpoint from the current session and matching focused projection', async () => {
+		const h = await setupCheckpointHarness({ markdownByPath: { 'note.md': 'Alpha bravo. Charlie delta.' } });
+		const input = h.root.querySelector('input')!;
+		input.value = 'Al';
+		input.dispatch('input');
+		const target = h.root.querySelectorAll('.ttr-sentence-btn')[1];
+		const targetId = target?.dataset.sentenceAnchorId;
+		target?.click();
+		const focused = getActiveSession(h.view);
+		expect(focused.snapshot().chunk?.text).toBe('Charlie delta.');
+
+		h.cpTimers.advance(1000);
+		await flushMicrotasks();
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('note.md')) ?? 'null') as AttemptCheckpoint;
+		expect(saved.documentProgress?.activeSentenceId).toBe(targetId);
+		expect(saved.position.characterOffset).toBeGreaterThan(2);
+		const activePosition = (h.view as unknown as { activeCanonicalPosition(): { offset: number } | null }).activeCanonicalPosition();
+		expect(saved.position.characterOffset).toBe(activePosition?.offset);
+		await h.view.onClose();
 	});
 
 	it('requires explicit discard confirmation for Start over and preserves checkpoint on Cancel', async () => {

@@ -143,7 +143,7 @@ describe('CheckpointStore', () => {
 		const writer2 = new CheckpointWriter(store, 1000, 100, timers, (err) => errors.push(err));
 		writer2.update(checkpoint('2026-10-31T23:59:32+01:00'), true);
 		timers.advance(100);
-		for (let i = 0; i < 12 && errors.length === 0; i++) await Promise.resolve();
+		for (let i = 0; i < 60 && errors.length === 0; i++) await Promise.resolve();
 		expect(errors).toHaveLength(1);
 		await writer2.close(false);
 	});
@@ -226,6 +226,43 @@ describe('CheckpointStore', () => {
 		await writer.flush();
 		expect(builds).toBe(1);
 		expect((await store.load('Notes/n.md', MARKDOWN, config)).status).toBe('compatible');
+		await writer.close();
+	});
+
+	it('retains failed dirty state without a retry loop and retries the latest state on the next flush', async () => {
+		const adapter = new MemoryAdapter();
+		let failWrites = true;
+		const flakyAdapter: FileAdapter = {
+			exists: (path) => adapter.exists(path),
+			read: (path) => adapter.read(path),
+			mkdir: (path) => adapter.mkdir(path),
+			list: (path) => adapter.list(path),
+			remove: (path) => adapter.remove(path),
+			copy: (from, to) => adapter.copy(from, to),
+			write: async (path, contents) => {
+				if (failWrites) throw new Error('disk full');
+				await adapter.write(path, contents);
+			},
+		};
+		const store = new CheckpointStore(flakyAdapter, BASE, 'retry');
+		const timers = new FakeTimerHost();
+		const errors: unknown[] = [];
+		const writer = new CheckpointWriter(store, 1000, 100, timers, (error) => errors.push(error));
+		writer.update(checkpoint('2026-10-31T23:59:31+01:00'), true);
+		await expect(writer.flush()).rejects.toThrow('disk full');
+		expect(errors).toHaveLength(0);
+		timers.advance(5000);
+		expect(errors).toHaveLength(0);
+
+		failWrites = false;
+		writer.update({ ...checkpoint('2026-10-31T23:59:32+01:00'), characters: [{ chunkId: 'chunk-a', text: 'abcd', typed: 'abcd', completed: true }] });
+		await writer.flush();
+		const saved = await store.load('Notes/n.md', MARKDOWN, config);
+		expect(saved.status).toBe('compatible');
+		if (saved.status === 'compatible') {
+			expect(saved.checkpoint.updatedAt).toBe('2026-10-31T23:59:32+01:00');
+			expect(saved.checkpoint.characters[0]?.typed).toBe('abcd');
+		}
 		await writer.close();
 	});
 

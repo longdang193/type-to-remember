@@ -723,6 +723,17 @@ export class LineStage implements Stage {
 		this.inlineCaretPrompt = null;
 	}
 
+	private isSentenceComplete(anchor: InlineDocumentAnchor): boolean {
+		const surface = this.host.documentSurface?.();
+		if (!surface || anchor.ranges.length === 0) return false;
+		return anchor.ranges.every((range) => {
+			const line = surface[range.chunkIndex]?.lines.find((item) => item.id === range.lineId);
+			if (!line || range.lineCharEnd <= range.lineCharStart) return false;
+			const states = line.charStates.slice(range.lineCharStart, range.lineCharEnd);
+			return states.length === range.lineCharEnd - range.lineCharStart && states.every((state) => state === 'correct');
+		});
+	}
+
 	private clearActiveSentenceDecoration(): void {
 		if (this.activeSentenceId && this.sourceDoc?.status === 'ready') {
 			const previous = this.sourceDoc.markers.find((anchor) => anchor.id === this.activeSentenceId);
@@ -1189,7 +1200,7 @@ export class LineStage implements Stage {
 							setIcon(btn, 'chevron-right');
 							btn.addEventListener('click', (ev) => {
 								ev.stopPropagation();
-								this.host.onActivateSentence?.(marker.anchor);
+								if (!btn.disabled) this.host.onActivateSentence?.(marker.anchor);
 							});
 						}
 					}
@@ -1213,6 +1224,13 @@ export class LineStage implements Stage {
 		for (let i = 0; i < dom.spans.length; i++) {
 			this.updateSourceCharacter(dom, line, seg.charStart + i, i);
 		}
+		dom.prompt.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
+			const id = button.dataset.sentenceAnchorId;
+			const anchor = id && this.sourceDoc?.status === 'ready'
+				? this.sourceDoc.markers.find((item) => item.id === id)
+				: undefined;
+			button.disabled = Boolean(anchor && this.isSentenceComplete(anchor));
+		});
 		const typedCp = Array.from(line.typed).length;
 		const isDone = line.status === 'completed' || (line.status === 'active' && !isActiveSeg && typedCp >= seg.charEnd);
 		dom.row.toggleClass('ttr-inline-active', isActiveSeg);

@@ -617,9 +617,11 @@ export class PracticeView extends ItemView {
 
 	private scheduleCheckpointSave(boundary: boolean): void {
 		const cpMeta = this.activeCheckpoint;
-		const session = this.session;
-		if (!cpMeta?.writer || !isLineSession(session)) return;
-		cpMeta.writer.updateFrom(() => this.checkpointForSession(session), boundary);
+		if (!cpMeta?.writer || !isLineSession(this.session)) return;
+		cpMeta.writer.updateFrom(() => {
+			const current = this.session;
+			return isLineSession(current) ? this.checkpointForSession(current) : null;
+		}, boundary);
 	}
 
 	private saveCheckpointNow(): void {
@@ -994,6 +996,7 @@ export class PracticeView extends ItemView {
 		const main = this.focusedAttempt?.main ?? (isLineSession(current) ? current : null);
 		if (!main || this.resultsShown) return;
 		if (isLineSession(current)) this.captureDocumentProgress(current);
+		if (this.isAnchorComplete(main, anchor)) return;
 		const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
 		if (!content) return;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
@@ -1028,7 +1031,7 @@ export class PracticeView extends ItemView {
 	}
 
 	private documentSurface(): readonly LineDocumentChunk[] | null {
-		const main = this.focusedAttempt?.main;
+		const main = this.focusedAttempt?.main ?? (isLineSession(this.session) ? this.session : null);
 		if (!main) return null;
 		const canonical = main.document();
 		const statesByChunk = new Map<number, Array<LineDocumentLine['charStates'][number]>>();
@@ -1050,14 +1053,14 @@ export class PracticeView extends ItemView {
 			}
 		}
 		const current = this.session;
-		if (this.focusedAttempt && isLineSession(current)) {
+		if (isLineSession(current)) {
 			for (const item of current.document()) {
-				const chunkIndex: number = this.focusedAttempt.content.firstChunkIndex + item.chunkIndex;
+				const chunkIndex: number = (this.focusedAttempt?.content.firstChunkIndex ?? 0) + item.chunkIndex;
 				const sourceChunk: Chunk | undefined = this.originalChunks[chunkIndex];
 				const states = statesByChunk.get(chunkIndex);
 				const starts = lineStartOffsets(item.chunk.text, item.lines);
 				if (!sourceChunk || !states || !starts) continue;
-				const baseOffset: number = item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
+				const baseOffset: number = this.focusedAttempt && item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
 				for (let lineIndex = 0; lineIndex < item.lines.length; lineIndex++) {
 					const line = item.lines[lineIndex];
 					const lineStart = starts[lineIndex];
@@ -1215,29 +1218,29 @@ export class PracticeView extends ItemView {
 		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
 		if (built.status !== 'ready') return;
 		for (const anchor of built.markers) {
-			const bounds = this.anchorBounds(main, anchor);
-			if (!bounds) continue;
-			const projectionIndex = this.focusedAttempt ? bounds.chunkIndex - baseIndex : bounds.chunkIndex;
-			const entry = checkpoint.characters[projectionIndex];
-			const sourceChunk = this.originalChunks[bounds.chunkIndex];
-			if (!entry || !sourceChunk || projectionIndex < 0) continue;
-			const projectionStart = this.focusedAttempt && projectionIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
-			const projectionStartCp = Array.from(sourceChunk.text.slice(0, projectionStart)).length;
-			const startCp = Array.from(sourceChunk.text.slice(0, bounds.startOffset)).length;
-			const endCp = Array.from(sourceChunk.text.slice(0, bounds.endOffset)).length;
-			const typed = Array.from(entry.typed);
-			if (startCp < projectionStartCp || endCp > projectionStartCp + typed.length) continue;
-			const rangeTyped = typed.slice(startCp - projectionStartCp, endCp - projectionStartCp).join('');
-			const expected = Array.from(sourceChunk.text.slice(bounds.startOffset, bounds.endOffset));
-			const allMatch = expected.every((character, index) => charsMatch(character, Array.from(rangeTyped)[index] ?? '', this.matchOptions));
-			this.upsertDocumentRange({
-				rangeId: `${sourceChunk.id}:${bounds.startOffset}:${bounds.endOffset}`,
-				chunkId: sourceChunk.id,
-				startOffset: bounds.startOffset,
-				endOffset: bounds.endOffset,
-				typed: rangeTyped,
-				completed: rangeTyped.length > 0 && Array.from(rangeTyped).length === expected.length && (!this.matchOptions.stopOnError || allMatch),
-			});
+			for (const bounds of this.anchorBounds(main, anchor)) {
+				const projectionIndex = this.focusedAttempt ? bounds.chunkIndex - baseIndex : bounds.chunkIndex;
+				const entry = checkpoint.characters[projectionIndex];
+				const sourceChunk = this.originalChunks[bounds.chunkIndex];
+				if (!entry || !sourceChunk || projectionIndex < 0) continue;
+				const projectionStart = this.focusedAttempt && projectionIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
+				const projectionStartCp = Array.from(sourceChunk.text.slice(0, projectionStart)).length;
+				const startCp = Array.from(sourceChunk.text.slice(0, bounds.startOffset)).length;
+				const endCp = Array.from(sourceChunk.text.slice(0, bounds.endOffset)).length;
+				const typed = Array.from(entry.typed);
+				if (startCp < projectionStartCp || endCp > projectionStartCp + typed.length) continue;
+				const rangeTyped = typed.slice(startCp - projectionStartCp, endCp - projectionStartCp).join('');
+				const expected = Array.from(sourceChunk.text.slice(bounds.startOffset, bounds.endOffset));
+				const allMatch = expected.every((character, index) => charsMatch(character, Array.from(rangeTyped)[index] ?? '', this.matchOptions));
+				this.upsertDocumentRange({
+					rangeId: `${sourceChunk.id}:${bounds.startOffset}:${bounds.endOffset}`,
+					chunkId: sourceChunk.id,
+					startOffset: bounds.startOffset,
+					endOffset: bounds.endOffset,
+					typed: rangeTyped,
+					completed: rangeTyped.length > 0 && Array.from(rangeTyped).length === expected.length && (!this.matchOptions.stopOnError || allMatch),
+				});
+			}
 		}
 	}
 
@@ -1248,27 +1251,47 @@ export class PracticeView extends ItemView {
 		else if (!existing.completed && (next.completed || Array.from(next.typed).length >= Array.from(existing.typed).length)) Object.assign(existing, next);
 	}
 
-	private anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): { chunkIndex: number; startOffset: number; endOffset: number } | null {
-		const first = anchor.ranges[0];
-		const last = anchor.ranges.at(-1);
-		if (!first || !last || first.chunkIndex !== last.chunkIndex) return null;
-		const docChunk = main.document()[first.chunkIndex];
-		const chunk = this.originalChunks[first.chunkIndex];
-		if (!docChunk || !chunk) return null;
-		let cursor = 0;
-		let firstStart = -1;
-		let lastStart = -1;
-		for (const line of docChunk.lines) {
-			const start = chunk.text.indexOf(line.text, cursor);
-			if (start < 0) return null;
-			if (line.id === first.lineId) firstStart = start;
-			if (line.id === last.lineId) lastStart = start;
-			cursor = start + line.text.length;
+	private anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): Array<{ chunkIndex: number; startOffset: number; endOffset: number }> {
+		const bounds: Array<{ chunkIndex: number; startOffset: number; endOffset: number }> = [];
+		const document = main.document();
+		for (const range of anchor.ranges) {
+			const docChunk = document[range.chunkIndex];
+			const chunk = this.originalChunks[range.chunkIndex];
+			const line = docChunk?.lines[range.lineIndex];
+			if (!docChunk || !chunk || !line || line.id !== range.lineId) continue;
+			let cursor = 0;
+			let lineStart = -1;
+			for (const candidate of docChunk.lines) {
+				const start = chunk.text.indexOf(candidate.text, cursor);
+				if (start < 0) break;
+				if (candidate.id === range.lineId) { lineStart = start; break; }
+				cursor = start + candidate.text.length;
+			}
+			if (lineStart < 0) continue;
+			const startOffset = lineStart + Array.from(line.text).slice(0, range.lineCharStart).join('').length;
+			const endOffset = lineStart + Array.from(line.text).slice(0, range.lineCharEnd).join('').length;
+			if (endOffset <= startOffset) continue;
+			bounds.push({ chunkIndex: range.chunkIndex, startOffset, endOffset });
 		}
-		if (firstStart < 0 || lastStart < 0) return null;
-		const startOffset = firstStart + Array.from(docChunk.lines[first.lineIndex]?.text ?? '').slice(0, first.lineCharStart).join('').length;
-		const endOffset = lastStart + Array.from(docChunk.lines[last.lineIndex]?.text ?? '').slice(0, last.lineCharEnd).join('').length;
-		return endOffset > startOffset ? { chunkIndex: first.chunkIndex, startOffset, endOffset } : null;
+		return bounds;
+	}
+
+	private isAnchorComplete(main: LineSession, anchor: InlineDocumentAnchor): boolean {
+		const bounds = this.anchorBounds(main, anchor);
+		return bounds.length > 0 && bounds.every(({ chunkIndex, startOffset, endOffset }) => {
+			const chunk = this.originalChunks[chunkIndex];
+			if (!chunk) return false;
+			let covered = startOffset;
+			const ranges = (this.documentProgress?.ranges ?? [])
+				.filter((range) => range.chunkId === chunk.id && range.completed && range.endOffset > startOffset && range.startOffset < endOffset)
+				.sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
+			for (const range of ranges) {
+				if (range.startOffset > covered) break;
+				covered = Math.max(covered, range.endOffset);
+				if (covered >= endOffset) return true;
+			}
+			return false;
+		});
 	}
 
 	private restoreProjection(
@@ -1345,11 +1368,7 @@ export class PracticeView extends ItemView {
 		});
 		for (const anchor of anchors) {
 			const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
-			const bounds = this.anchorBounds(main, anchor);
-			const chunk = bounds ? this.originalChunks[bounds.chunkIndex] : undefined;
-			if (!content || !bounds || !chunk) continue;
-			const rangeId = `${chunk.id}:${bounds.startOffset}:${bounds.endOffset}`;
-			if (!this.documentProgress?.ranges.some((range) => range.rangeId === rangeId && range.completed)) return anchor;
+			if (content && !this.isAnchorComplete(main, anchor)) return anchor;
 		}
 		return null;
 	}
@@ -1361,16 +1380,13 @@ export class PracticeView extends ItemView {
 	private isChunkProgressComplete(chunk: Chunk): boolean {
 		const ranges = (this.documentProgress?.ranges ?? []).filter((item) => item.chunkId === chunk.id).sort((a, b) => a.startOffset - b.startOffset);
 		let covered = 0;
-		let completeThrough = false;
 		for (const range of ranges) {
+			if (!range.completed) continue;
 			const start = Array.from(chunk.text.slice(0, range.startOffset)).length;
 			if (start > covered) break;
-			const typed = Array.from(range.typed).length;
-			covered = Math.max(covered, start + typed);
-			completeThrough = range.completed && covered >= Array.from(chunk.text.slice(0, range.endOffset)).length;
-			if (range.completed) covered = Math.max(covered, Array.from(chunk.text.slice(0, range.endOffset)).length);
+			covered = Math.max(covered, Array.from(chunk.text.slice(0, range.endOffset)).length);
 		}
-		return covered >= Array.from(chunk.text).length && completeThrough;
+		return covered >= Array.from(chunk.text).length;
 	}
 
 	private projectDocumentSummary(summary: SessionSummary): SessionSummary {
@@ -1404,15 +1420,7 @@ export class PracticeView extends ItemView {
 		stage.typed(value);
 		const snap = session.snapshot();
 		if (snap.phase === 'finished') {
-			if (isLineSession(session)) this.captureDocumentProgress(session);
-			if (this.focusedAttempt && !this.documentIsFullyPractised()) {
-				const pending = this.firstPendingAnchor(this.focusedAttempt.main);
-				if (pending) {
-					this.startFocusedAttempt(pending);
-					return;
-				}
-			}
-			this.showResults();
+			this.handleFinishedSession(session);
 			return;
 		}
 		if (snap.phase === 'typing' && before.phase !== 'typing') this.bar?.collapse();
@@ -1421,6 +1429,18 @@ export class PracticeView extends ItemView {
 			('lineIndex' in snap && 'lineIndex' in before && snap.lineIndex !== before.lineIndex);
 		this.scheduleCheckpointSave(boundary);
 		this.updateStats();
+	}
+
+	private handleFinishedSession(session: TypingSession): void {
+		if (isLineSession(session) && this.focusedAttempt) {
+			this.captureDocumentProgress(session);
+			if (!this.documentIsFullyPractised()) {
+				const pending = this.firstPendingAnchor(this.focusedAttempt?.main ?? session);
+				if (pending) this.startFocusedAttempt(pending);
+				return;
+			}
+		}
+		this.showResults();
 	}
 
 	private onKeydown(ev: KeyboardEvent): void {
@@ -1485,7 +1505,7 @@ export class PracticeView extends ItemView {
 			this.stage?.render();
 		}
 		session.tick();
-		if (session.snapshot().phase === 'finished') this.showResults();
+		if (session.snapshot().phase === 'finished') this.handleFinishedSession(session);
 		else {
 			this.updateStats();
 			this.stage?.tick();
@@ -1748,6 +1768,14 @@ export class PracticeView extends ItemView {
 		const session = this.session;
 		const body = this.body;
 		if (!session || !body || this.resultsShown) return;
+		if (isLineSession(session) && this.focusedAttempt) {
+			this.captureDocumentProgress(session);
+			if (!this.documentIsFullyPractised()) {
+				const pending = this.firstPendingAnchor(this.focusedAttempt?.main ?? session);
+				if (pending) this.startFocusedAttempt(pending);
+				return;
+			}
+		}
 		this.resultsShown = true;
 		this.reviewOpen = false;
 		session.finish();
