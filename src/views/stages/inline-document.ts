@@ -1,8 +1,12 @@
+import type { ChunkPiece, CoarseSourceBlock, ExtractedChunk } from '../../core/chunk/chunk';
+import { layoutLiteralLines } from '../../core/chunk/lines';
+import type { LiteralLayoutLine } from '../../core/chunk/lines';
 import { stripFrontmatter } from '../../core/extract/frontmatter';
-import { isValidProvenance } from '../../core/provenance';
-import { buildBlockSentenceAnchors } from '../../core/sentence-anchors';
-import type { SentenceAnchor } from '../../core/sentence-anchors';
-import type { ProvenanceSpan } from '../../core/types';
+import { simplifyInline } from '../../core/extract/inline';
+import { failedProvenance, isValidProvenance } from '../../core/provenance';
+import { buildBlockSentenceAnchors, segmentSentences } from '../../core/sentence-anchors';
+import type { SentenceAnchor, SentenceRenderedRange } from '../../core/sentence-anchors';
+import type { Chunk, CodeBlockMode, ProvenanceMap, ProvenanceSpan } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine } from '../../modes/line/session';
 
 export type { SentenceAnchor, SentenceRenderedRange } from '../../core/sentence-anchors';
@@ -40,10 +44,16 @@ export interface InlineTextSlice {
 	/** Half-open Unicode code-point offsets within the parent LineDocumentLine. */
 	charStart: number;
 	charEnd: number;
-	/** Half-open UTF-16 offsets in raw source Markdown. */
-	sourceStart: number;
-	sourceEnd: number;
-	blockOccurrence: number;
+	/** Half-open UTF-16 offsets in raw source Markdown when block ownership is known. */
+	sourceStart?: number;
+	sourceEnd?: number;
+	blockOccurrence?: number;
+	/** True when block ownership is known without exact character provenance. */
+	coarseOnly?: boolean;
+	/** Piece identity and local UTF-16 offsets when rendered in a fallback piece. */
+	pieceId?: string;
+	pieceLocalStart?: number;
+	pieceLocalEnd?: number;
 	text: string;
 	style: InlineCharStyle;
 	synthetic?: boolean;
@@ -81,6 +91,39 @@ export type InlineBlockKind =
 	| 'hr'
 	| 'footnote';
 
+export interface InlineSourceAnchor {
+	kind: 'source';
+	id: string;
+	notePath: string;
+	blockKey: string;
+	blockKind: InlineBlockKind;
+	blockOccurrence: number;
+	sentenceIndex: number;
+	text: string;
+	sourceStart: number;
+	sourceEnd: number;
+	exactSource: boolean;
+	ranges: SentenceRenderedRange[];
+}
+
+export interface InlineFallbackAnchor {
+	kind: 'piece';
+	id: string;
+	notePath: string;
+	blockKey: string;
+	blockKind: 'fallback';
+	pieceId: string;
+	extractionOrder: number;
+	sentenceIndex: number;
+	text: string;
+	/** Half-open UTF-16 offsets within the fallback piece text. */
+	localStart: number;
+	localEnd: number;
+	ranges: SentenceRenderedRange[];
+}
+
+export type InlineDocumentAnchor = InlineSourceAnchor | InlineFallbackAnchor;
+
 export interface InlineHeadingBlock {
 	kind: 'heading';
 	key: string;
@@ -91,6 +134,8 @@ export interface InlineHeadingBlock {
 	rawMarkdown: string;
 	segments: InlineInputSegment[];
 	anchors: SentenceAnchor[];
+	markers?: InlineDocumentAnchor[];
+	reducedFidelity?: boolean;
 }
 
 export interface InlineParagraphBlock {
@@ -101,11 +146,19 @@ export interface InlineParagraphBlock {
 	sourceEnd: number;
 	rawMarkdown: string;
 	segments: InlineInputSegment[];
+	/** Practice text before the first projected segment, kept visible when a sentence jump slices a chunk. */
+	leadingText?: string;
 	anchors: SentenceAnchor[];
+	markers?: InlineDocumentAnchor[];
+	reducedFidelity?: boolean;
+}
+
+export interface InlineListBlock extends Omit<InlineParagraphBlock, 'kind'> {
+	kind: 'list';
 }
 
 export interface InlineReadonlyBlock {
-	kind: 'code' | 'math' | 'quote' | 'callout' | 'list' | 'table' | 'image' | 'hr' | 'footnote';
+	kind: 'code' | 'math' | 'quote' | 'callout' | 'table' | 'image' | 'hr' | 'footnote';
 	key: string;
 	notePath: string;
 	sourceStart: number;
@@ -114,9 +167,32 @@ export interface InlineReadonlyBlock {
 	language?: string;
 	isQuery?: boolean;
 	codeBody?: string;
+	codeMode?: CodeBlockMode;
+	literalLines?: LiteralLayoutLine[];
+	segments?: InlineInputSegment[];
+	anchors?: SentenceAnchor[];
+	markers?: InlineDocumentAnchor[];
+	reducedFidelity?: boolean;
 }
 
-export type InlineDocumentBlock = InlineHeadingBlock | InlineParagraphBlock | InlineReadonlyBlock;
+export interface InlineFallbackPieceBlock {
+	kind: 'fallback';
+	key: string;
+	notePath: string;
+	pieceId: string;
+	partId: string;
+	extractionOrder: number;
+	splitIndex: number;
+	reducedFidelity: true;
+	/** Plain practice text for read-only fallback display (not a Markdown source position). */
+	rawMarkdown: string;
+	segments: InlineInputSegment[];
+	markers: InlineFallbackAnchor[];
+}
+
+export type InlineSourceBlock = InlineHeadingBlock | InlineParagraphBlock | InlineListBlock | InlineReadonlyBlock;
+
+export type InlineDocumentBlock = InlineSourceBlock | InlineFallbackPieceBlock;
 
 export interface InlineNoteSection {
 	notePath: string;
@@ -124,7 +200,13 @@ export interface InlineNoteSection {
 }
 
 export type InlineDocumentResult =
-	| { status: 'ready'; sections: InlineNoteSection[]; segmentsByLineId: Map<string, InlineInputSegment[]>; anchors: SentenceAnchor[] }
+	| {
+		status: 'ready';
+		sections: InlineNoteSection[];
+		segmentsByLineId: Map<string, InlineInputSegment[]>;
+		anchors: SentenceAnchor[];
+		markers: InlineDocumentAnchor[];
+	}
 	| { status: 'fallback'; reason: string };
 
 interface CommentState {
@@ -194,9 +276,9 @@ function isStandaloneImageParagraph(raw: string): boolean {
  * Parse raw Markdown into ordered structural source blocks with UTF-16 offsets, keeping
  * frontmatter and comments hidden as in reading view.
  */
-export function parseSourceBlocks(markdown: string, notePath = ''): InlineDocumentBlock[] {
+export function parseSourceBlocks(markdown: string, notePath = ''): InlineSourceBlock[] {
 	const lines = splitLinesWithOffsets(markdown);
-	const blocks: InlineDocumentBlock[] = [];
+	const blocks: InlineSourceBlock[] = [];
 	const comments: CommentState = { closer: null };
 	let blockOrdinal = 0;
 
@@ -217,6 +299,8 @@ export function parseSourceBlocks(markdown: string, notePath = ''): InlineDocume
 			} else {
 				blocks.push({ kind: 'paragraph', key: keyFor('paragraph', bufStart), notePath, sourceStart: bufStart, sourceEnd: bufEnd, rawMarkdown: raw, segments: [], anchors: [] });
 			}
+		} else if (bufKind === 'list') {
+			blocks.push({ kind: 'list', key: keyFor('list', bufStart), notePath, sourceStart: bufStart, sourceEnd: bufEnd, rawMarkdown: raw, segments: [], anchors: [] });
 		} else {
 			blocks.push({ kind: bufKind, key: keyFor(bufKind, bufStart), notePath, sourceStart: bufStart, sourceEnd: bufEnd, rawMarkdown: raw });
 		}
@@ -561,7 +645,11 @@ function locateLinesInChunk(chunkText: string, lines: readonly LineDocumentLine[
 	const out: LineLocation[] = [];
 	let cursor = 0;
 	for (const line of lines) {
-		while (chunkText[cursor] === '\n') cursor++;
+		if (line.text === '') {
+			if (chunkText[cursor] === '\n') cursor++;
+		} else {
+			while (chunkText[cursor] === '\n') cursor++;
+		}
 		if (!chunkText.startsWith(line.text, cursor)) return null;
 		const utf16ToChar = new Map<number, number>();
 		let utf16 = 0;
@@ -583,16 +671,248 @@ function locateLinesInChunk(chunkText: string, lines: readonly LineDocumentLine[
 	return out;
 }
 
-function findTargetBlock(blocks: readonly InlineDocumentBlock[], span: ProvenanceSpan): InlineHeadingBlock | InlineParagraphBlock | null {
+function sourceBlockMatchesKind(sourceKind: CoarseSourceBlock['kind'] | ProvenanceSpan['block']['kind'], blockKind: InlineBlockKind): boolean {
+	if (sourceKind === blockKind) return true;
+	if (sourceKind === 'list-item' && blockKind === 'list') return true;
+	if (sourceKind === 'quote' && blockKind === 'callout') return true;
+	return false;
+}
+
+function findTargetBlockBySpan(blocks: readonly InlineSourceBlock[], span: ProvenanceSpan): InlineSourceBlock | null {
 	for (const block of blocks) {
-		if (block.kind !== 'heading' && block.kind !== 'paragraph') continue;
-		if (span.sourceStart >= block.sourceStart && span.sourceEnd <= block.sourceEnd) {
-			if (span.block.kind === 'heading' && block.kind !== 'heading') continue;
-			if (span.block.kind === 'paragraph' && block.kind !== 'paragraph') continue;
-			return block;
-		}
+		if (!sourceBlockMatchesKind(span.block.kind, block.kind)) continue;
+		if (span.sourceStart >= block.sourceStart && span.sourceEnd <= block.sourceEnd) return block;
 	}
 	return null;
+}
+
+function findTargetBlockBySourceBlock(blocks: readonly InlineSourceBlock[], sourceBlock: CoarseSourceBlock): InlineSourceBlock | null {
+	for (const block of blocks) {
+		if (!sourceBlockMatchesKind(sourceBlock.kind, block.kind)) continue;
+		if (sourceBlock.sourceStart >= block.sourceStart && sourceBlock.sourceEnd <= block.sourceEnd) return block;
+	}
+	return null;
+}
+
+interface ResolvedPieceEntry {
+	piece: ChunkPiece;
+	useSpanTarget: boolean;
+	legacyUnowned: boolean;
+}
+
+function resolveChunkPieces(chunk: Chunk, nextOrder: () => number): ResolvedPieceEntry[] {
+	const maybeExtracted = chunk as Partial<ExtractedChunk>;
+	if (Array.isArray(maybeExtracted.pieces) && maybeExtracted.pieces.length > 0) {
+		return maybeExtracted.pieces.map((piece) => ({ piece, useSpanTarget: false, legacyUnowned: false }));
+	}
+	const map = chunk.provenance;
+	if (map && map.status === 'mapped' && isValidProvenance(map, chunk.text.length)) {
+		const order = nextOrder();
+		return [{
+			piece: {
+				pieceId: chunk.id,
+				partId: chunk.id,
+				extractionOrder: order,
+				splitIndex: 0,
+				splitCount: 1,
+				text: chunk.text,
+				chunkStart: 0,
+				chunkEnd: chunk.text.length,
+				provenance: map,
+			},
+			useSpanTarget: true,
+			legacyUnowned: false,
+		}];
+	}
+	const order = nextOrder();
+	return [{
+		piece: {
+			pieceId: chunk.id,
+			partId: chunk.id,
+			extractionOrder: order,
+			splitIndex: 0,
+			splitCount: 1,
+			text: chunk.text,
+			chunkStart: 0,
+			chunkEnd: chunk.text.length,
+			provenance: map ?? failedProvenance('Source provenance is unavailable'),
+		},
+		useSpanTarget: false,
+		legacyUnowned: true,
+	}];
+}
+
+function orderKey(extractionOrder: number, splitIndex: number): number {
+	return extractionOrder * 10000 + splitIndex;
+}
+
+function buildUtf16ToCp(text: string): Map<number, number> {
+	const map = new Map<number, number>();
+	let utf16 = 0;
+	let cp = 0;
+	map.set(0, 0);
+	for (const ch of text) {
+		utf16 += ch.length;
+		cp += 1;
+		map.set(utf16, cp);
+	}
+	return map;
+}
+
+function buildRangesForSegments(
+	segments: readonly InlineInputSegment[],
+	sentenceStart: number,
+	sentenceEnd: number,
+	segmentMeta: ReadonlyArray<{ seg: InlineInputSegment; blockUtf16Start: number; blockUtf16End: number; utf16ToCp: Map<number, number> }>,
+): SentenceRenderedRange[] {
+	const ranges: SentenceRenderedRange[] = [];
+	for (const meta of segmentMeta) {
+		if (meta.blockUtf16End <= sentenceStart || meta.blockUtf16Start >= sentenceEnd) continue;
+		const relStart = Math.max(sentenceStart, meta.blockUtf16Start) - meta.blockUtf16Start;
+		const relEnd = Math.min(sentenceEnd, meta.blockUtf16End) - meta.blockUtf16Start;
+		const segCpStart = meta.utf16ToCp.get(relStart);
+		const segCpEnd = meta.utf16ToCp.get(relEnd);
+		if (segCpStart === undefined || segCpEnd === undefined || segCpEnd <= segCpStart) continue;
+		ranges.push({
+			lineId: meta.seg.lineId,
+			chunkIndex: meta.seg.chunkIndex,
+			lineIndex: meta.seg.lineIndex,
+			segmentKey: meta.seg.key,
+			lineCharStart: meta.seg.charStart + segCpStart,
+			lineCharEnd: meta.seg.charStart + segCpEnd,
+			segmentCharStart: segCpStart,
+			segmentCharEnd: segCpEnd,
+		});
+	}
+	void segments;
+	return ranges;
+}
+
+function buildContainerMarkers(
+	block: InlineSourceBlock,
+	occurrence: number,
+): InlineSourceAnchor[] {
+	const segs = block.segments ?? [];
+	if (segs.length === 0) return [];
+	if (block.kind === 'code' && block.codeMode === 'exact') {
+		const nonEmpty = segs.find((s) => s.charEnd > s.charStart) ?? segs[0];
+		if (!nonEmpty) return [];
+		return [{
+			kind: 'source',
+			id: `${block.notePath}:${occurrence}:code:${block.sourceStart}-${block.sourceEnd}:0`,
+			notePath: block.notePath,
+			blockKey: block.key,
+			blockKind: 'code',
+			blockOccurrence: occurrence,
+			sentenceIndex: 0,
+			text: block.codeBody ?? segs.map((s) => s.slices.map((x) => x.text).join('')).join('\n'),
+			sourceStart: block.sourceStart,
+			sourceEnd: block.sourceEnd,
+			exactSource: false,
+			ranges: [{
+				lineId: nonEmpty.lineId,
+				chunkIndex: nonEmpty.chunkIndex,
+				lineIndex: nonEmpty.lineIndex,
+				segmentKey: nonEmpty.key,
+				lineCharStart: nonEmpty.charStart,
+				lineCharEnd: nonEmpty.charEnd,
+				segmentCharStart: 0,
+				segmentCharEnd: nonEmpty.charEnd - nonEmpty.charStart,
+			}],
+		}];
+	}
+
+	let blockText = '';
+	const segmentMeta: Array<{ seg: InlineInputSegment; blockUtf16Start: number; blockUtf16End: number; utf16ToCp: Map<number, number> }> = [];
+	const itemGroups: Array<{ occ: number; start: number; end: number }> = [];
+	const needItemBreak = block.kind === 'list' || block.kind === 'table';
+
+	for (const seg of segs) {
+		const segStart = blockText.length;
+		let segText = '';
+		for (const slice of seg.slices) {
+			const sliceStart = blockText.length;
+			blockText += slice.text;
+			segText += slice.text;
+			const sliceEnd = blockText.length;
+			if (needItemBreak && !slice.synthetic && slice.blockOccurrence !== undefined) {
+				const prev = itemGroups.at(-1);
+				if (prev && prev.occ === slice.blockOccurrence) {
+					prev.end = sliceEnd;
+				} else {
+					itemGroups.push({ occ: slice.blockOccurrence, start: sliceStart, end: sliceEnd });
+				}
+			}
+		}
+		segmentMeta.push({ seg, blockUtf16Start: segStart, blockUtf16End: blockText.length, utf16ToCp: buildUtf16ToCp(segText) });
+	}
+
+	const sentences: Array<{ start: number; end: number; text: string }> = needItemBreak && itemGroups.length > 0
+		? itemGroups.flatMap((group) =>
+			segmentSentences(blockText.slice(group.start, group.end)).map((s) => ({
+				start: group.start + s.start,
+				end: group.start + s.end,
+				text: s.text,
+			})),
+		)
+		: segmentSentences(blockText);
+	const out: InlineSourceAnchor[] = [];
+	for (let i = 0; i < sentences.length; i++) {
+		const sentence = sentences[i];
+		if (!sentence) continue;
+		const ranges = buildRangesForSegments(segs, sentence.start, sentence.end, segmentMeta);
+		if (ranges.length === 0) continue;
+		out.push({
+			kind: 'source',
+			id: `${block.notePath}:${occurrence}:${block.kind}:${block.sourceStart}-${block.sourceEnd}:${i}`,
+			notePath: block.notePath,
+			blockKey: block.key,
+			blockKind: block.kind,
+			blockOccurrence: occurrence,
+			sentenceIndex: i,
+			text: sentence.text,
+			sourceStart: block.sourceStart,
+			sourceEnd: block.sourceEnd,
+			exactSource: !block.reducedFidelity,
+			ranges,
+		});
+	}
+	return out;
+}
+
+function buildFallbackMarkers(block: InlineFallbackPieceBlock): InlineFallbackAnchor[] {
+	if (block.segments.length === 0) return [];
+	let pieceText = '';
+	const segmentMeta: Array<{ seg: InlineInputSegment; blockUtf16Start: number; blockUtf16End: number; utf16ToCp: Map<number, number> }> = [];
+	for (const seg of block.segments) {
+		const start = pieceText.length;
+		const segText = seg.slices.map((s) => s.text).join('');
+		pieceText += segText;
+		segmentMeta.push({ seg, blockUtf16Start: start, blockUtf16End: pieceText.length, utf16ToCp: buildUtf16ToCp(segText) });
+	}
+	const sentences = segmentSentences(pieceText);
+	const out: InlineFallbackAnchor[] = [];
+	for (let i = 0; i < sentences.length; i++) {
+		const sentence = sentences[i];
+		if (!sentence) continue;
+		const ranges = buildRangesForSegments(block.segments, sentence.start, sentence.end, segmentMeta);
+		if (ranges.length === 0) continue;
+		out.push({
+			kind: 'piece',
+			id: `${block.notePath}:piece:${block.pieceId}:${sentence.start}-${sentence.end}:${i}`,
+			notePath: block.notePath,
+			blockKey: block.key,
+			blockKind: 'fallback',
+			pieceId: block.pieceId,
+			extractionOrder: block.extractionOrder,
+			sentenceIndex: i,
+			text: sentence.text,
+			localStart: sentence.start,
+			localEnd: sentence.end,
+			ranges,
+		});
+	}
+	return out;
 }
 
 function stylesEqual(a: InlineCharStyle, b: InlineCharStyle): boolean {
@@ -605,10 +925,40 @@ function stylesEqual(a: InlineCharStyle, b: InlineCharStyle): boolean {
 	);
 }
 
+function ensureSegments(block: InlineSourceBlock): InlineInputSegment[] {
+	if (block.kind === 'heading' || block.kind === 'paragraph' || block.kind === 'list') return block.segments;
+	block.segments ??= [];
+	return block.segments;
+}
+
+function leadingPracticeText(block: InlineParagraphBlock): string | undefined {
+	const first = block.segments
+		.flatMap((segment) => segment.slices)
+		.find((slice) => !slice.synthetic && !slice.coarseOnly && slice.sourceStart !== undefined);
+	if (!first?.sourceStart || first.sourceStart <= block.sourceStart) return undefined;
+	const sourceEnd = Math.min(first.sourceStart, block.sourceEnd);
+	const prefix = simplifyInline(block.rawMarkdown.slice(0, sourceEnd - block.sourceStart), { math: false });
+	return prefix === '' ? undefined : prefix;
+}
+
+function hasExactSpanCoverage(map: ProvenanceMap, pieceLength: number, relStart: number, relEnd: number): boolean {
+	if (map.status !== 'mapped' || !isValidProvenance(map, pieceLength)) return false;
+	let covered = relStart;
+	for (const span of map.spans) {
+		if (span.practiceEnd <= relStart || span.practiceStart >= relEnd) continue;
+		const s = Math.max(span.practiceStart, relStart);
+		const e = Math.min(span.practiceEnd, relEnd);
+		if (s !== covered) return false;
+		covered = e;
+	}
+	return covered === relEnd;
+}
+
 /**
- * Build the ordered source-block presentation for a LineSession document from raw Markdown and
- * chunk provenance. Any unsupported mapping or alignment gap returns `{ status: 'fallback', reason }`
- * so the caller can fall back cleanly to Under/Below without dropping or duplicating text.
+ * Build the ordered source-block presentation for a LineSession document from raw Markdown,
+ * practice pieces, and optional character provenance. Incomplete fine mappings stay inside
+ * their owning semantic block container; missing block identity falls back locally in
+ * extraction order without inventing Markdown source positions or duplicating text.
  */
 export function buildInlineDocument(
 	docChunks: readonly LineDocumentChunk[],
@@ -636,6 +986,7 @@ export function buildInlineDocument(
 	const sections: InlineNoteSection[] = [];
 	const segmentsByLineId = new Map<string, InlineInputSegment[]>();
 	const anchors: SentenceAnchor[] = [];
+	const allMarkers: InlineDocumentAnchor[] = [];
 
 	for (const group of noteGroups) {
 		const rawMarkdown = sourceByPath.get(group.notePath);
@@ -645,7 +996,8 @@ export function buildInlineDocument(
 
 		const blocks = parseSourceBlocks(rawMarkdown, group.notePath);
 		const blockStyles = new Map<string, StyledRange[]>();
-		const getStyles = (block: InlineHeadingBlock | InlineParagraphBlock): StyledRange[] => {
+		const getStyles = (block: InlineSourceBlock): StyledRange[] => {
+			if (block.kind !== 'heading' && block.kind !== 'paragraph' && block.kind !== 'list') return [];
 			let cached = blockStyles.get(block.key);
 			if (!cached) {
 				if (block.kind === 'heading') {
@@ -661,17 +1013,49 @@ export function buildInlineDocument(
 			return cached;
 		};
 
-		let lastTargetBlock: InlineHeadingBlock | InlineParagraphBlock | null = null;
+		const blockOrder = new Map<string, number>();
+		const blockOccurrenceByKey = new Map<string, number>();
+		const exactCodePiecesByBlockKey = new Map<string, ChunkPiece[]>();
+		const fallbackBlocks = new Map<string, InlineFallbackPieceBlock>();
+		let hasOnlyLegacyUnowned = true;
+		let syntheticOrder = 0;
+
+		const recordBlockOrder = (block: InlineSourceBlock, piece: ChunkPiece, occ?: number): void => {
+			const key = orderKey(piece.extractionOrder, piece.splitIndex);
+			const existing = blockOrder.get(block.key);
+			if (existing === undefined || key < existing) blockOrder.set(block.key, key);
+			if (occ !== undefined && !blockOccurrenceByKey.has(block.key)) {
+				blockOccurrenceByKey.set(block.key, occ);
+			}
+		};
+
+		const getFallbackBlock = (piece: ChunkPiece): InlineFallbackPieceBlock => {
+			let fb = fallbackBlocks.get(piece.partId);
+			if (!fb) {
+				fb = {
+					kind: 'fallback',
+					key: `${group.notePath}:fallback:${piece.partId}`,
+					notePath: group.notePath,
+					pieceId: piece.pieceId,
+					partId: piece.partId,
+					extractionOrder: piece.extractionOrder,
+					splitIndex: piece.splitIndex,
+					reducedFidelity: true,
+					rawMarkdown: piece.text,
+					segments: [],
+					markers: [],
+				};
+				fallbackBlocks.set(piece.partId, fb);
+			}
+			return fb;
+		};
+
+		let lastTargetSourceBlock: InlineSourceBlock | null = null;
 		let segOrdinal = 0;
 
 		for (const { chunk, chunkIndex, lines } of group.chunks) {
-			const map = chunk.provenance;
-			if (!map || map.status !== 'mapped' || !isValidProvenance(map, chunk.text.length)) {
-				return {
-					status: 'fallback',
-					reason: map?.failure ?? 'This note contains syntax or blocks not yet supported inline',
-				};
-			}
+			const entries = resolveChunkPieces(chunk, () => syntheticOrder++);
+			if (entries.some((e) => !e.legacyUnowned)) hasOnlyLegacyUnowned = false;
 
 			const located = locateLinesInChunk(chunk.text, lines);
 			if (!located) {
@@ -681,189 +1065,402 @@ export function buildInlineDocument(
 			for (const loc of located) {
 				const { line, practiceStart, practiceEnd, utf16ToChar } = loc;
 				const expectedChars = Array.from(line.text).length;
+
 				if (practiceEnd === practiceStart) {
-					segmentsByLineId.set(line.id, []);
-					continue;
-				}
-
-				const overlapping = map.spans.filter((s) => s.practiceEnd > practiceStart && s.practiceStart < practiceEnd);
-				let coveredUntil = practiceStart;
-				const lineSegments: InlineInputSegment[] = [];
-
-				let currentSeg: InlineInputSegment | null = null;
-				let currentBlock: InlineHeadingBlock | InlineParagraphBlock | null = null;
-				let prevNonSyntheticSpan: ProvenanceSpan | null = null;
-
-				const finalizeSegment = (): void => {
-					if (currentSeg && currentBlock) {
-						currentBlock.segments.push(currentSeg);
-						lineSegments.push(currentSeg);
-					}
-					currentSeg = null;
-				};
-
-				for (const span of overlapping) {
-					const sStart = Math.max(span.practiceStart, practiceStart);
-					const sEnd = Math.min(span.practiceEnd, practiceEnd);
-					if (sStart !== coveredUntil) {
-						return { status: 'fallback', reason: 'Source mapping has a coverage gap' };
-					}
-					coveredUntil = sEnd;
-
-					const relStart = sStart - practiceStart;
-					const relEnd = sEnd - practiceStart;
-					const charStart = utf16ToChar.get(relStart);
-					const charEnd = utf16ToChar.get(relEnd);
-					if (charStart === undefined || charEnd === undefined) {
-						return { status: 'fallback', reason: 'Unicode character boundary could not be mapped safely' };
-					}
-
-					const sliceText = line.text.slice(relStart, relEnd);
-					let targetBlock: InlineHeadingBlock | InlineParagraphBlock | null;
-					if (span.synthetic) {
-						targetBlock = currentBlock ?? lastTargetBlock;
-					} else {
-						targetBlock = findTargetBlock(blocks, span);
-					}
-					if (!targetBlock) {
-						return { status: 'fallback', reason: 'This note contains block types that use Under layout' };
-					}
-					lastTargetBlock = targetBlock;
-
-					// Detect excluded inline math gap between two spans of the same block & line.
-					if (!span.synthetic && prevNonSyntheticSpan && currentBlock === targetBlock && prevNonSyntheticSpan.sourceEnd < span.sourceStart) {
-						const gapRaw = rawMarkdown.slice(prevNonSyntheticSpan.sourceEnd, span.sourceStart);
-						const mathExpr = extractInlineMathGap(gapRaw);
-						if (mathExpr !== null && currentSeg) {
-							currentSeg.trailingGap = { kind: 'gap', rawMarkdown: mathExpr, notePath: group.notePath };
-							finalizeSegment();
-						}
-					}
-
-					if (currentBlock !== targetBlock) {
-						finalizeSegment();
-						currentBlock = targetBlock;
-					}
-
-					if (!currentSeg) {
-						currentSeg = {
+					const owner = entries.find((e) =>
+						practiceStart >= e.piece.chunkStart &&
+						practiceStart <= e.piece.chunkEnd &&
+						e.piece.sourceBlock?.codeMode === 'exact',
+					) ?? entries.find((e) => practiceStart >= e.piece.chunkStart && practiceStart <= e.piece.chunkEnd);
+					if (owner) {
+						const target = owner.piece.sourceBlock
+							? findTargetBlockBySourceBlock(blocks, owner.piece.sourceBlock)
+							: null;
+						const emptySeg: InlineInputSegment = {
 							key: `${line.id}:${segOrdinal++}`,
 							lineId: line.id,
 							chunkIndex,
 							lineIndex: line.lineIndex,
-							charStart,
-							charEnd,
+							charStart: 0,
+							charEnd: 0,
 							slices: [],
 						};
-					}
-
-					// Partition slice by inline formatting boundaries when source maps 1:1 in UTF-16.
-					const styles = span.synthetic ? [] : getStyles(targetBlock);
-					const spanUtf16OffsetInSource = !span.synthetic && span.sourceEnd - span.sourceStart === span.practiceEnd - span.practiceStart
-						? span.sourceStart + (sStart - span.practiceStart)
-						: span.sourceStart;
-					const oneToOne = !span.synthetic && span.sourceEnd - span.sourceStart === span.practiceEnd - span.practiceStart;
-
-					let subCp = charStart;
-					let subUtf16 = 0;
-					let activeRunStartCp = subCp;
-					let activeRunStartUtf16 = 0;
-					let activeStyle = span.synthetic ? {} : styleAt(styles, spanUtf16OffsetInSource);
-
-					const pushSlice = (
-						charFrom: number,
-						charTo: number,
-						runUtf16Start: number,
-						runUtf16End: number,
-						text: string,
-						style: InlineCharStyle,
-						synthetic?: boolean,
-					): void => {
-						if (!currentSeg || charTo <= charFrom) return;
-						const sliceSourceStart = span.synthetic
-							? span.sourceStart
-							: oneToOne
-							? spanUtf16OffsetInSource + runUtf16Start
-							: span.sourceStart;
-						const sliceSourceEnd = span.synthetic
-							? span.sourceEnd
-							: oneToOne
-							? spanUtf16OffsetInSource + runUtf16End
-							: span.sourceEnd;
-						const prev = currentSeg.slices.at(-1);
-						const prevOneToOne = prev ? prev.sourceEnd - prev.sourceStart === prev.text.length : false;
-						const nextOneToOne = sliceSourceEnd - sliceSourceStart === text.length;
-						const canMergeSource = prev !== undefined && (
-							(prevOneToOne && nextOneToOne && prev.sourceEnd === sliceSourceStart) ||
-							(prev.sourceStart === sliceSourceStart && prev.sourceEnd === sliceSourceEnd)
-						);
-						if (
-							prev &&
-							prev.charEnd === charFrom &&
-							Boolean(prev.synthetic) === Boolean(synthetic) &&
-							prev.blockOccurrence === span.block.occurrence &&
-							canMergeSource &&
-							stylesEqual(prev.style, style)
-						) {
-							prev.charEnd = charTo;
-							prev.text += text;
-							prev.sourceEnd = sliceSourceEnd;
+						if (target) {
+							recordBlockOrder(target, owner.piece, owner.piece.sourceBlock?.occurrence);
+							if (target.kind === 'code' && owner.piece.sourceBlock?.codeMode) {
+								target.codeMode = owner.piece.sourceBlock.codeMode;
+								const list = exactCodePiecesByBlockKey.get(target.key) ?? [];
+								if (!list.some((p) => p.partId === owner.piece.partId)) list.push(owner.piece);
+								exactCodePiecesByBlockKey.set(target.key, list);
+							}
+							ensureSegments(target).push(emptySeg);
+							segmentsByLineId.set(line.id, [emptySeg]);
 						} else {
+							const fb = getFallbackBlock(owner.piece);
+							fb.segments.push(emptySeg);
+							segmentsByLineId.set(line.id, [emptySeg]);
+						}
+					} else {
+						segmentsByLineId.set(line.id, []);
+					}
+					continue;
+				}
+
+				const lineSegments: InlineInputSegment[] = [];
+				let lineCursor = practiceStart;
+
+				for (let ei = 0; ei < entries.length && lineCursor < practiceEnd; ei++) {
+					const entry = entries[ei]!;
+					const piece = entry.piece;
+					const nextPiece = entries[ei + 1]?.piece;
+					if (lineCursor >= (nextPiece ? nextPiece.chunkStart : piece.chunkEnd)) continue;
+
+					const territoryEnd = nextPiece && nextPiece.chunkStart > piece.chunkEnd
+						? Math.min(practiceEnd, nextPiece.chunkStart)
+						: Math.min(practiceEnd, piece.chunkEnd);
+					if (territoryEnd <= lineCursor) continue;
+
+					const bodyStart = Math.max(lineCursor, piece.chunkStart);
+					const bodyEnd = Math.min(territoryEnd, piece.chunkEnd);
+					const relPieceStart = Math.max(0, bodyStart - piece.chunkStart);
+					const relPieceEnd = Math.max(relPieceStart, bodyEnd - piece.chunkStart);
+
+					// Determine whether Tier 1 precise provenance applies to this piece slice.
+					const canUseFine =
+						bodyEnd > bodyStart &&
+						hasExactSpanCoverage(piece.provenance, piece.text.length, relPieceStart, relPieceEnd) &&
+						(() => {
+							if (entry.useSpanTarget) {
+								return piece.provenance.spans
+									.filter((s) => !s.synthetic && s.practiceEnd > relPieceStart && s.practiceStart < relPieceEnd)
+									.every((s) => findTargetBlockBySpan(blocks, s) !== null);
+							}
+							return piece.sourceBlock !== undefined && findTargetBlockBySourceBlock(blocks, piece.sourceBlock) !== null;
+						})();
+
+					if (canUseFine) {
+						const overlapping = piece.provenance.spans.filter(
+							(s) => s.practiceEnd > relPieceStart && s.practiceStart < relPieceEnd,
+						);
+						let currentSeg: InlineInputSegment | null = null;
+						let currentBlock: InlineSourceBlock | null = null;
+						let prevNonSyntheticSpan: ProvenanceSpan | null = null;
+
+						const finalizeSeg = (): void => {
+							if (currentSeg && currentBlock) {
+								ensureSegments(currentBlock).push(currentSeg);
+								lineSegments.push(currentSeg);
+							}
+							currentSeg = null;
+						};
+
+						for (const span of overlapping) {
+							const sStart = Math.max(span.practiceStart, relPieceStart) + piece.chunkStart;
+							const sEnd = Math.min(span.practiceEnd, relPieceEnd) + piece.chunkStart;
+							const relStart = sStart - practiceStart;
+							const relEnd = sEnd - practiceStart;
+							const charStart = utf16ToChar.get(relStart);
+							const charEnd = utf16ToChar.get(relEnd);
+							if (charStart === undefined || charEnd === undefined) {
+								return { status: 'fallback', reason: 'Unicode character boundary could not be mapped safely' };
+							}
+							const sliceText = line.text.slice(relStart, relEnd);
+							const targetBlock: InlineSourceBlock | null = span.synthetic
+								? (currentBlock ?? lastTargetSourceBlock)
+								: entry.useSpanTarget
+								? findTargetBlockBySpan(blocks, span)
+								: piece.sourceBlock
+								? findTargetBlockBySourceBlock(blocks, piece.sourceBlock)
+								: null;
+							if (!targetBlock) {
+								return { status: 'fallback', reason: 'Target source block could not be resolved' };
+							}
+							lastTargetSourceBlock = targetBlock;
+							recordBlockOrder(targetBlock, piece, span.block.occurrence);
+
+							if (!span.synthetic && prevNonSyntheticSpan && currentBlock === targetBlock && prevNonSyntheticSpan.sourceEnd < span.sourceStart) {
+								const gapRaw = rawMarkdown.slice(prevNonSyntheticSpan.sourceEnd, span.sourceStart);
+								const mathExpr = extractInlineMathGap(gapRaw);
+								if (mathExpr !== null && currentSeg) {
+									currentSeg.trailingGap = { kind: 'gap', rawMarkdown: mathExpr, notePath: group.notePath };
+									finalizeSeg();
+								}
+							}
+
+							if (currentBlock !== targetBlock) {
+								finalizeSeg();
+								currentBlock = targetBlock;
+							}
+							if (!currentSeg) {
+								currentSeg = {
+									key: `${line.id}:${segOrdinal++}`,
+									lineId: line.id,
+									chunkIndex,
+									lineIndex: line.lineIndex,
+									charStart,
+									charEnd,
+									slices: [],
+								};
+							}
+
+							const styles = span.synthetic ? [] : getStyles(targetBlock);
+							const oneToOne = !span.synthetic && span.sourceEnd - span.sourceStart === span.practiceEnd - span.practiceStart;
+							const spanUtf16OffsetInSource = oneToOne
+								? span.sourceStart + ((sStart - piece.chunkStart) - span.practiceStart)
+								: span.sourceStart;
+
+							let subCp = charStart;
+							let subUtf16 = 0;
+							let activeRunStartCp = subCp;
+							let activeRunStartUtf16 = 0;
+							let activeStyle = span.synthetic ? {} : styleAt(styles, spanUtf16OffsetInSource);
+
+							const pushSlice = (
+								charFrom: number,
+								charTo: number,
+								runUtf16Start: number,
+								runUtf16End: number,
+								text: string,
+								style: InlineCharStyle,
+								synthetic?: boolean,
+							): void => {
+								if (!currentSeg || charTo <= charFrom) return;
+								const sliceSourceStart = span.synthetic
+									? span.sourceStart
+									: oneToOne
+									? spanUtf16OffsetInSource + runUtf16Start
+									: span.sourceStart;
+								const sliceSourceEnd = span.synthetic
+									? span.sourceEnd
+									: oneToOne
+									? spanUtf16OffsetInSource + runUtf16End
+									: span.sourceEnd;
+								const prev = currentSeg.slices.at(-1);
+								const prevOneToOne = prev && prev.sourceStart !== undefined && prev.sourceEnd !== undefined
+									? prev.sourceEnd - prev.sourceStart === prev.text.length
+									: false;
+								const nextOneToOne = sliceSourceEnd - sliceSourceStart === text.length;
+								const canMergeSource = prev !== undefined && prev.sourceStart !== undefined && prev.sourceEnd !== undefined && (
+									(prevOneToOne && nextOneToOne && prev.sourceEnd === sliceSourceStart) ||
+									(prev.sourceStart === sliceSourceStart && prev.sourceEnd === sliceSourceEnd)
+								);
+								if (
+									prev &&
+									prev.charEnd === charFrom &&
+									Boolean(prev.synthetic) === Boolean(synthetic) &&
+									!prev.coarseOnly &&
+									prev.blockOccurrence === span.block.occurrence &&
+									canMergeSource &&
+									stylesEqual(prev.style, style)
+								) {
+									prev.charEnd = charTo;
+									prev.text += text;
+									prev.sourceEnd = sliceSourceEnd;
+								} else {
+									currentSeg.slices.push({
+										kind: 'text',
+										lineId: line.id,
+										chunkIndex,
+										lineIndex: line.lineIndex,
+										charStart: charFrom,
+										charEnd: charTo,
+										sourceStart: sliceSourceStart,
+										sourceEnd: sliceSourceEnd,
+										blockOccurrence: span.block.occurrence,
+										text,
+										style,
+										synthetic,
+									});
+								}
+							};
+
+							for (const point of sliceText) {
+								const pointStyle = span.synthetic
+									? {}
+									: oneToOne
+									? styleAt(styles, spanUtf16OffsetInSource + subUtf16)
+									: styleAt(styles, span.sourceStart);
+								if (subCp > activeRunStartCp && !stylesEqual(pointStyle, activeStyle)) {
+									pushSlice(activeRunStartCp, subCp, activeRunStartUtf16, subUtf16, sliceText.slice(activeRunStartUtf16, subUtf16), activeStyle, span.synthetic);
+									activeRunStartCp = subCp;
+									activeRunStartUtf16 = subUtf16;
+									activeStyle = pointStyle;
+								}
+								subCp++;
+								subUtf16 += point.length;
+							}
+							if (subCp > activeRunStartCp) {
+								pushSlice(activeRunStartCp, subCp, activeRunStartUtf16, subUtf16, sliceText.slice(activeRunStartUtf16), activeStyle, span.synthetic);
+							}
+							currentSeg.charEnd = charEnd;
+
+							if (
+								!span.synthetic &&
+								targetBlock.kind === 'paragraph' &&
+								sliceText === ' ' &&
+								HARD_BREAK_GAP.test(rawMarkdown.slice(span.sourceStart, span.sourceEnd)) &&
+								sEnd < territoryEnd
+							) {
+								currentSeg.hardBreakAfter = true;
+								finalizeSeg();
+							}
+
+							if (!span.synthetic) prevNonSyntheticSpan = span;
+						}
+
+						// Attach trailing synthetic joiner between pieces on the same line.
+						if (territoryEnd > bodyEnd && currentSeg && currentBlock) {
+							const jRelStart = bodyEnd - practiceStart;
+							const jRelEnd = territoryEnd - practiceStart;
+							const jCharStart = utf16ToChar.get(jRelStart);
+							const jCharEnd = utf16ToChar.get(jRelEnd);
+							if (jCharStart === undefined || jCharEnd === undefined) {
+								return { status: 'fallback', reason: 'Unicode character boundary could not be mapped safely' };
+							}
+							const anchorEnd = prevNonSyntheticSpan?.sourceEnd ?? currentBlock.sourceEnd;
+							const occ = prevNonSyntheticSpan?.block.occurrence ?? piece.sourceBlock?.occurrence ?? 0;
 							currentSeg.slices.push({
 								kind: 'text',
 								lineId: line.id,
 								chunkIndex,
 								lineIndex: line.lineIndex,
-								charStart: charFrom,
-								charEnd: charTo,
-								sourceStart: sliceSourceStart,
-								sourceEnd: sliceSourceEnd,
-								blockOccurrence: span.block.occurrence,
-								text,
-								style,
-								synthetic,
+								charStart: jCharStart,
+								charEnd: jCharEnd,
+								sourceStart: anchorEnd,
+								sourceEnd: anchorEnd,
+								blockOccurrence: occ,
+								text: line.text.slice(jRelStart, jRelEnd),
+								style: {},
+								synthetic: true,
 							});
+							currentSeg.charEnd = jCharEnd;
 						}
-					};
 
-					for (const point of sliceText) {
-						const pointStyle = span.synthetic
-							? {}
-							: oneToOne
-							? styleAt(styles, spanUtf16OffsetInSource + subUtf16)
-							: styleAt(styles, span.sourceStart);
-						if (subCp > activeRunStartCp && !stylesEqual(pointStyle, activeStyle)) {
-							pushSlice(activeRunStartCp, subCp, activeRunStartUtf16, subUtf16, sliceText.slice(activeRunStartUtf16, subUtf16), activeStyle, span.synthetic);
-							activeRunStartCp = subCp;
-							activeRunStartUtf16 = subUtf16;
-							activeStyle = pointStyle;
+						finalizeSeg();
+					} else {
+						const targetBlock = piece.sourceBlock
+							? findTargetBlockBySourceBlock(blocks, piece.sourceBlock)
+							: null;
+
+						const tRelStart = lineCursor - practiceStart;
+						const tRelEnd = territoryEnd - practiceStart;
+						const tCharStart = utf16ToChar.get(tRelStart);
+						const tCharEnd = utf16ToChar.get(tRelEnd);
+						if (tCharStart === undefined || tCharEnd === undefined) {
+							return { status: 'fallback', reason: 'Unicode character boundary could not be mapped safely' };
 						}
-						subCp++;
-						subUtf16 += point.length;
-					}
-					if (subCp > activeRunStartCp) {
-						pushSlice(activeRunStartCp, subCp, activeRunStartUtf16, subUtf16, sliceText.slice(activeRunStartUtf16), activeStyle, span.synthetic);
-					}
-					currentSeg.charEnd = charEnd;
+						const bRelEnd = bodyEnd - practiceStart;
+						const bCharEnd = utf16ToChar.get(bRelEnd);
+						if (bCharEnd === undefined) {
+							return { status: 'fallback', reason: 'Unicode character boundary could not be mapped safely' };
+						}
 
-					// Detect explicit two-space hard break at this space span.
-					if (
-						!span.synthetic &&
-						targetBlock.kind === 'paragraph' &&
-						sliceText === ' ' &&
-						HARD_BREAK_GAP.test(rawMarkdown.slice(span.sourceStart, span.sourceEnd)) &&
-						sEnd < practiceEnd
-					) {
-						currentSeg.hardBreakAfter = true;
-						finalizeSegment();
+						const slices: InlineTextSlice[] = [];
+						if (targetBlock && piece.sourceBlock) {
+							// Tier 2: Known coarse block ownership, incomplete fine provenance.
+							lastTargetSourceBlock = targetBlock;
+							recordBlockOrder(targetBlock, piece, piece.sourceBlock.occurrence);
+							targetBlock.reducedFidelity = true;
+							if (targetBlock.kind === 'code' && piece.sourceBlock.codeMode) {
+								targetBlock.codeMode = piece.sourceBlock.codeMode;
+								if (piece.sourceBlock.codeMode === 'exact') {
+									const list = exactCodePiecesByBlockKey.get(targetBlock.key) ?? [];
+									if (!list.some((p) => p.partId === piece.partId)) list.push(piece);
+									exactCodePiecesByBlockKey.set(targetBlock.key, list);
+								}
+							}
+
+							if (bCharEnd > tCharStart) {
+								slices.push({
+									kind: 'text',
+									lineId: line.id,
+									chunkIndex,
+									lineIndex: line.lineIndex,
+									charStart: tCharStart,
+									charEnd: bCharEnd,
+									sourceStart: targetBlock.sourceStart,
+									sourceEnd: targetBlock.sourceEnd,
+									blockOccurrence: piece.sourceBlock.occurrence,
+									coarseOnly: true,
+									text: line.text.slice(tRelStart, bRelEnd),
+									style: {},
+								});
+							}
+							if (tCharEnd > bCharEnd) {
+								slices.push({
+									kind: 'text',
+									lineId: line.id,
+									chunkIndex,
+									lineIndex: line.lineIndex,
+									charStart: bCharEnd,
+									charEnd: tCharEnd,
+									sourceStart: targetBlock.sourceEnd,
+									sourceEnd: targetBlock.sourceEnd,
+									blockOccurrence: piece.sourceBlock.occurrence,
+									coarseOnly: true,
+									text: line.text.slice(bRelEnd, tRelEnd),
+									style: {},
+									synthetic: true,
+								});
+							}
+							const seg: InlineInputSegment = {
+								key: `${line.id}:${segOrdinal++}`,
+								lineId: line.id,
+								chunkIndex,
+								lineIndex: line.lineIndex,
+								charStart: tCharStart,
+								charEnd: tCharEnd,
+								slices,
+							};
+							ensureSegments(targetBlock).push(seg);
+							lineSegments.push(seg);
+						} else {
+							// Tier 3: Unrecoverable block identity -> plain fallback piece without invented source offsets.
+							const fb = getFallbackBlock(piece);
+							if (bCharEnd > tCharStart) {
+								slices.push({
+									kind: 'text',
+									lineId: line.id,
+									chunkIndex,
+									lineIndex: line.lineIndex,
+									charStart: tCharStart,
+									charEnd: bCharEnd,
+									pieceId: piece.pieceId,
+									pieceLocalStart: Math.max(0, lineCursor - piece.chunkStart),
+									pieceLocalEnd: Math.max(0, bodyEnd - piece.chunkStart),
+									text: line.text.slice(tRelStart, bRelEnd),
+									style: {},
+								});
+							}
+							if (tCharEnd > bCharEnd) {
+								slices.push({
+									kind: 'text',
+									lineId: line.id,
+									chunkIndex,
+									lineIndex: line.lineIndex,
+									charStart: bCharEnd,
+									charEnd: tCharEnd,
+									pieceId: piece.pieceId,
+									text: line.text.slice(bRelEnd, tRelEnd),
+									style: {},
+									synthetic: true,
+								});
+							}
+							const seg: InlineInputSegment = {
+								key: `${line.id}:${segOrdinal++}`,
+								lineId: line.id,
+								chunkIndex,
+								lineIndex: line.lineIndex,
+								charStart: tCharStart,
+								charEnd: tCharEnd,
+								slices,
+							};
+							fb.segments.push(seg);
+							lineSegments.push(seg);
+						}
 					}
 
-					if (!span.synthetic) prevNonSyntheticSpan = span;
-				}
-
-				finalizeSegment();
-				if (coveredUntil !== practiceEnd) {
-					return { status: 'fallback', reason: 'Source mapping did not cover the full practice line' };
+					lineCursor = territoryEnd;
 				}
 
 				// Completeness & ordering invariant check: no character lost, duplicated, or reordered.
@@ -883,28 +1480,125 @@ export function buildInlineDocument(
 			}
 		}
 
+		// Finalize anchors & markers on mapped source blocks.
 		for (const block of blocks) {
-			if ((block.kind !== 'heading' && block.kind !== 'paragraph') || block.segments.length === 0) continue;
-			block.anchors = buildBlockSentenceAnchors({
-				notePath: block.notePath,
-				blockKey: block.key,
-				blockKind: block.kind,
-				blockSourceStart: block.sourceStart,
-				blockSourceEnd: block.sourceEnd,
-				segments: block.segments.map((seg) => ({
-					key: seg.key,
-					lineId: seg.lineId,
-					chunkIndex: seg.chunkIndex,
-					lineIndex: seg.lineIndex,
-					lineCharStart: seg.charStart,
-					slices: seg.slices,
-				})),
-			});
-			anchors.push(...block.anchors);
+			if (block.kind === 'paragraph' && block.segments.length > 0) {
+				block.leadingText = leadingPracticeText(block);
+			}
+			if ((block.kind === 'heading' || block.kind === 'paragraph') && block.segments.length > 0) {
+				const anchorSegments: Array<{
+					key: string;
+					lineId: string;
+					chunkIndex: number;
+					lineIndex: number;
+					lineCharStart: number;
+					slices: Array<{ text: string; sourceStart: number; sourceEnd: number; blockOccurrence: number; synthetic?: boolean }>;
+				}> = [];
+				for (let si = 0; si < block.segments.length; si++) {
+					const seg = block.segments[si]!;
+					const prev = block.segments[si - 1];
+					if (prev && prev.chunkIndex !== seg.chunkIndex) {
+						const prevText = prev.slices.map((s) => s.text).join('');
+						const currText = seg.slices.map((s) => s.text).join('');
+						if (prevText !== '' && currText !== '' && !/\s$/.test(prevText) && !/^\s/.test(currText)) {
+							const prevEnd = prev.slices.at(-1)?.sourceEnd ?? block.sourceStart;
+							const occ = prev.slices.at(-1)?.blockOccurrence ?? blockOccurrenceByKey.get(block.key) ?? 0;
+							anchorSegments.push({
+								key: `__chunk_gap__:${seg.key}`,
+								lineId: '',
+								chunkIndex: -1,
+								lineIndex: -1,
+								lineCharStart: 0,
+								slices: [{ text: ' ', sourceStart: prevEnd, sourceEnd: prevEnd, blockOccurrence: occ, synthetic: true }],
+							});
+						}
+					}
+					anchorSegments.push({
+						key: seg.key,
+						lineId: seg.lineId,
+						chunkIndex: seg.chunkIndex,
+						lineIndex: seg.lineIndex,
+						lineCharStart: seg.charStart,
+						slices: seg.slices.map((s) => ({
+							text: s.text,
+							sourceStart: s.sourceStart ?? block.sourceStart,
+							sourceEnd: s.sourceEnd ?? block.sourceEnd,
+							blockOccurrence: s.blockOccurrence ?? blockOccurrenceByKey.get(block.key) ?? 0,
+							synthetic: s.synthetic,
+						})),
+					});
+				}
+				block.anchors = buildBlockSentenceAnchors({
+					notePath: block.notePath,
+					blockKey: block.key,
+					blockKind: block.kind,
+					blockSourceStart: block.sourceStart,
+					blockSourceEnd: block.sourceEnd,
+					segments: anchorSegments,
+				});
+				anchors.push(...block.anchors);
+				block.markers = block.anchors.map((a) => ({
+					kind: 'source',
+					...a,
+					blockKind: block.kind,
+					exactSource: !block.reducedFidelity,
+				}));
+				continue;
+			}
+			if ((block.kind === 'list' || (block.kind !== 'heading' && block.kind !== 'paragraph')) && block.segments && block.segments.length > 0) {
+				if (block.kind === 'code' && block.codeMode === 'exact') {
+					const codePieces = exactCodePiecesByBlockKey.get(block.key) ?? [];
+					const combinedRawCode = block.codeBody ?? codePieces.map((p) => p.text).join('\n');
+					const literal = layoutLiteralLines(combinedRawCode);
+					block.literalLines = literal;
+					block.reducedFidelity = literal.some((l) => l.tabExpanded);
+				}
+				const occ = blockOccurrenceByKey.get(block.key) ?? 0;
+				block.markers = buildContainerMarkers(block, occ);
+			}
 		}
 
-		sections.push({ notePath: group.notePath, blocks });
+		// Finalize piece-local markers on fallback blocks and sort by extraction order.
+		const sortedFallbacks = [...fallbackBlocks.values()].sort(
+			(a, b) => orderKey(a.extractionOrder, a.splitIndex) - orderKey(b.extractionOrder, b.splitIndex),
+		);
+		for (const fb of sortedFallbacks) {
+			fb.markers = buildFallbackMarkers(fb);
+		}
+
+		// Interleave source blocks and fallback pieces in extraction order.
+		const orderedBlocks: InlineDocumentBlock[] = [];
+		if (hasOnlyLegacyUnowned && blockOrder.size === 0) {
+			orderedBlocks.push(...sortedFallbacks);
+		} else {
+			let fbCursor = 0;
+			for (const block of blocks) {
+				const bOrder = blockOrder.get(block.key);
+				if (bOrder !== undefined) {
+					while (
+						fbCursor < sortedFallbacks.length &&
+						orderKey(sortedFallbacks[fbCursor]!.extractionOrder, sortedFallbacks[fbCursor]!.splitIndex) < bOrder
+					) {
+						orderedBlocks.push(sortedFallbacks[fbCursor++]!);
+					}
+				}
+				orderedBlocks.push(block);
+			}
+			while (fbCursor < sortedFallbacks.length) {
+				orderedBlocks.push(sortedFallbacks[fbCursor++]!);
+			}
+		}
+
+		for (const block of orderedBlocks) {
+			if (block.kind === 'fallback') {
+				allMarkers.push(...block.markers);
+			} else if (block.markers) {
+				allMarkers.push(...block.markers);
+			}
+		}
+
+		sections.push({ notePath: group.notePath, blocks: orderedBlocks });
 	}
 
-	return { status: 'ready', sections, segmentsByLineId, anchors };
+	return { status: 'ready', sections, segmentsByLineId, anchors, markers: allMarkers };
 }

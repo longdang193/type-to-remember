@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellWidth, layoutLines, splitIntoLines, textCells } from './lines';
+import { cellWidth, CODE_TAB_SPACES, expandCodeTabs, layoutLines, layoutLiteralLines, splitIntoLines, textCells } from './lines';
 
 const words = (n: number): string => Array.from({ length: n }, (_, i) => `w${i + 1}`).join(' ');
 const sizes = (text: string): number[] => splitIntoLines(text).map((l) => l.split(' ').length);
@@ -135,5 +135,62 @@ describe('the space where a line breaks', () => {
 	it('is also on a line that holds one long word', () => {
 		const lines = layoutLines('see https://example.com/a/long/path now', { kind: 'width', maxCells: 12 });
 		expect(lines.map((l) => l.text)).toEqual(['see ', 'https://example.com/a/long/path ', 'now']);
+	});
+});
+
+describe('layoutLiteralLines', () => {
+	it('returns empty for empty input', () => {
+		expect(layoutLiteralLines('')).toEqual([]);
+	});
+
+	it('preserves leading indentation, repeated internal spaces, trailing spaces, and long lines without wrapping', () => {
+		const code = '  const   x = "a  b";  \n    const veryLongIdentifierNameThatExceedsNormalLineWidths = 1234567890;';
+		const lines = layoutLiteralLines(code);
+		expect(lines).toHaveLength(2);
+		expect(lines[0]).toMatchObject({
+			text: '  const   x = "a  b";  ',
+			start: 0,
+			inputStart: 0,
+			inputEnd: '  const   x = "a  b";  '.length,
+			isEmpty: false,
+			tabExpanded: false,
+			byteExact: true,
+		});
+		expect(lines[1]?.text).toBe('    const veryLongIdentifierNameThatExceedsNormalLineWidths = 1234567890;');
+		expect(lines[1]?.start).toBe('  const   x = "a  b";  \n'.length);
+	});
+
+	it('maps each literal tab to four practice spaces without claiming byte-exact matching', () => {
+		expect(CODE_TAB_SPACES).toBe('    ');
+		expect(expandCodeTabs('\ta\t\tb')).toBe('    a        b');
+
+		const code = 'fn():\n\tif x:\n\t\treturn 1';
+		const lines = layoutLiteralLines(code);
+		expect(lines.map((l) => l.text)).toEqual([
+			'fn():',
+			'    if x:',
+			'        return 1',
+		]);
+		expect(lines.map((l) => ({ tabExpanded: l.tabExpanded, byteExact: l.byteExact }))).toEqual([
+			{ tabExpanded: false, byteExact: true },
+			{ tabExpanded: true, byteExact: false },
+			{ tabExpanded: true, byteExact: false },
+		]);
+		expect(lines[1]?.start).toBe('fn():\n'.length);
+		expect(lines[2]?.start).toBe('fn():\n    if x:\n'.length);
+		expect(code.slice(lines[2]!.inputStart, lines[2]!.inputEnd)).toBe('\t\treturn 1');
+	});
+
+	it('preserves single and consecutive empty lines and handles CRLF line endings', () => {
+		const code = 'a\r\n\r\n\r\nb';
+		const lines = layoutLiteralLines(code);
+		expect(lines.map((l) => ({ text: l.text, isEmpty: l.isEmpty }))).toEqual([
+			{ text: 'a', isEmpty: false },
+			{ text: '', isEmpty: true },
+			{ text: '', isEmpty: true },
+			{ text: 'b', isEmpty: false },
+		]);
+		expect(lines.map((l) => code.slice(l.inputStart, l.inputEnd))).toEqual(['a', '', '', 'b']);
+		expect(lines[3]?.start).toBe('a\n\n\n'.length);
 	});
 });

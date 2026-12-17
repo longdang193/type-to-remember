@@ -1,75 +1,97 @@
-# Proposal: Document-aware Inline practice
+# Proposal: Document-aware Inline practice corrections
 
 ## Summary
 
-Extend the existing Inline Copy experience so learners practise within the
-source document's structure, navigate by semantic sentence, and resume an
-unfinished attempt when the source document and practice configuration are
-unchanged. Keep Inline as the existing input-position setting and reuse the
-current line session, matching, and scheduling systems.
+Resolve the remaining behavioral ambiguities identified in the revised
+proposal review of commit `65bd6b45a8a4aacfad471d210a5778ad07c47317`. Keep the
+source document and existing practice engine, and define how sentence jumps,
+non-contiguous progress, local rendering recovery, code input, and checkpoint
+resume work together.
 
 ## Motivation
 
-The current renderer receives extracted practice chunks rather than a
-presentation model of the source note. Extraction omits or flattens content
-that is not eligible for typing, so Inline cannot display the original heading
-hierarchy, paragraph boundaries, excluded code/math, or other read-only
-blocks. The current character styling can also make pending and completed text
-look alike in some themes. Progress is sequential by visual line and an
-unfinished attempt is not restored after closing the practice view.
+The first correction proposal covers the consolidated implementation findings
+but does not fully specify how sentence jumps coexist with a sequential
+`LineSession`, how practice content is recovered when source block identity is
+lost, or how non-contiguous progress is checkpointed. Exact code also needs
+keyboard rules that do not conflict with the current Tab restart action.
+Older checkpoints and completed-document review need safe, explicit behavior.
 
-The review of commit `02db9103406c3eca0fa2c99c8b9e5eb506010acf` recommends
-four related capabilities: stronger character-state contrast, source-document
-fidelity, semantic sentence navigation, and durable checkpoints for unchanged
-documents.
+## Required behavior
+
+- Use one authoritative practice state for actual typed ranges and the active
+  source position. Keep the existing sequential engine for the active range;
+  internal reuse of focused-attempt machinery is allowed, but there is one
+  visible document and no separate user-managed attempt workflow.
+- Identify each typed range by original chunk ID and canonical practice-text
+  offsets. Keep one active LineSession projection at a time; before a jump,
+  merge its partial/completed values and counters into canonical range state,
+  then build the next projection from the selected sentence through the
+  remaining practice content. Restarting a chunk clears only that chunk's
+  ranges and counters.
+- Jumps preserve partial and completed feedback. The selected sentence becomes
+  typeable immediately, including a previously completed sentence. Repeated
+  typing may count as new typing activity, but cannot increase unique
+  completion or award the same chunk completion twice. Skipped content stays
+  pending. Reaching the final sentence does not complete a document with gaps.
+- Save non-contiguous completed and partial ranges with the active sentence so
+  close and resume restore the same state without replaying input.
+- Capture coarse source-block ownership before text simplification, splitting,
+  and chunk merging, alongside stable practice-piece IDs and extraction
+  order. Fine character provenance remains optional. If ownership cannot be
+  recovered, keep eligible text in one plain Inline fallback piece interleaved
+  by extraction order, identify reduced fidelity, and do not invent its source
+  position. Sentence markers in fallback use the piece ID and local offset.
+- Keep selected list-item text in the typeable Inline surface while retaining
+  its list structure. A sentence jump SHALL rebase chunk-piece and provenance
+  offsets to the selected text so headings and preceding source text remain in
+  their original blocks with their own feedback state.
+- Keep code in its source block. In exact-code practice, a literal tab and a
+  pressed Tab key each represent four practice spaces; the source note is not
+  rewritten and matching is not described as byte-exact for tabs. Enter and
+  blank lines follow deterministic code-line behavior without triggering
+  chunk completion. Since Tab is now indentation input in exact-code mode, an
+  accessible Restart chunk control is provided there; Tab retains restart
+  behavior in other modes.
+- Restore older checkpoints only to the extent their progress and metrics are
+  reliable. Missing metrics are never fabricated for scheduling. Start fresh
+  when the missing history prevents a safe continuation; corrupted checkpoints
+  show a concise notice and do not block practice.
+- Completed-document review remains read-only: preserve structure and results,
+  with no active caret, progress mutation, or checkpoint mutation. Hide
+  sentence markers in review.
+- In completed review, hide active controls. In fallback practice pieces,
+  retain sentence markers with stable piece-local identities that do not
+  assert a Markdown source position.
 
 ## Scope
 
-- Apply the document-aware surface to Inline Copy practice and its completed
-  document review.
-- Preserve source block structure and positions independently from typing
-  eligibility. Existing extraction settings continue to decide which text can
-  be practised.
-- Add semantic sentence anchors and accessible navigation. A focused attempt
-  must not count skipped content as completed or award completion credit for a
-  partially practised chunk.
-- Persist unfinished attempt checkpoints separately from completed session
-  history, with exact source-content and practice-configuration validation.
-- Improve character-state contrast without changing shared character styling
-  used by Under, Below, Fade, or Hint.
-- Keep Inline's existing effective-position fallback at Fade and Hint; those
-  levels must not reveal concealed answers.
+- Keep the active Inline prompt readable through hover/focus while preserving
+  caret, IME, and local focus cues.
+- Make sentence navigation markers easy to target and identify while keeping
+  them clear of the sentence text.
+- Preserve code, long paragraphs, document structure, and local fallback.
+- Support one accessible sentence action, range-aware progress, and natural
+  whole-note Inline Copy resume.
+- Correct per-chunk counters, defer checkpoint construction to flush, and use
+  the session engine's Unicode character semantics.
+- Replace obsolete tests that assert scroll-only navigation or whole-document
+  fallback. Verify behavior with targeted automated checks and a short
+  Obsidian smoke check.
 
-## Approved first-release decisions
+## Boundaries
 
-The user approved the proposal after the targeted specification amendments.
-The following first-release decisions are in scope:
+- Retain the existing `LineSession`, matching engine, native Obsidian Markdown
+  renderer, local checkpoint store, and chunk scheduling.
+- Do not add a general-purpose non-sequential typing engine, second visible
+  focused-attempt workflow, custom Markdown/code renderer, database, migration
+  framework, browser-test infrastructure, or new user settings.
+- Keep durable resume limited to whole-note Inline Copy.
 
-- Durable resume supports whole-note Inline Copy only, with one device-local
-  checkpoint per note and compatible practice configuration. Other scopes and
-  modes remain usable but do not claim durable resume in the first release.
-  Whole-note Inline Copy checkpoints are not limited by an arbitrary count.
-- At most one active writer owns a note checkpoint. Reopening the same note
-  should focus the existing practice view when possible.
-- “Practise from here” starts a separate ephemeral attempt from the selected
-  sentence through the end of the current selected practice content. It leaves
-  the main attempt/checkpoint intact, does not add its time to the main attempt,
-  and uses clean feedback without changing saved main-attempt feedback.
-- A focused attempt that only covers part of an original chunk records its
-  chunk result explicitly as incomplete; a fully covered chunk may use normal
-  completion rules. No skipped content earns credit.
-- Headings and ordinary prose are first-release inline targets; list and quote
-  text are targets where caret geometry is compatible. Eligible complex code
-  or math uses one readable in-place literal target or the existing Under/Below
-  layout with a brief explanation. Unsupported content falls back safely.
+## Review evidence and limits
 
-## Out of scope
-
-- A new typing engine or a general non-sequential editing model.
-- A custom Markdown, syntax-highlighting, or LaTeX rendering engine.
-- Persisting rendered HTML, DOM state, or a duplicate copy of the note.
-- Fuzzy restoration after source edits, multi-version attempt history, or a
-  database dependency.
-- Changes to chunk identity, scheduling rules, or existing completed-session
-  summaries beyond the explicitly specified focused-attempt and checkpoint
-  lifecycle behavior.
+The revised proposal review assesses specification artifacts and
+recommendations; it does not report implementation or runtime verification.
+The hover issue, code input behavior, and checkpoint migration remain
+implementation acceptance checks. The review recommends resolving these
+contracts without another architectural redesign.

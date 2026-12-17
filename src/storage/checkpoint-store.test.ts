@@ -213,6 +213,22 @@ describe('CheckpointStore', () => {
 		await writer.close();
 	});
 
+	it('builds and clones deferred checkpoints only when the writer flushes', async () => {
+		const store = new CheckpointStore(new MemoryAdapter(), BASE, 'laptop');
+		const timers = new FakeTimerHost();
+		const writer = new CheckpointWriter(store, 1000, 100, timers);
+		let builds = 0;
+		writer.updateFrom(() => {
+			builds++;
+			return checkpoint('2026-10-31T23:59:31+01:00');
+		});
+		expect(builds).toBe(0);
+		await writer.flush();
+		expect(builds).toBe(1);
+		expect((await store.load('Notes/n.md', MARKDOWN, config)).status).toBe('compatible');
+		await writer.close();
+	});
+
 	it('retries one frozen summary into its original month with idempotent session identity', async () => {
 		const adapter = new MemoryAdapter();
 		const frozen = freezeCheckpointSummary(summary());

@@ -35,6 +35,12 @@ function makeChunk(text: string, index = 0): Chunk {
 	};
 }
 
+function makeExactCodeChunk(text: string, index = 0): Chunk {
+	return Object.assign(makeChunk(text, index), {
+		pieces: [{ sourceBlock: { kind: 'code', codeMode: 'exact' } }],
+	});
+}
+
 interface Setup {
 	session: LineSession;
 	clock: FakeClock;
@@ -68,6 +74,13 @@ function typeChars(session: LineSession, text: string): void {
 }
 
 const TEN = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet'; // one 10-word chunk -> lines 5+5
+const cpConfig: CheckpointConfig = {
+	level: 1,
+	preset: 'none',
+	pipelineKey: CHECKPOINT_PIPELINE_KEY,
+	extraction: DEFAULT_EXTRACT_OPTIONS,
+	matching: DEFAULT_MATCH_OPTIONS,
+};
 
 describe('presetId', () => {
 	it('names each preset', () => {
@@ -78,6 +91,81 @@ describe('presetId', () => {
 });
 
 describe('line session', () => {
+	it('keeps exact-code indentation and repeated spaces as literal logical lines', () => {
+		const { session } = setup([makeExactCodeChunk('  const  value = 1;\n    return  value;')]);
+		expect(session.snapshot().lines).toEqual(['  const  value = 1;', '    return  value;']);
+		session.setLineLayout({ kind: 'width', maxCells: 4 });
+		expect(session.snapshot().lines).toEqual(['  const  value = 1;', '    return  value;']);
+	});
+
+	it('automatically advances exact-code non-empty lines when complete', () => {
+		const { session } = setup([makeExactCodeChunk('  first\nsecond')]);
+		typeChars(session, '  first');
+		expect(session.snapshot()).toMatchObject({ lineIndex: 1, typed: '', lines: ['  first', 'second'] });
+	});
+
+	it('does not let Enter complete an incomplete exact-code line', () => {
+		const { session } = setup([makeExactCodeChunk('  first\nsecond')]);
+		session.typed('  fi');
+		expect(session.enter()).toBe(false);
+		expect(session.snapshot()).toMatchObject({ lineIndex: 0, typed: '  fi' });
+	});
+
+	it('advances one exact-code empty line per Enter and leaves non-empty lines automatic', () => {
+		const { session } = setup([makeExactCodeChunk('first\n\n\nlast')]);
+		typeChars(session, 'first');
+		expect(session.snapshot().lineIndex).toBe(1);
+		expect(session.enter()).toBe(true);
+		expect(session.snapshot().lineIndex).toBe(2);
+		expect(session.enter()).toBe(true);
+		expect(session.snapshot().lineIndex).toBe(3);
+		expect(session.enter()).toBe(false);
+	});
+
+	it('leaves regular prose Enter as a no-op', () => {
+		const { session } = setup([makeChunk('first second')]);
+		session.typed('first');
+		expect(session.enter()).toBe(false);
+		expect(session.snapshot()).toMatchObject({ lineIndex: 0, typed: 'first' });
+	});
+
+	it('restarts an exact-code chunk through restartChunk after Enter advancement', () => {
+		const { session } = setup([makeChunk('done'), makeExactCodeChunk('first\n\nlast', 1)]);
+		typeChars(session, 'done');
+		typeChars(session, 'first');
+		expect(session.enter()).toBe(true);
+		expect(session.snapshot().lineIndex).toBe(2);
+		session.restartChunk();
+		expect(session.snapshot()).toMatchObject({ lineIndex: 0, typed: '', lines: ['first', '', 'last'] });
+		expect(session.document()[0]?.lines[0]?.status).toBe('completed');
+		expect(session.document()[1]?.lines.map((line) => line.status)).toEqual(['active', 'pending', 'pending']);
+	});
+
+	it('keeps exact-code blank-line advancement and UTF-16 offsets across checkpoint restore', () => {
+		const chunk = makeExactCodeChunk('😀\n\n\nlast');
+		const { session } = setup([chunk]);
+		typeChars(session, '😀');
+		expect(session.enter()).toBe(true);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.position.characterOffset).toBe(4);
+		expect(checkpoint.characters[0]?.typed).toBe('😀\n\n');
+
+		const restored = createLineSession([chunk], {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note',
+			restore: restoreCheckpointState(checkpoint),
+		}, makeDeps(new FakeClock()));
+		expect(restored.snapshot().lineIndex).toBe(2);
+		restored.resume();
+		expect(restored.enter()).toBe(true);
+		expect(restored.snapshot().lineIndex).toBe(3);
+	});
+
+	it('uses tab-expanded practice text from extracted exact-code chunks', () => {
+		const { session } = setup([makeExactCodeChunk('    return value;')]);
+		expect(session.snapshot().lines).toEqual(['    return value;']);
+	});
+
 	it('retains completed character results, including permitted mistakes', () => {
 		const { session } = setup([makeChunk('alpha bravo charlie delta echo')]);
 		typeChars(session, 'alpxa bravo charlie delta echo');
@@ -163,6 +251,33 @@ describe('line session', () => {
 		const activeLine = session.document()[0]?.lines[0];
 		expect(activeLine).toMatchObject({ typed: '😀', cursor: 2 });
 		expect(activeLine?.charStates[0]).toBe('correct');
+	});
+
+	it('counts emoji as one character when replacing one ASCII prompt character', () => {
+		const { session } = setup([makeChunk('a b c')]);
+		session.typed('😀');
+		expect(session.snapshot().typed).toBe('😀');
+		expect(session.document()[0]?.lines[0]?.charStates[0]).toBe('wrong');
+	});
+
+	it('counts ASCII input against one emoji prompt character and keeps UTF-16 offsets', () => {
+		const { session } = setup([makeChunk('😀 a b')]);
+		session.typed('a');
+		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig });
+		expect(cp?.characters[0]?.metrics).toMatchObject({ keystrokes: 1, incorrectKeystrokes: 1 });
+		expect(cp?.position.characterOffset).toBe(2);
+	});
+
+	it('normalizes combining input before counting code points and supports backspace restoration', () => {
+		const { session } = setup([makeChunk('é x y')]);
+		session.typed('e\u0301');
+		expect(session.snapshot().typed).toBe('é');
+		expect(session.snapshot().accuracy).toBe(1);
+		session.typed('');
+		session.typed('é');
+		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig });
+		expect(cp?.characters[0]?.typed.startsWith('é')).toBe(true);
+		expect(cp?.characters[0]?.metrics).toMatchObject({ keystrokes: 2, correctKeystrokes: 2, incorrectKeystrokes: 0 });
 	});
 
 	it('starts the timer on the first keystroke, not before', () => {
@@ -781,6 +896,7 @@ describe('line session checkpoint export and restore', () => {
 		expect(cp!.position).toEqual({ chunkIndex: 1, chunkId: 'hash1:0', characterOffset: 7 });
 		expect(cp!.characters[0]).toMatchObject({ completed: true, typed: 'Headinx\nalpha bravo charlie delta echo' });
 		expect(cp!.characters[1]).toMatchObject({ completed: false, typed: 'foxtrox' });
+		expect(cp!.characters.map((entry) => entry.metrics?.incorrectKeystrokes)).toEqual([2, 1]);
 		expect(cp!.activeSeconds).toBe(10);
 
 		// Restore 2 hours later in a different layout width; offline time must not affect activeSeconds or key speed.
@@ -863,5 +979,30 @@ describe('line session checkpoint export and restore', () => {
 		const summary = second.toSummary()!;
 		expect(summary.weakWords).toBeUndefined();
 		expect(summary.chunks[1]?.errors).toBe(0);
+	});
+
+	it('does not fabricate chunk grades from legacy aggregate counters and measures after restart', () => {
+		const legacyConfig: CheckpointConfig = {
+			level: 1, preset: 'none', pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			extraction: DEFAULT_EXTRACT_OPTIONS, matching: DEFAULT_MATCH_OPTIONS,
+		};
+		const chunks = [makeChunk('alpha bravo', 0), makeChunk('charlie delta', 1)];
+		const first = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note', level: 1,
+		}, makeDeps(new FakeClock()));
+		typeChars(first, 'alpha bravo charlie del');
+		const cp = first.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: legacyConfig })!;
+		cp.schemaVersion = 1;
+		cp.characters.forEach((entry) => { delete entry.metrics; });
+		const restored = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note', level: 1,
+			restore: restoreCheckpointState(cp),
+		}, makeDeps(new FakeClock()));
+		expect(restored.toSummary()?.chunks).toEqual([]);
+		restored.restartChunk();
+		typeChars(restored, 'charlie delta');
+		expect(restored.toSummary()?.chunks.map((chunk) => chunk.errors)).toEqual([0]);
 	});
 });

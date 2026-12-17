@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_CHUNK_LIMITS, DEFAULT_EXTRACT_OPTIONS } from '../defaults';
 import { extractSections } from '../extract/extract';
 import type { Section } from '../types';
+import type { ExtractedSection } from '../extract/pieces';
 import { chunkSections, isPractisable, splitLongParagraph, totalWords } from './chunk';
 import { contentHashOf, hashText, normaliseForHash } from './hash';
 import { isValidProvenance } from '../provenance';
@@ -153,6 +154,121 @@ describe('chunkSections', () => {
 		expect(map?.spans.some((span) => span.block.kind === 'heading' && source.slice(span.sourceStart, span.sourceEnd).includes('Titel'))).toBe(true);
 		expect(map?.spans.some((span) => span.synthetic && chunks[0]?.text.slice(span.practiceStart, span.practiceEnd) === '\n')).toBe(true);
 		expect(map && isValidProvenance(map, chunks[0]?.text.length ?? 0)).toBe(true);
+	});
+
+	it('retains piece IDs, monotonic extraction order, and rebased source ranges across long paragraph splits with repeated sentences', () => {
+		const s1 = `${words(30, 'a')}.`;
+		const s2 = `${words(30, 'b')}.`;
+		const repeated = `${words(30, 'r')}.`;
+		const source = `${s1} ${repeated} ${s2} ${repeated}`;
+		const chunks = chunkSections(extractSections(source, DEFAULT_EXTRACT_OPTIONS), 'n.md');
+		expect(chunks.length).toBeGreaterThanOrEqual(2);
+
+		const allPieces = chunks.flatMap((c) => c.pieces);
+		expect(allPieces.length).toBe(2);
+		expect(allPieces[0]?.pieceId).toBe(allPieces[1]?.pieceId);
+		expect(allPieces[0]?.extractionOrder).toBe(allPieces[1]?.extractionOrder);
+		expect(allPieces[0]?.splitIndex).toBe(0);
+		expect(allPieces[1]?.splitIndex).toBe(1);
+		expect(allPieces[0]?.splitCount).toBe(2);
+		expect(allPieces[1]?.splitCount).toBe(2);
+
+		// First part points to the first occurrence of `repeated`, second part points to the second occurrence.
+		const p0 = allPieces[0]!;
+		const p1 = allPieces[1]!;
+		expect(p0.provenance.status).toBe('mapped');
+		expect(p1.provenance.status).toBe('mapped');
+		expect(isValidProvenance(p0.provenance, p0.text.length)).toBe(true);
+		expect(isValidProvenance(p1.provenance, p1.text.length)).toBe(true);
+
+		const firstRepeatedStart = source.indexOf(repeated);
+		const secondRepeatedStart = source.lastIndexOf(repeated);
+		expect(p0.provenance.spans.at(-1)?.sourceEnd).toBe(firstRepeatedStart + repeated.length);
+		expect(p1.provenance.spans.at(-1)?.sourceEnd).toBe(secondRepeatedStart + repeated.length);
+	});
+
+	it('retains coarse block ownership and piece order through chunk merging and tail merging without inventing missing block identity', () => {
+		const sec: ExtractedSection = {
+			headingPath: ['Title'],
+			heading: 'Title',
+			paragraphs: [words(10, 'p'), words(10, 'u'), words(40, 'm')],
+			pieces: [
+				{
+					pieceId: 'piece:1:paragraph:10-50',
+					extractionOrder: 1,
+					text: words(10, 'p'),
+					sourceBlock: { occurrence: 1, kind: 'paragraph', sourceStart: 10, sourceEnd: 50 },
+					provenance: { status: 'failed', spans: [], failure: 'no fine map' },
+				},
+				{
+					pieceId: 'piece:2:fallback',
+					extractionOrder: 2,
+					text: words(10, 'u'),
+					provenance: { status: 'failed', spans: [], failure: 'unowned' },
+				},
+				{
+					pieceId: 'piece:3:paragraph:60-200',
+					extractionOrder: 3,
+					text: words(40, 'm'),
+					sourceBlock: { occurrence: 2, kind: 'paragraph', sourceStart: 60, sourceEnd: 200 },
+					provenance: { status: 'failed', spans: [], failure: 'no fine map' },
+				},
+			],
+			headingPiece: {
+				pieceId: 'piece:0:heading:0-8',
+				extractionOrder: 0,
+				text: 'Title',
+				sourceBlock: { occurrence: 0, kind: 'heading', sourceStart: 0, sourceEnd: 8 },
+				provenance: { status: 'failed', spans: [], failure: 'no fine map' },
+			},
+		};
+		const chunks = chunkSections([sec], 'n.md');
+		const flat = chunks.flatMap((c) => c.pieces.map((p) => ({ chunk: c, piece: p })));
+		expect(flat.map((x) => x.piece.extractionOrder)).toEqual([0, 1, 2, 3]);
+		expect(flat.map((x) => x.piece.pieceId)).toEqual([
+			'piece:0:heading:0-8',
+			'piece:1:paragraph:10-50',
+			'piece:2:fallback',
+			'piece:3:paragraph:60-200',
+		]);
+		expect(flat[2]?.piece.sourceBlock).toBeUndefined();
+		for (const { chunk, piece } of flat) {
+			expect(chunk.text.slice(piece.chunkStart, piece.chunkEnd)).toBe(piece.text);
+		}
+	});
+
+	it('preserves indentation and line breaks when an exact-code block exceeds targetMaxWords', () => {
+		const codeLines = Array.from({ length: 30 }, (_, i) => `    const item_${i} = ${i} + 1;`);
+		const md = ['```ts', ...codeLines, '```'].join('\n');
+		const chunks = chunkSections(extractSections(md, { ...DEFAULT_EXTRACT_OPTIONS, codeBlocks: 'exact' }), 'code.md');
+		expect(chunks.length).toBeGreaterThanOrEqual(2);
+		for (const chunk of chunks) {
+			for (const line of chunk.text.split('\n')) {
+				expect(line.startsWith('    const item_')).toBe(true);
+			}
+			expect(chunk.pieces.every((p) => p.sourceBlock?.kind === 'code' && p.sourceBlock.codeMode === 'exact')).toBe(true);
+		}
+	});
+
+	it('rebases provenance across splits containing surrogate-pair emoji and preserves newline boundary when merging exact code with prose', () => {
+		const emojiSentence = (p: string): string => `${words(28, p)} 🌍 end.`;
+		const longEmoji = `${emojiSentence('a')} ${emojiSentence('b')} ${emojiSentence('c')}`;
+		const emojiChunks = chunkSections(extractSections(longEmoji, DEFAULT_EXTRACT_OPTIONS), 'emoji.md');
+		expect(emojiChunks.length).toBe(2);
+		for (const c of emojiChunks) {
+			for (const piece of c.pieces) {
+				expect(piece.provenance.status).toBe('mapped');
+				expect(isValidProvenance(piece.provenance, piece.text.length)).toBe(true);
+			}
+		}
+
+		const mixedMd = 'Lead prose.\n\n```py\n    x = 1\n```\n\nTrail prose.';
+		const mixedChunks = chunkSections(extractSections(mixedMd, { ...DEFAULT_EXTRACT_OPTIONS, codeBlocks: 'exact' }), 'mix.md');
+		expect(mixedChunks).toHaveLength(1);
+		expect(mixedChunks[0]?.text).toBe('Lead prose.\n    x = 1\nTrail prose.');
+		for (const piece of mixedChunks[0]?.pieces ?? []) {
+			expect(mixedChunks[0]?.text.slice(piece.chunkStart, piece.chunkEnd)).toBe(piece.text);
+		}
 	});
 });
 

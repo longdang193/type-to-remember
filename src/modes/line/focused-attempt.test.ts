@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Chunk, SessionSummary } from '../../core/types';
+import type { ChunkPiece, ExtractedChunk } from '../../core/chunk/chunk';
 import type { SentenceAnchor } from '../../core/sentence-anchors';
 import type { LineDocumentChunk, LineDocumentLine } from './session';
 import { focusedAttemptContent, projectFocusedSummary } from './focused-attempt';
@@ -12,13 +13,13 @@ function line(text: string, chunkIndex: number): LineDocumentLine {
 	return { id: `${chunkIndex}:0`, chunkIndex, lineIndex: 0, text, status: 'active', typed: '', cursor: 0, charStates: [] };
 }
 
-function anchor(text: string, chunkIndex: number, lineText: string, sourceStart: number, lineCharStart = lineText.indexOf(text)): SentenceAnchor {
+function anchor(text: string, chunkIndex: number, lineText: string, sourceStart: number, lineCharStart = lineText.indexOf(text), lineId = `${chunkIndex}:0`): SentenceAnchor {
 	const offset = lineCharStart;
 	return {
 		id: `n.md:${chunkIndex}:paragraph:${sourceStart}-${sourceStart + text.length}:0`,
 		notePath: 'n.md', blockKey: `paragraph-${chunkIndex}`, blockKind: 'paragraph', blockOccurrence: chunkIndex,
 		sentenceIndex: 0, text, sourceStart, sourceEnd: sourceStart + text.length,
-		ranges: [{ lineId: `${chunkIndex}:0`, chunkIndex, lineIndex: 0, segmentKey: `${chunkIndex}:0:0`, lineCharStart: offset, lineCharEnd: offset + text.length, segmentCharStart: offset, segmentCharEnd: offset + text.length }],
+		ranges: [{ lineId, chunkIndex, lineIndex: 0, segmentKey: `${chunkIndex}:0:0`, lineCharStart: offset, lineCharEnd: offset + text.length, segmentCharStart: offset, segmentCharEnd: offset + text.length }],
 	};
 }
 
@@ -36,6 +37,55 @@ describe('focused sentence attempts', () => {
 		const content = focusedAttemptContent([original], doc, anchor('Second sentence.', 0, original.text, 16));
 		expect(content?.chunks[0]?.text).toBe('Second sentence. Third sentence.');
 		expect(content).toMatchObject({ firstChunkIndex: 0, firstChunkIsPartial: true });
+	});
+
+	it('rebases piece and provenance offsets when the selected sentence starts after a heading', () => {
+		const text = 'Heading\n\nFirst sentence. Second sentence.';
+		const sourceStart = 20;
+		const block = { occurrence: 1, kind: 'paragraph' as const, sourceStart, sourceEnd: sourceStart + text.length };
+		const provenance = {
+			status: 'mapped' as const,
+			spans: [{
+				practiceStart: 0,
+				practiceEnd: text.length,
+				feedbackStart: 0,
+				feedbackEnd: Array.from(text).length,
+				sourceStart,
+				sourceEnd: sourceStart + text.length,
+				block,
+			}],
+		};
+		const original = {
+			...chunk(text, 0),
+			provenance,
+			pieces: [{
+				pieceId: 'piece:0:paragraph', partId: 'piece:0:paragraph', extractionOrder: 0,
+				splitIndex: 0, splitCount: 1, text, chunkStart: 0, chunkEnd: text.length,
+				sourceBlock: block, provenance,
+			} satisfies ChunkPiece],
+		} satisfies ExtractedChunk;
+		const paragraph = 'First sentence. Second sentence.';
+		const doc: LineDocumentChunk[] = [{
+			chunk: original,
+			chunkIndex: 0,
+			lines: [
+				{ ...line('Heading', 0), lineIndex: 0 },
+				{ ...line(paragraph, 0), id: '0:1', lineIndex: 1 },
+			],
+		}];
+		const firstSentence = anchor('First sentence.', 0, paragraph, sourceStart + 'Heading\n\n'.length, 0, '0:1');
+
+		const focused = focusedAttemptContent([original], doc, firstSentence);
+		const piece = (focused?.chunks[0] as ExtractedChunk | undefined)?.pieces[0];
+		expect(focused?.chunks[0]?.text).toBe(paragraph);
+		expect(piece).toMatchObject({ text: paragraph, chunkStart: 0, chunkEnd: paragraph.length });
+		expect(piece?.provenance.spans).toEqual([expect.objectContaining({
+			practiceStart: 0,
+			practiceEnd: paragraph.length,
+			sourceStart: sourceStart + 'Heading\n\n'.length,
+			sourceEnd: sourceStart + text.length,
+		})]);
+		expect(original.pieces[0]?.text).toBe(text);
 	});
 
 	it('keeps following original chunk occurrences in order when crossing a boundary', () => {
@@ -78,7 +128,7 @@ describe('focused sentence attempts', () => {
 			{ chunkId: 'hash0:0', notePath: 'n.md', contentHash: 'hash0', wordsTyped: 2, accuracy: 1, errors: 0, recallScore: 0.9, completed: true },
 			{ chunkId: 'hash1:0', notePath: 'n.md', contentHash: 'hash1', wordsTyped: 4, accuracy: 1, errors: 0, recallScore: 0.95, completed: true },
 		]);
-		const projected = projectFocusedSummary(result, { chunks: [], firstChunkIndex: 3, firstChunkIsPartial: true });
+		const projected = projectFocusedSummary(result, { chunks: [], firstChunkIndex: 3, firstChunkIsPartial: true, startOffset: 1 });
 		expect(projected.chunks.map((item) => item.completed)).toEqual([false, true]);
 		expect(projected.chunks.map((item) => item.wordsTyped)).toEqual([2, 4]);
 		expect(projected.chunks.reduce((count, item) => count + item.wordsTyped, 0)).toBe(6);
@@ -87,6 +137,6 @@ describe('focused sentence attempts', () => {
 
 	it('leaves wholly covered original chunk completion rules unchanged', () => {
 		const result = summary([{ chunkId: 'hash1:0', notePath: 'n.md', contentHash: 'hash1', wordsTyped: 4, accuracy: 1, errors: 0, recallScore: null, completed: true }]);
-		expect(projectFocusedSummary(result, { chunks: [], firstChunkIndex: 1, firstChunkIsPartial: false })).toBe(result);
+		expect(projectFocusedSummary(result, { chunks: [], firstChunkIndex: 1, firstChunkIsPartial: false, startOffset: 0 })).toBe(result);
 	});
 });

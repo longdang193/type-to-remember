@@ -7,7 +7,7 @@ import type {
 	CheckpointRestartBaseline,
 	RestoredCheckpointState,
 } from '../../core/checkpoint';
-import { layoutLines, lineCells } from '../../core/chunk/lines';
+import { layoutLines, layoutLiteralLines, lineCells } from '../../core/chunk/lines';
 import { charsMatch, evaluateLine } from '../../core/match/match';
 import type { CharState } from '../../core/match/match';
 import { toLocalIso, dayKey } from '../../core/stats/day';
@@ -101,6 +101,8 @@ export interface LineSession extends TypingSession<LineSnapshot> {
 	 * typed; every line after it, and an untouched active line, is laid out again.
 	 */
 	setLineLayout(layout: LineLayout): void;
+	/** Advance one active empty logical line in an exact-code chunk. */
+	enter(): boolean;
 	tick(): void;
 	finish(): void;
 	/** Stable attempt/session identifier for this run. */
@@ -130,10 +132,18 @@ interface ChunkRun {
 	mistakes: Map<string, number>;
 	/** Session active time when this chunk started, so a restart can rewind. */
 	activeAtStart: number;
+	metricsKnown: boolean;
+	exactCode: boolean;
+}
+
+function isExactCodeChunk(chunk: Chunk): boolean {
+	const pieces = (chunk as Chunk & { pieces?: { sourceBlock?: { codeMode?: string } }[] }).pieces;
+	return pieces?.some((piece) => piece.sourceBlock?.codeMode === 'exact') ?? false;
 }
 
 function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout: LineLayout, match: MatchOptions): ChunkRun {
-	const laid = layoutLines(chunk.text, layout);
+	const exactCode = isExactCodeChunk(chunk);
+	const laid = exactCode ? layoutLiteralLines(chunk.text) : layoutLines(chunk.text, layout);
 	const run: ChunkRun = {
 		chunk,
 		chunkIndex,
@@ -150,6 +160,8 @@ function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout:
 		errors: 0,
 		mistakes: new Map<string, number>(),
 		activeAtStart,
+		metricsKnown: true,
+		exactCode,
 	};
 	run.presentation = run.lines.map((text, lineIndex) => ({
 		id: `${chunkIndex}:${lineIndex}`,
@@ -234,11 +246,12 @@ function typedAndOffsetForRun(r: ChunkRun, isDone: boolean, isActive: boolean): 
 	return { typed: out, offset: Math.min(posInChunk, r.chunk.text.length) };
 }
 
-function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, match: MatchOptions): void {
+function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, match: MatchOptions, activeLineIndex?: number): void {
 	const typedChars = Array.from(typedText.normalize('NFC'));
 	let cursorCp = 0;
 	let prevEndUtf16 = 0;
 	for (let i = 0; i < r.lines.length; i++) {
+		if (activeLineIndex !== undefined && i > activeLineIndex) break;
 		const lineText = r.lines[i] ?? '';
 		const lineStart = r.starts[i] ?? prevEndUtf16;
 		if (lineStart > prevEndUtf16) {
@@ -269,7 +282,9 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 			continue;
 		}
 
-		const canLock = sliceCp.length === lineCpLen && i + 1 < r.lines.length && (!match.stopOnError || correctChars === lineCpLen);
+		const isBeforeActive = activeLineIndex !== undefined && i < activeLineIndex;
+		const isActiveLine = activeLineIndex !== undefined && i === activeLineIndex;
+		const canLock = isBeforeActive || (activeLineIndex === undefined && (!r.exactCode || lineCpLen > 0) && sliceCp.length === lineCpLen && i + 1 < r.lines.length && (!match.stopOnError || correctChars === lineCpLen));
 		if (canLock) {
 			const row = r.presentation[i];
 			if (row) {
@@ -286,7 +301,7 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 
 		// Active line: if stopOnError prevented locking and wider input remained on the old layout,
 		// merge remaining lines of this segment so no typed characters are truncated.
-		if (match.stopOnError && sliceCp.length === lineCpLen && cursorCp < typedChars.length) {
+		if (!isActiveLine && match.stopOnError && sliceCp.length === lineCpLen && cursorCp < typedChars.length) {
 			const remainingTyped = typedChars.slice(cursorCp - sliceCp.length);
 			const tailText = r.chunk.text.slice(lineStart);
 			const nextHardBreak = tailText.indexOf('\n');
@@ -367,7 +382,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				if (!run) run = r;
 				continue;
 			}
-			applyRestoredEntry(r, entry.typed, entry.completed, config.match);
+			const activeLineIndex = r.exactCode && restore.position.chunkIndex === i
+				? r.starts.reduce((found, start, lineIndex) => start <= restore.position.characterOffset ? lineIndex : found, 0)
+				: undefined;
+			applyRestoredEntry(r, entry.typed, entry.completed, config.match, activeLineIndex);
 			if (entry.completed) {
 				done.push(r);
 			} else if (!run) {
@@ -378,33 +396,15 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		if (!run && runs.length > 0 && restore.position.chunkIndex < runs.length && !restore.characters[restore.position.chunkIndex]?.completed) {
 			run = runs[restore.position.chunkIndex] ?? null;
 		}
-		const baseCounters = restore.restartBaseline.counters;
-		if (done.length > 0) {
-			let remKeystrokes = baseCounters.keystrokes;
-			let remCorrect = baseCounters.correctKeystrokes;
-			let remErrors = baseCounters.incorrectKeystrokes;
-			for (let i = 0; i < done.length; i++) {
-				const d = done[i]!;
-				if (i === done.length - 1) {
-					d.correct = remCorrect;
-					d.errors = remErrors;
-					d.keystrokes = Math.max(remKeystrokes, d.correct + d.errors);
-				} else {
-					const evalCorrect = Math.min(d.lockedCorrect, remCorrect);
-					const evalErrors = Math.min(Math.max(0, d.lockedChars - d.lockedCorrect), remErrors);
-					d.correct = evalCorrect;
-					d.errors = evalErrors;
-					d.keystrokes = Math.min(remKeystrokes, d.correct + d.errors);
-					remCorrect -= d.correct;
-					remErrors -= d.errors;
-					remKeystrokes -= d.keystrokes;
-				}
+		for (let i = 0; i < runs.length; i++) {
+			const r = runs[i]!;
+			const metrics = restore.characters[i]?.metrics;
+			r.metricsKnown = metrics !== undefined;
+			if (metrics) {
+				r.keystrokes = metrics.keystrokes;
+				r.correct = metrics.correctKeystrokes;
+				r.errors = metrics.incorrectKeystrokes;
 			}
-		}
-		if (run) {
-			run.keystrokes = Math.max(0, restore.counters.keystrokes - baseCounters.keystrokes);
-			run.correct = Math.max(0, restore.counters.correctKeystrokes - baseCounters.correctKeystrokes);
-			run.errors = Math.max(0, restore.counters.incorrectKeystrokes - baseCounters.incorrectKeystrokes);
 		}
 		const baseWeak = new Map(restore.restartBaseline.weakWords.map((w) => [w.word, w.errors]));
 		if (done.length > 0) {
@@ -595,8 +595,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		return true;
 	};
 
-	const typed = (value: string): void => {
-		if (phase === 'finished' || phase === 'paused' || !run) return;
+	const startTyping = (): void => {
 		if (phase === 'ready') {
 			phase = 'typing';
 			ensureAttemptId();
@@ -605,6 +604,11 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			startedAtIso = toLocalIso(startDate, deps.tzOffsetMinutes(startDate));
 			resumedAt = startedAt;
 		}
+	};
+
+	const typed = (value: string): void => {
+		if (phase === 'finished' || phase === 'paused' || !run) return;
+		startTyping();
 		syncTime();
 		checkLimits();
 		if (phase !== 'typing') return;
@@ -686,7 +690,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const endDate = new Date(end);
 
 		const chunkResults: ChunkResult[] = allRuns()
-			.filter((r) => r.keystrokes > 0)
+			.filter((r) => r.metricsKnown && r.keystrokes > 0)
 			.map((r) => {
 				const partial = r === run ? r.typed.join('') : '';
 				const completed = done.includes(r);
@@ -766,11 +770,23 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			}
 			if (phase === 'typing') resumedAt = deps.now();
 		},
+		enter(): boolean {
+			if (phase === 'finished' || phase === 'paused' || !run || !run.exactCode) return false;
+			const r = run;
+			if (r.lines[r.lineIndex] !== '' || r.lineIndex + 1 >= r.lines.length) return false;
+			startTyping();
+			syncTime();
+			checkLimits();
+			if (phase !== 'typing' || run !== r || r.lines[r.lineIndex] !== '') return false;
+			lockLine(r, '', 0);
+			return true;
+		},
 		setLineLayout(next: LineLayout): void {
 			layout = next;
 			const r = run;
 			if (!r || phase === 'finished') return;
 			for (const future of runs.slice(r.chunkIndex + 1)) {
+				if (future.exactCode) continue;
 				const laidFuture = layoutLines(future.chunk.text, next);
 				future.lines = laidFuture.map((line) => line.text);
 				future.starts = laidFuture.map((line) => line.start);
@@ -786,6 +802,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					charStates: evaluateLine(text, '', config.match),
 				})));
 			}
+			if (r.exactCode) return;
 			// A line that no longer fits is cut again too, carrying what has been typed onto the new lines.
 			const active = r.lines[r.lineIndex];
 			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && lineCells(active.trimEnd(), next.spaceCells ?? 1) > next.maxCells) {
@@ -837,6 +854,13 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					text: r.chunk.text,
 					typed: typedStr,
 					completed: isDone,
+					metrics: {
+						keystrokes: r.keystrokes,
+						correctKeystrokes: r.correct,
+						incorrectKeystrokes: r.errors,
+						correctCharacters: r.lockedCorrect + (isActive ? evaluateLine(r.lines[r.lineIndex] ?? '', r.typed.join(''), config.match).filter((state) => state === 'correct').length : 0),
+						completedWords: r.lockedWords + (isActive ? countWords(r.typed.join('')) : 0),
+					},
 				};
 			});
 			const lastRun = runs[runs.length - 1];
@@ -856,6 +880,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				updatedAt,
 				position,
 				characters,
+				documentProgress: restore?.documentProgress,
 				counters: {
 					keystrokes: t.keystrokes,
 					correctKeystrokes: t.correct,

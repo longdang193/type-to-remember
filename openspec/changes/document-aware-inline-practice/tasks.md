@@ -1,50 +1,94 @@
-# Tasks: Document-aware Inline practice
+# Tasks: Document-aware Inline practice corrections
 
-- [x] Confirm approved first-release scope: whole-note checkpoint identity,
-  single-writer ownership, focused-attempt preservation, and supported inline
-  target blocks.
-- [x] Ship Inline-scoped contrast and caret styling first; verify light/dark
-  themes, completed wrong characters, and non-color feedback.
-- [x] Emit source provenance alongside extraction/chunking while preserving
-  canonical practice text, soft/hard separator rules, chunk IDs, and hashes.
-- [x] Map common Markdown transformations for heading and paragraph text,
-  including emphasis, link labels, whitespace collapse, excluded inline math,
-  and LF/CRLF soft-line normalization; fail detectably for unsupported syntax.
-- [x] Cover source spans, normalized spans, synthetic separators, UTF-16
-  slicing offsets, code-point feedback indices, repeated text, decomposed
-  Unicode, CRLF, and chunks crossing blocks.
-- [x] Render source document structure and eligible ranges in place, including
-  completed review; add safe note-level Under/Below fallback for unsupported
-  renderer, mapping, or caret geometry.
-- [x] Run one native Obsidian smoke check for MarkdownRenderer context and
-  cleanup, relative links, read-only/eligible math and code blocks, real caret
-  geometry, and responsive behavior when Obsidian is available.
-- [x] Add stable semantic sentence anchors and segmentation fallback; test
-  German abbreviations, Unicode, duplicate sentences, and anchors spanning
-  visual lines or practice ranges.
-- [x] Add accessible sentence-start Go to sentence controls that change only
-  viewport position and preserve progress.
-- [x] Add the distinct Practise from here sentence action.
-- [x] Add ephemeral focused attempts through the end of selected practice
-  content; preserve the main attempt/checkpoint, leave skipped ranges pending,
-  and project original chunk results with partial chunks explicitly incomplete.
-- [x] Implement versioned whole-note checkpoint export/restore with exact raw
-  Markdown and configuration validation, one local writer, and safe corrupt or
-  incompatible checkpoint fallback.
-- [x] Restore counters, key/weak-word tallies, partial input, character states,
-  restart baseline, fixed attempt identity, and active time without replaying
-  input or counting offline time.
-- [x] Implement bounded-interval/coalesced checkpoint writer primitives with
-  serialized writes and stale-save fencing.
-- [x] Integrate checkpoints with the practice-view lifecycle: offer Resume /
-  Start over, preserve unfinished attempts on close/pause/note or mode switch,
-  show nonblocking storage failures, and enforce one active writer per note.
-- [x] Freeze a stable final-summary identity and destination time in checkpoint
-  state for retries.
-- [x] Append that same summary through the existing session log and remove
-  checkpoint/temp/backup state only after successful idempotent finalization.
-- [x] Preserve existing Copy, Fade, Hint, Under, Below, session summaries,
-  chunk identities, and scheduler behavior with regression coverage.
-- [x] Verify document fidelity, navigation, checkpoint recovery/failure,
-  accessibility, responsive reflow, and completed-document review in automated
-  checks.
+## Phase 1 — Immediate usability fixes
+
+- [ ] Keep the Inline input overlay transparent in all interaction states;
+  preserve caret, IME, and local focus cues.
+- [ ] Verify hover/focus paint and active heading visibility in Obsidian using
+  computed styles and visible output, not CSS text assertions alone.
+- [x] Remove overlapping permanent action labels and expose one accessible
+  sentence marker in live practice.
+- [ ] Check pending/correct/incorrect readability in default light/dark and
+  one installed theme.
+- [x] Correct checkpoint Unicode validation independently where feasible.
+
+## Phase 2 — Reliable document rendering
+
+- [x] Emit coarse source-block ownership before simplification, paragraph
+  splitting, and chunk merging, alongside stable practice-piece IDs and
+  extraction order; retain them through those transformations.
+- [x] Preserve eligible code in its source block for Skip, Exact, and Comments
+  settings; implement literal whitespace layout and the four-space Tab rule.
+- [x] Define code Enter, empty-line, line-completion, and restart behavior;
+  add an accessible Restart chunk control in Exact mode; verify the note
+  source remains unchanged.
+- [x] Keep local fallback usable when fine mapping or block identity is
+  unavailable; identify reduced fidelity without inventing source positions,
+  duplicating practice text, or losing eligible text.
+- [x] Ignore stale renderer callbacks and keep native-render failures local.
+- [x] Verify ordinary long paragraphs, unsupported syntax, read-only blocks,
+  and completed-document review structure.
+
+## Phase 3 — Click-and-type navigation
+
+- [x] Make one sentence action activate the target, restore input focus, and
+  allow immediate typing by pointer or keyboard.
+- [x] Rebase focused chunk-piece and provenance offsets so paragraph sentence
+  jumps retain their original source block and earlier feedback.
+- [x] Keep text before a focused sentence visible in the source document,
+  including the pending prefix in the same paragraph.
+- [x] Render selected list items in the Inline typing surface with sentence
+  markers and list structure; retain read-only rendering for unselected items.
+- [x] Give sentence markers a clearer label and a larger, distinct hit target.
+- [x] Remove the visible `Practise from here` and focused-attempt controls and
+  the forced Under-mode branch. Reuse internal focused-attempt machinery only
+  if it serves the single active-session projection.
+- [x] Keep one sequential LineSession projection at a time; before a jump,
+  merge typed values, completion states, and counters into canonical range
+  progress, then project the selected sentence through the remaining content.
+- [ ] Preserve partial/completed feedback across forward and backward jumps;
+  keep skipped content pending and prevent duplicate unique/chunk credit.
+- [x] Define document completion so the final sentence does not complete a
+  document with pending required ranges.
+- [x] Define chunk restart to clear only the active original chunk's ranges
+  and counters while preserving other chunks.
+- [ ] Verify interaction end to end: activate marker, check active position
+  and focus, type, inspect feedback, and confirm skipped content remains
+  pending.
+
+## Phase 4 — Reliable persistence
+
+- [x] Persist non-contiguous completed/partial ranges, stable source identity,
+  and the active sentence in the existing checkpoint store.
+- [x] Restore non-contiguous ranges and partial input without replaying input;
+  verify the sentence 1/2, jump to 6, partial input, close/reopen scenario.
+- [x] Persist accurate per-chunk counters and required per-run mistake data;
+  do not infer missing history or scheduling credit.
+- [x] Define simple older/corrupt checkpoint fallback: restore only reliable
+  state, keep missing metrics unknown, and start fresh when safe grading is
+  impossible.
+- [x] Defer snapshot construction/cloning until flush; retain bounded saves,
+  lifecycle flushes, and stale-write fencing.
+- [ ] Compare uninterrupted and resumed sessions with corrected mistakes
+  across chunks, restart behavior, Unicode, partial input, and burst typing.
+
+## Phase 5 — Integrated acceptance
+
+- [ ] Hide sentence markers and active typing controls in completed-document
+  review; verify review does not mutate progress or checkpoint state.
+- [x] Replace obsolete scroll-only navigation and global fallback assertions
+  with interaction and local-recovery behavior checks.
+- [x] Replace obsolete focused-action and result-review fallback assertions in
+  `practice-view.test.ts`, and update unsupported-provenance assertions in
+  `inline-document.test.ts` to cover extraction-order fallback and stable
+  piece-local sentence markers.
+- [ ] Verify unsupported provenance handling in `inline-document` and the
+  supplied smoke-test document in Obsidian.
+- [ ] Run targeted automated checks and a short integrated Obsidian smoke
+  check; no new browser-testing infrastructure or comprehensive theme matrix.
+- [x] Preserve existing Copy, Fade, Hint, Under, Below, matching, chunk
+  identity, scheduling, and session-summary behavior.
+
+Phases indicate delivery order, not runtime stages or approval gates. The hover
+correction and Unicode validation can proceed independently of document and
+progress-model work.

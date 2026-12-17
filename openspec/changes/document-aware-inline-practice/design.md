@@ -1,240 +1,228 @@
-# Design: Document-aware Inline practice
+# Design: Document-aware Inline practice corrections
 
-## Current behavior and evidence
+## Review basis
 
-- `extractSections()` turns Markdown into typeable sections. It drops fenced
-  code when code practice is disabled, skips display math when math practice is
-  disabled, simplifies inline syntax, and flattens table rows into cell text.
-- Extraction joins buffered source lines, strips presentation syntax, collapses
-  whitespace, and normalizes Unicode. A practice character can map to a source
-  span, while a separator introduced by extraction or chunking can have no
-  source character.
-- `chunkSections()` packs extracted paragraphs into chunks and joins adjacent
-  paragraphs with spaces. Chunk text and heading paths do not retain all source
-  block positions or Markdown presentation details.
-- `splitLines()` may add a typeable trailing space at a soft line boundary,
-  while hard source newlines do not necessarily become typeable characters.
-- The Inline renderer builds its document from the session's chunk/line view.
-  It cannot render source content the extraction pipeline removed.
-- Headings are retained as text/path metadata for practice and origin labels,
-  but the practice contract does not preserve heading level and original
-  position as a document block.
-- The current line session advances sequentially through visual lines. Its
-  completion and scheduling assumptions cannot treat a jump over content as
-  completion of that content.
-- Session summaries store completed aggregate results, not resumable partial
-  input or an active source position.
-- The review is based on the pinned repository commit and supplied screenshots;
-  its proposed scope and implementation choices were not tested in Obsidian.
+The consolidated review describes static findings for commit
+`65bd6b45a8a4aacfad471d210a5778ad07c47317`. The revised proposal review finds
+remaining specification ambiguity; it does not verify a new implementation.
+Keep the reported hover, navigation, mapping, code, and checkpoint behavior as
+implementation acceptance targets rather than claims of newly reproduced
+defects.
 
-## Design decisions
+## Canonical ownership
 
-### Shared source and practice model
+Use one representation for each responsibility:
 
-Use the source Markdown as the canonical material. Produce one lightweight
-document model that retains ordered structural blocks, stable source positions,
-and provenance emitted alongside the existing extraction and chunking
-transformations. The document renderer and practice engine consume that shared
-mapping; do not maintain independent parsers or positional systems that can
-drift.
+| Responsibility | Canonical owner |
+|---|---|
+| Note text | Original Markdown |
+| Document structure | Ordered source blocks |
+| Typing eligibility | Existing extraction settings |
+| Coarse provenance | Block identity and extraction order emitted during extraction |
+| Fine provenance | Optional source ranges for styling and anchors |
+| Learning progress | Actual typed ranges and one active practice-range identity |
+| Character matching | Existing matching engine and `LineSession` |
+| Persistence | Serialized practice state |
+| Scheduling | Existing chunk results |
 
-A structural block may contain no typeable ranges, one range, or multiple
-ranges. Keep canonical practice text, chunk IDs, hashes, matching, and
-separator accounting unchanged. Represent raw Markdown and practice-string
-offsets as UTF-16 code-unit offsets for slicing, and convert at the boundary to
-Unicode code-point indices for character feedback. A normalized practice span
-may map to a source range; represent synthetic separators explicitly rather
-than fabricating a source offset. Never recover positions by global text search
-or assume one visual line belongs to one source block.
+Emit a stable practice-piece identity, monotonically increasing extraction
+order, and coarse block identity where known, while extracting eligible text
+and before simplification, paragraph splitting, or chunk merging. Fine-grained
+mapping can fail without losing the piece identity or order. Avoid separately
+reconstructing blocks, practice ranges, and progress into competing
+authorities.
 
-Partition rendered input ranges at block/style boundaries while preserving the
-exact existing sequence of eligible practice characters. Keep hard source
-breaks and paragraph boundaries; ordinary soft Markdown line breaks may follow
-reading-view behavior. A resize changes layout only, not semantic progress.
-First-release provenance must cover eligible heading text and ordinary
-paragraph transformations including emphasis, Markdown link labels, collapsed
-whitespace, excluded inline math gaps, and LF/CRLF soft-line normalization.
-Represent each normalized practice span with its contributing source range(s);
-do not map removed markup or excluded math as typeable text. Mapping must be
-exact for supported transforms; unsupported syntax returns a detectable
-failure and falls back to ordinary Under/Below practice for that note with a
-brief nonblocking explanation.
+## Sentence navigation and progress
 
-Excluded content remains visible at its source position but never contributes
-characters, progress, statistics, or scheduling credit. Preserve existing
-extraction settings as eligibility rules. Do not change existing chunk
-identities or content hashes.
+The existing line engine assumes sequential progress. Do not change it into a
+general non-sequential typing engine. Keep one `LineSession` active at a time
+for the selected sentence through the remaining practice content. Before a
+jump replaces that session, project its state back to the canonical document
+practice record. Build the next session from the selected stable range ID and
+project existing completed/partial ranges into it; skipped ranges stay
+untouched. This permits reuse of focused-attempt machinery internally without
+forcing Under mode or exposing another workflow.
 
-### Markdown rendering
+Each practice range has a stable identity derived from its original chunk ID
+and canonical practice-string offsets. Sentence anchors can span multiple
+ranges/chunks, so the active target retains the sentence identity and resolves
+to its constituent ranges. When source block identity is missing, use the
+stable practice-piece ID and offsets; these identify fallback content without
+claiming a Markdown source position.
 
-Use Obsidian's native Markdown renderer for source blocks that are not being
-typed, where its API supports the required host and lifecycle. Supply the
-original note path for relative links and clean up renderer components with the
-view lifecycle. Do not execute interactive query blocks solely for display.
-Render headings and ordinary prose as the initial inline targets; support list
-and quote text when caret geometry works with the native inline input. Do not
-duplicate a typeable heading as both a rendered heading and a separate plain
-text exercise.
+The canonical document practice record stores, per original range, the typed
+value, completion state, and the original chunk's counters needed for summary
+and scheduling, plus one active range/sentence identity. Renderer, navigation,
+LineSession projection, and checkpoint restore all consume and update this
+record. Do not keep a second checkpoint-only or renderer-only progress model.
 
-Preserve code, math, quotes, callouts, tables, images, and horizontal rules in
-their original positions. For eligible code/math or other complex content, use
-one readable literal target in place or fall back to the existing Under/Below
-layout for that note and explain the fallback. Never silently omit eligible
-text or add a second visible typing copy. Frontmatter and comments remain
-hidden as in reading view. Render affected blocks only when needed and verify
-actual geometry in Obsidian before broadening supported inline targets.
+Define the user-visible transitions as follows:
 
-### Character-state appearance
+- Activating any typeable sentence moves the active position and focuses the
+  input immediately.
+- A jump preserves the exact partial typed value and feedback at the previous
+  range. It neither completes that range nor marks intervening ranges as typed.
+- A previously completed sentence can be selected and typed again from its
+  first character. Preserve its unique completion state; new keystrokes may
+  contribute to typing activity statistics but cannot earn duplicate
+  completion credit. Before moving away, merge the new activity into the same
+  original chunk totals.
+- Restarting a chunk clears all typed ranges and chunk counters for that
+  original chunk and preserves every other chunk's progress and counters.
+- Completing the last sentence does not complete or finalize the document
+  while any eligible required range remains pending.
+- A chunk earns completion credit only after all of its required eligible
+  content has actually been practised. No jump or partial range grants credit
+  for skipped content.
+- Closing or switching away saves completed and partial ranges plus the active
+  source anchor. Resume restores those ranges and partial input without replay.
 
-Scope visual changes to the Inline document. Pending text must be visibly
-muted while remaining readable; correct text must remain clear; wrong text must
-remain distinct after line completion. Remove the full-width active-row
-highlight in favor of a local caret/focus indication. Use Obsidian theme
-variables and preserve shared styles for other practice layouts and recall
-levels.
+One canonical range record avoids separate state machines for navigation,
+rendering, and checkpoint persistence. Preserve existing per-chunk counters
+and schedule only from real activity.
 
-### Sentence navigation and focused attempts
+Focused sentence projections slice the original chunk text. They must slice
+and rebase the corresponding piece ranges and practice offsets in both piece
+and chunk provenance maps while preserving original source offsets and block
+ownership. Without this rebasing, the selected sentence can map onto a heading
+or earlier text in the source renderer. List blocks use the same source-aware
+input segments and sentence markers as paragraphs, rendered inside list items;
+unselected list blocks continue through the read-only Markdown renderer.
+When a projection begins inside a paragraph, the source renderer also displays
+the omitted leading practice text in that paragraph as pending text before the
+active suffix; it must not drop the prefix.
 
-Create semantic sentence anchors from eligible text ranges within document
-blocks. Anchor identity must include source position so duplicate sentence text
-remains independently addressable. Sentence segmentation must use
-`Intl.Segmenter` when available and a documented fallback, with explicit tests
-for German abbreviations and Unicode; do not assume `Intl.Segmenter` alone
-handles abbreviations such as `z. B.`, `bzw.`, and `Dr.` correctly. Place a
-subtle accessible button or gutter marker at each sentence start, with a clear
-label and tooltip. The marker exposes two distinct actions: “Go to sentence”
-changes only the viewport, while “Practise from here” starts a focused attempt.
+## Source mapping and recovery
 
-A focused attempt begins at the selected sentence and continues through the
-end of the selected practice content using existing finish/preset controls. It
-is a separate ephemeral attempt, not a continuation of the main attempt. It
-does not persist a second checkpoint or alter the main attempt's progress,
-feedback, or checkpoint, even if abandoned. Use clean feedback for the focused
-attempt. Do not advance the main sequential cursor over skipped text. Project
-results back to original chunk occurrences and ranges: explicitly mark partial
-original chunks `completed: false`, permit normal completion only for fully
-covered chunks, and count only actual typing. Do not add focused-attempt time to
-the main attempt. If projection cannot safely preserve completion semantics,
-conservatively withhold scheduling credit and disclose the limitation.
+Use this recovery order while preserving one ordered document stream:
 
-### Checkpoint lifecycle
+1. With precise source mapping, render source formatting and character
+   feedback at exact positions.
+2. With known block ownership but incomplete character mapping, render
+   canonical practice text inside that block's semantic container; detailed
+   character styling is optional.
+3. If block ownership cannot be recovered, render the unresolved eligible
+   text once as a plain Inline fallback piece at its extraction-order position
+   among known blocks. Do not claim a Markdown source position.
 
-The first release stores one device-local checkpoint per whole-note Inline Copy
-session and compatible practice configuration. A single active writer owns a
-checkpoint; reopening the same note should focus its existing practice view
-when possible. Whole-note scope intentionally avoids arbitrary selection,
-multi-note, random/drill, focused-attempt, and unsupported-preset checkpoints;
-those sessions remain usable with the existing lifecycle and clearly indicate
-that durable resume is unavailable.
+Interleave source-aware blocks and unresolved fallback pieces by the
+monotonically increasing extraction order emitted before chunk merging. Place
+sentence markers in every typeable fallback piece using its stable practice
+piece ID and local practice offset/ordinal, not a fabricated source anchor.
+Mapped markers use stable source anchors where available. Both marker kinds
+activate the corresponding canonical practice range immediately.
 
-A checkpoint contains a schema/pipeline version, note identity, exact raw
-Markdown fingerprint, extraction/matching rules, level and preset, fixed
-attempt/session ID and start time, canonical practice position, completed and
-partial attempt state, counters and key/weak-word tallies, active time, restart
-baseline, and update time. Store state sufficient to restore equivalent
-statistics, not only cursor and visible feedback. Do not store DOM, rendered
-HTML, or a copy of the source note. Do not use modification time or the
-normalized practice-content hash as the sole content validator. Cosmetic theme
-and viewport settings do not invalidate a checkpoint.
+Never guess positions from repeated text, duplicate a practice copy, omit
+eligible text, or claim uncertain mappings are exact. A local failure does not
+switch the whole note to Under/Below or change the saved Inline preference.
+Native rendering failures replace only the failed read-only block with readable
+source text. Ignore callbacks from destroyed/replaced stages. Use source-note
+context for relative links and clean native renderer resources with the view.
 
-Save with a maximum bounded interval so continuous typing cannot starve writes,
-and coalesce additional saves at sentence/chunk completion, pause, and view
-close; never write on every keystroke. On restore, rebuild presentation for the
-current width without replaying keystrokes or changing counters, restore to a
-paused/ready-to-resume state, and clear the previous keystroke timestamp so
-offline time does not affect timing or key-speed metrics. Changed source or
-incompatible eligibility/matching rules offer a fresh attempt. Missing or
-corrupt checkpoints fall back to ordinary new practice.
+## Exact code input
 
-Closing, pausing, or switching away from an unfinished supported attempt saves
-the checkpoint and does not finalize it as a completed session. Explicit Finish
-and natural completion finalize it. Freeze one summary (including ID, end time,
-and destination day/month) before persistence and retry exactly that summary
-through the existing session log. After successful append, remove the
-checkpoint and recoverable temporary/backup copies, or leave a completed
-tombstone. Serialize/cancel/drain stale debounced writes; a finalized recovered
-checkpoint retries append/cleanup rather than resuming. Remove checkpoint
-state only after successful finalization. On storage failure, keep practice
-usable, retain recoverable state, and show a nonblocking warning.
+Keep eligible code in its original code block and use a literal layout that
+preserves indentation, repeated spaces, and line breaks. The practice
+representation converts each literal tab to four spaces. Pressing Tab types
+the same four-space practice sequence and is not interpreted as the existing
+restart command. The source Markdown remains unchanged, and the feature does
+not claim byte-exact matching when tab conversion occurs. Because the current
+UI has no separate restart button, expose one accessible `Restart chunk`
+control while exact-code practice is active. Outside exact-code practice,
+Tab retains its current chunk-restart behavior. Restarting resets only the
+active original chunk's ranges and counters.
 
-“Start over” requires an explicit replace/discard choice. Offer Resume/Start
-over when a valid checkpoint exists. Follow note renames while open where
-feasible; exact content matching is sufficient and fuzzy rename recovery is out
-of scope.
+Each code line is a logical practice line. A non-empty line advances
+automatically only after all expected characters are typed. Enter on an
+incomplete non-empty line is ignored and neither advances nor records a
+mistake. Empty lines remain visible; Enter advances exactly one empty line.
+Each consecutive empty line requires one Enter. Enter never submits or
+finishes the chunk. Long lines may scroll horizontally. Do not add a code
+editor, execution, or language parser.
 
-## Dependency order
+Skipped code remains visible and read-only. Comment-only mode keeps the code
+container and exposes only eligible comment text. Query-language blocks remain
+static and safe.
 
-1. Ship the Inline-scoped contrast/caret styling fix independently.
-2. Add source provenance alongside extraction/chunking; prove unchanged
-   practice text, separators, chunk IDs, and hashes with fixtures.
-3. Render source structure and eligible ranges in place, including completed
-   review; verify actual Obsidian geometry and safe fallback.
-4. Add semantic sentence anchors and viewport-only navigation.
-5. Add ephemeral focused attempts with correct chunk projection and checkpoint
-   preservation.
-6. Add checkpoint export/restore, bounded writer ownership, and idempotent
-   finalization using the existing session log.
-7. Run targeted integration tests and an Obsidian smoke check before broadening
-   typeable block support.
+## Checkpoint format and migration
 
-Visual contrast is independent and can be implemented before the document
-model, but should be validated against light and dark themes.
+Serialize the same range-based practice state used by live navigation:
+completed and partial typed ranges, their stable source identities, the active
+source anchor, existing counters/tallies, and the current checkpoint version.
+Restore non-contiguous progress without replaying keystrokes. Do not keep a
+second checkpoint-only model.
 
-## Invariants
+For checkpoint compatibility:
 
-- The source note remains canonical; visibility and typing eligibility are
-  separate concerns.
-- Every eligible practice span has explicit provenance to one or more source
-  ranges or is explicitly synthetic; coordinate systems and Unicode boundary
-  conversions are declared. Non-eligible content has no practice range.
-- Duplicate text is distinguished by source position, not text equality.
-- Navigation and partial focused attempts never imply completion of skipped
-  sentences or chunks.
-- Checkpoints never alter completed-session history until the attempt is
-  genuinely finalized.
-- Fade and Hint concealment, Under/Below layouts, and existing sequential
-  practice remain intact.
+- Restore a current compatible format fully.
+- Migrate a reliable old typed prefix as completed/partial ranges when its
+  source/configuration is compatible. Mark unavailable historical per-chunk
+  metrics unknown; do not reconstruct them from aggregate counters or final
+  character states.
+- Allow practice to continue when metrics are unknown, but do not produce a
+  chunk grading/scheduling result from that chunk until the learner restarts
+  and completes it with newly measured counters. Start fresh if the old
+  checkpoint's progress or active position itself is unreliable.
+- Changed source starts fresh. Corrupt state starts fresh with a concise,
+  nonblocking notice.
 
-## Validation intent
+Use a simple version change and fallback. Do not add a general migration
+framework or mandatory dialog. Keep whole-note Inline Copy scope, one active
+writer, exact source/configuration compatibility, bounded flushes, and stable
+idempotent finalization. Ordinary typing marks state dirty; construct the full
+snapshot only at flush time.
 
-- Verify document blocks and source mappings for headings at levels 1–6,
-  paragraphs, code, inline/display math, quotes, callouts, lists, tables,
-  images, horizontal rules, frontmatter, and comments.
-- Compare canonical practice text, chunk IDs, and hashes with the existing
-  pipeline for repeated sentences, markup, links, mixed/excluded math,
-  decomposed Unicode, CRLF, and chunks crossing source blocks.
-- Verify excluded blocks remain visible and contribute zero typing feedback,
-  characters, statistics, or scheduling credit.
-- Verify typeable headings are not duplicated and completed-document review
-  retains source structure and character feedback.
-- Verify Inline state contrast in light and dark themes, including completed
-  wrong characters, keyboard focus, and color-independent state indication.
-- Verify sentence navigation by keyboard and pointer, start-of-sentence marker
-  placement, responsive reflow, duplicate sentences, German abbreviations, and
-  Unicode.
-- Verify focused attempts crossing chunk boundaries preserve the main
-  checkpoint, leave skipped content pending, mark partial chunks incomplete,
-  and do not award partial-chunk scheduling credit.
-- Verify checkpoint restoration of counters, tallies, partial input, feedback,
-  restart baseline, and active time; exact Markdown invalidation; compatible
-  configuration checks; corrupt/missing fallback; bounded autosave; and
-  idempotent finalization across month rollover, stale backup, and interrupted
-  deletion.
-- Preserve existing Copy, Fade, Hint, Under, Below, chunk, scheduler, and
-  session-summary behavior.
+## Completed-document review
 
-## Verification results
+Reuse the document renderer with a read-only context flag. Review retains
+document structure and final character feedback, but has no interactive
+sentence markers, active input, caret, progress mutation, or checkpoint
+mutation. Do not create a second renderer.
 
-- `npm test`: 34 test files and 677 tests passed.
-- Production TypeScript/build, ESLint, Stylelint, focused integration suites,
-  and `git diff --check` passed.
-- `openspec validate document-aware-inline-practice --type change --strict
-  --json`: passed.
-- Native Obsidian smoke check passed in an isolated Obsidian 1.6.7 profile.
-  MarkdownRenderer resolved `./Related.md` against `Notes/Inline smoke two.md`
-  to `Notes/Related.md`; display math rendered through MathJax; code and quote
-  blocks remained read-only; closing the practice view unloaded its renderer
-  component and removed its rendered blocks. The focused input overlaid the
-  active row and aligned its native caret with the first prompt character. At
-  700px and 390px emulated viewport widths, the prompt reflowed without
-  horizontal overflow or inline fallback.
+## Delivery order
+
+1. Independently fix hover transparency, active-heading visibility, action
+   overlap, and pending contrast. Unicode validation may also proceed
+   independently.
+2. Preserve coarse block ownership, implement local recovery, and support
+   long paragraphs and code input in place.
+3. Implement click-and-type navigation against the canonical range state,
+   preserving non-contiguous progress and withholding false credit.
+4. Persist that state, per-chunk metrics, and the active position; defer
+   snapshot construction and define old/corrupt checkpoint fallback.
+5. Replace obsolete assertions and run the integrated Obsidian smoke check.
+
+These are delivery priorities, not runtime stages or approval gates.
+
+## Verification intent
+
+- Verify hover/focus paint, headings, caret, and IME in a short Obsidian smoke
+  check with default light/dark and one installed theme; verify actual
+  computed/painted output rather than CSS text alone.
+- Exercise pointer and keyboard sentence activation by checking active range,
+  focus, typed feedback, retained partial progress, and pending skipped text.
+- Jump to the first sentence in a paragraph after a heading and verify its
+  source block, heading structure, and earlier feedback remain unchanged.
+- Type an eligible list item in place, confirm its list marker remains visible,
+  and confirm unselected list items stay read-only.
+- Practise sentences 1 and 2, jump to sentence 6, type part of it, close, and
+  reopen. Verify 1 and 2 remain complete, 3–5 remain pending, and 6 restores
+  its partial input and active position.
+- Verify old-format metrics never produce fabricated scheduling credit and a
+  corrupt checkpoint does not block a fresh attempt.
+- Verify code spaces, literal tabs, Tab input, Enter, empty lines, line
+  advancement, restart control, and source-note immutability.
+- Verify live review controls are absent in completed-document review and that
+  rendering review does not mutate progress or checkpoint state.
+- Remove the visible focused-attempt controls while retaining internal
+  machinery only where used by the single active-session projection. Replace
+  tests that assert scroll-only navigation, global fallback, a separate
+  visible focused action, or interactive controls in review. Add targeted
+  behavior checks; no new
+  browser-testing framework or comprehensive theme matrix is needed.
+
+## Evidence status
+
+The revised proposal review conditionally approves the direction and recommends
+these behavioral clarifications. It does not report implementation changes,
+test results, or a reproduced Obsidian hover defect.

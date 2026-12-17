@@ -4,10 +4,32 @@ import type { LineLayout } from '../types';
 export const LONG_TOKEN_LENGTH = 24;
 const MAX_LINE_WORDS = 8;
 
+/** Four practice spaces mapped from one literal source tab in exact-code practice. */
+export const CODE_TAB_SPACES = '    ';
+
 /** One display line and where it starts in the chunk text. */
 export interface LayoutLine {
 	text: string;
 	start: number;
+}
+
+/** One logical code line preserving literal spaces, line boundaries, and 4-space tab expansion. */
+export interface LiteralLayoutLine extends LayoutLine {
+	/** Starting UTF-16 offset in the input text before tab expansion. */
+	inputStart: number;
+	/** Ending UTF-16 offset (exclusive) in the input text before tab expansion. */
+	inputEnd: number;
+	/** True when this logical line has zero characters and advances on Enter. */
+	isEmpty: boolean;
+	/** True when at least one literal tab was expanded to four practice spaces. */
+	tabExpanded: boolean;
+	/** False when tab conversion occurred (or CRLF normalization shifted offsets); never claims byte-exact tab matching. */
+	byteExact: boolean;
+}
+
+/** Convert literal tab characters to four practice spaces without altering any other character. */
+export function expandCodeTabs(text: string): string {
+	return text.replace(/\t/g, CODE_TAB_SPACES);
 }
 
 interface Token {
@@ -140,4 +162,39 @@ export function layoutLines(text: string, layout: LineLayout = { kind: 'words' }
 /** Word-count layout as plain strings, without the trailing space each broken line carries. */
 export function splitIntoLines(text: string): string[] {
 	return layoutLines(text).map((line) => line.text.trimEnd());
+}
+
+/**
+ * Lay out exact code by logical lines while preserving leading indentation, repeated internal
+ * spaces, trailing line spaces, and empty lines. Literal tabs expand to four practice spaces
+ * without claiming byte-exact source matching when conversion occurs.
+ */
+export function layoutLiteralLines(text: string): LiteralLayoutLine[] {
+	if (text === '') return [];
+	const rawLines = text.replace(/\r\n?/g, '\n').split('\n');
+	const out: LiteralLayoutLine[] = [];
+	let practiceCursor = 0;
+	let inputCursor = 0;
+
+	for (const rawLine of rawLines) {
+		const inputStart = inputCursor;
+		const inputEnd = inputStart + rawLine.length;
+		const tabExpanded = rawLine.includes('\t');
+		const lineText = tabExpanded ? expandCodeTabs(rawLine) : rawLine;
+		out.push({
+			text: lineText,
+			start: practiceCursor,
+			inputStart,
+			inputEnd,
+			isEmpty: lineText.length === 0,
+			tabExpanded,
+			byteExact: !tabExpanded,
+		});
+		practiceCursor += lineText.length + 1;
+		inputCursor += rawLine.length;
+		if (text[inputCursor] === '\r' && text[inputCursor + 1] === '\n') inputCursor += 2;
+		else if (text[inputCursor] === '\r' || text[inputCursor] === '\n') inputCursor += 1;
+	}
+
+	return out;
 }

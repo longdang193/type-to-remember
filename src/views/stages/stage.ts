@@ -2,7 +2,7 @@ import type { Component } from 'obsidian';
 import type { MatchOptions, Chunk } from '../../core/types';
 import type { PluginSettings, LineLevel } from '../../core/settings';
 import type { TypingSession } from '../../modes/types';
-import type { SentenceAnchor } from '../../core/sentence-anchors';
+import type { InlineDocumentAnchor } from './inline-document';
 
 /** What a stage may ask of the practice view that hosts it. */
 export interface StageHost {
@@ -19,8 +19,8 @@ export interface StageHost {
 	renderMarkdown?(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
 	/** Notify the host when Inline Copy falls back to Under layout for the current note. */
 	onInlineFallback?(reason: string): void;
-	/** Start an ephemeral attempt at this exact source-grounded sentence occurrence. */
-	onPractiseFromSentence?(anchor: SentenceAnchor): void;
+	/** Activate the exact sentence occurrence, including a piece-local fallback anchor. */
+	onActivateSentence?(anchor: InlineDocumentAnchor): void;
 	/** Speed of the race's pace marker, in words per minute. */
 	pace(): number;
 	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */

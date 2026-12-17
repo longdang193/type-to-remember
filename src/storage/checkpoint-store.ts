@@ -172,6 +172,7 @@ const windowTimerHost: CheckpointTimerHost = {
 /** Coalesces rapid updates while guaranteeing a save no later than maxSaveIntervalMs after first dirtied. */
 export class CheckpointWriter {
 	private latest: AttemptCheckpoint | null = null;
+	private latestFactory: (() => AttemptCheckpoint | null) | null = null;
 	private coalesceTimer: unknown = null;
 	private maxTimer: unknown = null;
 	private chain: Promise<unknown> = Promise.resolve();
@@ -192,6 +193,19 @@ export class CheckpointWriter {
 	update(checkpoint: AttemptCheckpoint, boundary = false): void {
 		if (this.closed) throw new Error('Checkpoint writer is closed');
 		this.latest = structuredClone(checkpoint);
+		this.latestFactory = null;
+		this.schedule(boundary);
+	}
+
+	/** Defer a potentially large snapshot and clone until the next bounded flush. */
+	updateFrom(factory: () => AttemptCheckpoint | null, boundary = false): void {
+		if (this.closed) throw new Error('Checkpoint writer is closed');
+		this.latest = null;
+		this.latestFactory = factory;
+		this.schedule(boundary);
+	}
+
+	private schedule(boundary: boolean): void {
 		if (this.maxTimer === null) this.maxTimer = this.timers.schedule(() => { void this.runScheduledFlush(); }, this.maxSaveIntervalMs);
 		if (boundary) {
 			if (this.coalesceTimer !== null) this.timers.cancel(this.coalesceTimer);
@@ -213,8 +227,12 @@ export class CheckpointWriter {
 		if (this.maxTimer !== null) this.timers.cancel(this.maxTimer);
 		this.coalesceTimer = null;
 		this.maxTimer = null;
-		const snapshot = this.latest;
+		const factory = this.latestFactory;
+		const pending = this.latest;
 		this.latest = null;
+		this.latestFactory = null;
+		const produced = factory ? factory() : pending;
+		const snapshot = produced ? structuredClone(produced) : null;
 		if (!snapshot) return this.chain.then(() => undefined);
 		const run = this.chain.then(() => this.store.save(snapshot));
 		this.chain = run.catch(() => undefined);
@@ -230,6 +248,7 @@ export class CheckpointWriter {
 			this.coalesceTimer = null;
 			this.maxTimer = null;
 			this.latest = null;
+			this.latestFactory = null;
 			await this.chain.then(() => undefined, () => undefined);
 		}
 	}

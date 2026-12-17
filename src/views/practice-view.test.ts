@@ -151,6 +151,10 @@ class FakeElement {
 		return this.attrs.get(name) ?? null;
 	}
 
+	getAttributeNames(): string[] {
+		return [...this.attrs.keys()];
+	}
+
 	empty(): void {
 		for (const child of this.children) child.parentElement = null;
 		this.children.length = 0;
@@ -1039,6 +1043,20 @@ describe('Inline Copy contrast and focus styling', () => {
 		expect(inlineInputFocusRule).toContain('border-color: transparent');
 		expect(inlineInputFocusRule).toContain('outline: none');
 		expect(inlineInputFocusRule).toContain('caret-color: var(--text-accent)');
+
+		const inlineHoverRule = ruleBody(css, '.ttr-practice .ttr-inline-input:hover');
+		expect(inlineHoverRule).toContain('background: transparent');
+		expect(inlineHoverRule).toContain('border-color: transparent');
+
+		const focusedHoverRule = ruleBody(css, '.ttr-practice .ttr-input.ttr-inline-input:hover:focus');
+		expect(focusedHoverRule).toContain('background: transparent');
+		expect(focusedHoverRule).toContain('box-shadow: none');
+	});
+
+	it('keeps an active source heading at normal text contrast', () => {
+		const css = readStyles();
+		const activeHeadingRule = ruleBody(css, '.ttr-doc-heading .ttr-inline-line.ttr-inline-active .ttr-prompt');
+		expect(activeHeadingRule).toContain('color: var(--text-normal)');
 	});
 
 	it('leaves shared character styles for Under, Below, Fade, and Hint unchanged', () => {
@@ -1296,7 +1314,7 @@ describe('Source-aware Inline Copy document and review', () => {
 		expect(mockState.unloadedComponents).toBe(loadedBeforeClose);
 	});
 
-	it('falls back safely to Under layout with a nonblocking notice when provenance fails, preserving settings and Fade/Hint', async () => {
+	it('keeps unsupported inline HTML local to its semantic block and preserves Inline settings', async () => {
 		const markdown = 'Intro with <span>unsupported html</span> stays practicable.';
 		const { view, root, getSettings } = await setupView({
 			markdown,
@@ -1304,17 +1322,22 @@ describe('Source-aware Inline Copy document and review', () => {
 		});
 
 		expect(getSettings().inputPosition).toBe('inline');
-		expect(root.querySelector('.ttr-inline-doc')).toBeNull();
-		expect(root.querySelector('.ttr-inline-fallback-notice')?.textContent).toContain('Under the active line');
-		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(true);
-		expect(root.querySelector('.ttr-input-wrap')).not.toBeNull();
+		expect(root.querySelector('.ttr-inline-doc')).not.toBeNull();
+		expect(root.querySelector('.ttr-inline-fallback-notice')).toBeNull();
+		expect(mockState.notices.some((msg) => msg.includes('Under line'))).toBe(false);
+		expect(root.querySelector('.ttr-doc-paragraph')?.querySelectorAll('.ttr-char').map((el) => el.textContent).join('')).toContain('unsupported html');
 
-		// All eligible text remains practicable without dropping or duplicating, and fallback disables Inline review.
+		// All eligible text remains practicable without dropping or duplicating; completed review stays read-only.
 		const session = getActiveSession(view);
 		typeChars(session, 'Intro with unsupported html stays practicable.');
 		expect(session.snapshot().phase).toBe('finished');
 		(view as unknown as { showResults(): void }).showResults();
-		expect(findButton(root, 'Review document')).toBeUndefined();
+		const review = findButton(root, 'Review document');
+		expect(review).toBeDefined();
+		review?.click();
+		const reviewDoc = root.querySelector('.ttr-results')?.querySelector('.ttr-inline-doc');
+		expect(reviewDoc?.querySelectorAll('input')).toHaveLength(0);
+		expect(reviewDoc?.querySelectorAll('.ttr-sentence-btn')).toHaveLength(0);
 
 		// Fade level stays unchanged without fallback notices.
 		mockState.notices = [];
@@ -1344,7 +1367,7 @@ describe('Source-aware Inline Copy document and review', () => {
 	});
 });
 
-describe('Source-aware Inline sentence anchors and Go to sentence', () => {
+describe('Source-aware Inline sentence practice markers', () => {
 	beforeEach(() => {
 		mockState.notices = [];
 		mockState.renderMarkdownCalls = [];
@@ -1399,14 +1422,14 @@ describe('Source-aware Inline sentence anchors and Go to sentence', () => {
 		expect(buttons[1]?.classList.contains('ttr-sentence-btn-gutter')).toBe(true);
 	});
 
-	it('scrolls the viewport on pointer and keyboard activation without mutating LineSession progress, stats, or logs', async () => {
+	it('activates the selected sentence, replaces the active projection, and focuses its input', async () => {
 		const markdown = [
 			'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach.',
 			'',
 			'Dritter Satz ist weiter unten im Dokument.',
 		].join('\n');
 
-		const { view, doc, root, appended } = await setupView({
+		const { view, doc, root } = await setupView({
 			markdown,
 			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
 		});
@@ -1416,75 +1439,31 @@ describe('Source-aware Inline sentence anchors and Go to sentence', () => {
 		input.value = 'Erst';
 		input.dispatch('input');
 
-		const typedSpy = vi.spyOn(session, 'typed');
-		const finishSpy = vi.spyOn(session, 'finish');
-		const pauseSpy = vi.spyOn(session, 'pause');
-		const resumeSpy = vi.spyOn(session, 'resume');
-		const restartSpy = vi.spyOn(session, 'restartChunk');
-		const layoutSpy = vi.spyOn(session, 'setLineLayout');
-
-		const snapBefore = session.snapshot();
-		const docBefore = session.document().map((c) => c.lines.map((l) => ({ id: l.id, typed: l.typed, status: l.status })));
-		const activeRowBefore = input.parentElement;
-		const assertSessionUnchanged = (): void => {
-			const snapAfter = session.snapshot();
-			expect({
-				...snapAfter,
-				activeSeconds: snapBefore.activeSeconds,
-				netWpm: snapBefore.netWpm,
-				rawWpm: snapBefore.rawWpm,
-			}).toEqual(snapBefore);
-			expect(session.document().map((c) => c.lines.map((l) => ({ id: l.id, typed: l.typed, status: l.status })))).toEqual(docBefore);
-			expect(typedSpy).not.toHaveBeenCalled();
-			expect(finishSpy).not.toHaveBeenCalled();
-			expect(pauseSpy).not.toHaveBeenCalled();
-			expect(resumeSpy).not.toHaveBeenCalled();
-			expect(restartSpy).not.toHaveBeenCalled();
-			expect(layoutSpy).not.toHaveBeenCalled();
-			expect(appended).toHaveLength(0);
-		};
-
-		const docEl = root.querySelector('.ttr-inline-doc')!;
-		docEl.rectTop = 0;
-		docEl.rectHeight = 200;
-		docEl.scrollTop = 0;
-
-		const buttons = docEl.querySelectorAll('.ttr-sentence-btn');
+		const buttons = root.querySelectorAll('.ttr-sentence-btn');
 		expect(buttons).toHaveLength(3);
+		buttons[2]!.click();
+		const focused = getActiveSession(view);
+		expect(focused).not.toBe(session);
+		expect(focused.snapshot().chunk?.text).toBe('Dritter Satz ist weiter unten im Dokument.');
+		expect(doc.activeElement).toBe(root.querySelector('input'));
+		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
+	});
 
-		// Position the target char spans of sentence 2 (below viewport) and sentence 3 (further below) and sentence 1 (above after scroll).
-		const thirdBtn = buttons[2]!;
-		const thirdTargetSpan = thirdBtn.parentElement?.nextSibling;
-		expect(thirdTargetSpan?.classList.contains('ttr-char')).toBe(true);
-		thirdTargetSpan!.rectTop = 420;
-		thirdTargetSpan!.rectHeight = 20;
-
-		// Pointer activation scrolls down to sentence 3 without stealing focus to input or changing session state.
-		thirdBtn.click();
-		expect(docEl.scrollTop).toBe(270);
-		expect(doc.activeElement).toBe(thirdBtn);
-		expect(input.parentElement).toBe(activeRowBefore);
-		assertSessionUnchanged();
-
-		// Keyboard activation (Enter) on sentence 1 (now above viewport) scrolls back up without mutating session.
-		const firstBtn = buttons[0]!;
-		const firstTargetSpan = firstBtn.parentElement?.nextSibling;
-		firstTargetSpan!.rectTop = -120;
-		firstTargetSpan!.rectHeight = 20;
-		firstBtn.focus();
-		firstBtn.dispatch('keydown', { key: 'Enter' });
-		expect(docEl.scrollTop).toBe(120);
-		assertSessionUnchanged();
-
-		// Keyboard activation (Space) on sentence 2 (below viewport) scrolls down without mutating session.
-		const secondBtn = buttons[1]!;
-		const secondTargetSpan = secondBtn.parentElement?.nextSibling;
-		secondTargetSpan!.rectTop = 310;
-		secondTargetSpan!.rectHeight = 20;
-		secondBtn.focus();
-		secondBtn.dispatch('keydown', { key: ' ' });
-		expect(docEl.scrollTop).toBe(280);
-		assertSessionUnchanged();
+	it('activates piece-local sentence markers when fine provenance is unavailable', async () => {
+		const text = 'First sentence. Second sentence.';
+		const { view, doc, root } = await setupView({
+			chunks: [makeChunk(text)],
+			markdown: text,
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const buttons = root.querySelectorAll('.ttr-sentence-btn');
+		expect(root.querySelector('.ttr-doc-fallback')?.getAttribute('aria-label')).toContain('without exact Markdown source mapping');
+		expect(buttons).toHaveLength(2);
+		expect(buttons[1]?.dataset.pieceId).toBeTruthy();
+		expect(buttons[1]?.dataset.sourceStart).toBeUndefined();
+		buttons[1]!.click();
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe('Second sentence.');
+		expect(doc.activeElement).toBe(root.querySelector('input'));
 	});
 
 	it('preserves semantic sentence anchor identity across viewport resize and reflow', async () => {
@@ -1534,14 +1513,40 @@ describe('Source-aware Inline sentence anchors and Go to sentence', () => {
 	});
 });
 
+describe('Exact-code keyboard controls', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('uses Tab for four spaces and exposes an accessible chunk restart control', async () => {
+		const markdown = '```ts\n    let x = 1;\n```';
+		const { view, root } = await setupView({
+			markdown,
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: true, codeBlockMode: 'exact' },
+		});
+		const session = getActiveSession(view);
+		const input = root.querySelector('input')!;
+		const restart = root.querySelector('.ttr-restart-chunk')!;
+		expect(restart.getAttribute('aria-label')).toBe('Restart chunk');
+		expect(restart.classList.contains('ttr-hidden')).toBe(false);
+		const restartSpy = vi.spyOn(session, 'restartChunk');
+		input.dispatch('keydown', { key: 'Tab' });
+		expect(session.snapshot().typed).toBe('    ');
+		expect(restartSpy).not.toHaveBeenCalled();
+		restart.click();
+		expect(restartSpy).toHaveBeenCalledOnce();
+		expect(session.snapshot().typed).toBe('');
+	});
+});
+
 describe('focused sentence attempts', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 	});
 
-	it('offers an accessible separate action and restores the unchanged main attempt on abandonment', async () => {
+	it('starts typing at the selected sentence from its single accessible marker', async () => {
 		const markdown = 'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.';
-		const { view, root, appended } = await setupView({
+		const { view, doc, root, appended } = await setupView({
 			markdown,
 			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
 		});
@@ -1549,22 +1554,45 @@ describe('focused sentence attempts', () => {
 		const input = root.querySelector('input')!;
 		input.value = 'Erst';
 		input.dispatch('input');
-		const mainSecondsBefore = main.snapshot().activeSeconds;
-		const before = main.document().map((item) => item.lines.map((line) => ({ typed: line.typed, status: line.status, states: [...line.charStates] })));
-		const action = root.querySelectorAll('.ttr-sentence-practise')[1];
-		expect(action?.getAttribute('aria-label')).toBe('Practise from here: Zweiter Satz folgt direkt danach.');
+		const action = root.querySelectorAll('.ttr-sentence-btn')[1];
+		expect(action?.getAttribute('aria-label')).toBe('Go to sentence: Zweiter Satz folgt direkt danach.');
 		action?.click();
 
 		const focused = getActiveSession(view);
 		expect(focused).not.toBe(main);
 		expect(focused.snapshot().chunk?.text).toBe('Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.');
 		expect(focused.document()[0]?.lines[0]?.charStates.every((state) => state === 'pending')).toBe(true);
-		findButton(root, 'Abandon focused attempt')?.click();
-
-		expect(getActiveSession(view)).toBe(main);
-		expect(main.snapshot().activeSeconds).toBe(mainSecondsBefore);
-		expect(main.document().map((item) => item.lines.map((line) => ({ typed: line.typed, status: line.status, states: [...line.charStates] })))).toEqual(before);
+		expect(doc.activeElement).toBe(root.querySelector('input'));
+		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 		expect(appended).toHaveLength(0);
+	});
+
+	it('keeps completed and skipped sentence ranges distinct across a jump and reopen', async () => {
+		const markdown = 'Satz eins. Satz zwei. Satz drei. Satz vier. Satz fünf. Satz sechs.';
+		const h = await setupCheckpointHarness({ markdownByPath: { 'a.md': markdown }, initialState: { path: 'a.md' } });
+		const main = getActiveSession(h.view);
+		typeChars(main, 'Satz eins. Satz zwei. ');
+		const activeSentenceId = h.root.querySelectorAll('.ttr-sentence-btn')[5]!.dataset.sentenceAnchorId;
+		h.root.querySelectorAll('.ttr-sentence-btn')[5]!.click();
+		const focused = getActiveSession(h.view);
+		typeChars(focused, 'Satz');
+		await h.view.onClose();
+
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('a.md')) ?? 'null') as AttemptCheckpoint;
+		const complete = saved.documentProgress?.ranges.filter((range) => range.completed).map((range) => range.typed) ?? [];
+		expect(complete).toContain('Satz eins.');
+		expect(complete).toContain('Satz zwei.');
+		expect(complete).not.toContain('Satz drei.');
+		expect(complete).not.toContain('Satz vier.');
+		expect(complete).not.toContain('Satz fünf.');
+		expect(saved.documentProgress?.activeSentenceId).toBe(activeSentenceId);
+		expect(saved.documentProgress?.ranges.some((range) => range.typed === 'Satz' && !range.completed)).toBe(true);
+
+		const reopened = await h.openView({ path: 'a.md' });
+		expect(getActiveSession(reopened.view).snapshot().chunk?.text).toBe('Satz sechs.');
+		expect(reopened.root.querySelector('input')?.value).toBe('Satz');
+		expect(reopened.root.querySelector('.ttr-checkpoint-limit')).toBeNull();
+		await reopened.view.onClose();
 	});
 });
 
@@ -2188,7 +2216,7 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		await h.view.onClose();
 	});
 
-	it('keeps non-whole-note, multi-note, random/drill, focused attempts, and unsupported presets usable without durable resume and communicates the limit', async () => {
+	it('keeps non-whole-note, multi-note, random/drill, and unsupported presets usable without durable resume', async () => {
 		const markdownByPath = {
 			'a.md': '# Heading\n\nAlpha bravo. Charlie delta.',
 			'b.md': 'Echo foxtrot golf hotel.',
@@ -2216,7 +2244,7 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 			await h.view.onClose();
 		}
 
-		// Focused attempt within a supported whole-note Inline Copy session also communicates the limit without touching the main checkpoint.
+		// Sentence navigation remains within the supported whole-note checkpoint session.
 		const whole = await setupCheckpointHarness({
 			markdownByPath: { 'a.md': 'Erster Satz. Zweiter Satz.' },
 			initialState: { path: 'a.md' },
@@ -2227,9 +2255,19 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		whole.cpTimers.advance(1000);
 		await flushMicrotasks();
 
-		whole.root.querySelectorAll('.ttr-sentence-practise')[1]!.click();
-		expect(whole.root.querySelector('.ttr-checkpoint-limit')?.textContent).toContain('Durable resume is unavailable');
-		expect(whole.root.querySelector('.ttr-checkpoint-limit')?.textContent).toContain('main attempt progress is preserved');
+		whole.root.querySelectorAll('.ttr-sentence-btn')[1]!.click();
+		expect(whole.root.querySelector('.ttr-checkpoint-limit')).toBeNull();
+		expect((whole.view as unknown as { activeCheckpoint: unknown }).activeCheckpoint).not.toBeNull();
+		const selectedInput = whole.root.querySelector('input')!;
+		selectedInput.value = 'Zweit';
+		selectedInput.dispatch('input');
 		await whole.view.onClose();
+		const saved = JSON.parse(whole.adapter.files.get(cpFilePath('a.md')) ?? 'null') as AttemptCheckpoint;
+		expect(saved.documentProgress?.activeSentenceId).toBeTruthy();
+		expect(saved.documentProgress?.ranges).toHaveLength(2);
+
+		const resumed = await whole.openView({ path: 'a.md' });
+		expect(resumed.root.querySelector('input')?.value).toBe('Zweit');
+		await resumed.view.onClose();
 	});
 });

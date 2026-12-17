@@ -7,11 +7,16 @@ import {
 	restoreCheckpointState,
 } from '../core/checkpoint';
 import type {
+	AttemptCheckpoint,
+	CheckpointDocumentProgress,
+	CheckpointDocumentRange,
+	CheckpointChunkMetrics,
 	CheckpointConfig,
 	FrozenCheckpointSummary,
 	RestoredCheckpointState,
 } from '../core/checkpoint';
 import { isPractisable, totalWords } from '../core/chunk/chunk';
+import type { ExtractedChunk } from '../core/chunk/chunk';
 import { drillChunks } from '../core/keys/drill';
 import { renamedPath } from '../core/picker/rename';
 import { isSelectionSpec, resolveSelection } from '../core/picker/selection';
@@ -21,11 +26,10 @@ import { DEFAULT_MATCH_OPTIONS } from '../core/defaults';
 import { dayStartMinutes, toExtractOptions, toMatchOptions, toPreset, toThresholds } from '../core/settings';
 import type { PluginSettings, TypingStyle } from '../core/settings';
 import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
-import type { SentenceAnchor } from '../core/sentence-anchors';
 import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
 import type { LineSession, LineSessionDeps } from '../modes/line/session';
-import { focusedAttemptContent, projectFocusedSummary } from '../modes/line/focused-attempt';
+import { focusedAttemptContent } from '../modes/line/focused-attempt';
 import type { FocusedAttemptContent } from '../modes/line/focused-attempt';
 import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
@@ -39,6 +43,9 @@ import type { LineLevel } from '../core/settings';
 import { SessionBar } from './session-bar';
 import { createStage } from './stages';
 import { LineStage } from './stages/line-stage';
+import type { InlineDocumentAnchor } from './stages/inline-document';
+import { buildInlineDocument } from './stages/inline-document';
+import { charsMatch } from '../core/match/match';
 import type { Stage, StageHost } from './stages/stage';
 
 export const PRACTICE_VIEW_TYPE = 'type-to-remember-practice';
@@ -119,6 +126,11 @@ function isLineSession(session: TypingSession | null): session is LineSession {
 	return session !== null && session.style === 'lines';
 }
 
+function isExactCodeChunk(chunk: Chunk | null | undefined): boolean {
+	const pieces = (chunk as Partial<ExtractedChunk> | null | undefined)?.pieces;
+	return pieces?.some((piece) => piece.sourceBlock?.kind === 'code' && piece.sourceBlock.codeMode === 'exact') ?? false;
+}
+
 /** Practice tab. The frame (options bar, stats, pause, results, saving) is shared; the stage draws the prompt and reads input in the chosen typing style. Read-only: it never writes to a note. */
 export class PracticeView extends ItemView {
 	private path: string | null = null;
@@ -128,6 +140,8 @@ export class PracticeView extends ItemView {
 	private session: TypingSession | null = null;
 	private originalChunks: Chunk[] = [];
 	private focusedAttempt: { main: LineSession; content: FocusedAttemptContent; excludedFrom: number } | null = null;
+	private documentProgress: CheckpointDocumentProgress | null = null;
+	private readonly documentMetrics = new Map<string, CheckpointChunkMetrics | undefined>();
 	private mainClockExcludedMs = 0;
 	private mainClockFrozenAt: number | null = null;
 	private mainClockLastValue: number | null = null;
@@ -168,13 +182,12 @@ export class PracticeView extends ItemView {
 	private wpmEl: HTMLElement | null = null;
 	private accEl: HTMLElement | null = null;
 	private progressEl: HTMLElement | null = null;
+	private restartChunkButton: HTMLButtonElement | null = null;
 	private column: HTMLElement | null = null;
 
 	/** What a stage may ask of this view. */
 	private readonly stageHost: StageHost = {
-		settings: () => this.focusedAttempt
-			? { ...this.services.settings.get(), inputPosition: 'under' }
-			: this.services.settings.get(),
+		settings: () => this.services.settings.get(),
 		session: () => this.session,
 		level: () => this.level,
 		matchOptions: () => this.matchOptions,
@@ -190,7 +203,7 @@ export class PracticeView extends ItemView {
 				new Notice(`Inline practice fell back to Under line: ${reason}`);
 			}
 		},
-		onPractiseFromSentence: (anchor) => this.startFocusedAttempt(anchor),
+		onActivateSentence: (anchor) => this.startFocusedAttempt(anchor),
 		afterRender: () => {
 			const snap = this.session?.snapshot();
 			if (snap) this.renderOverlay(snap);
@@ -420,11 +433,7 @@ export class PracticeView extends ItemView {
 				const session = this.session;
 				if (isLineSession(session)) {
 					const attemptId = session.attemptId();
-					const cp = session.toCheckpoint({
-						notePath: nextPath,
-						markdownFingerprint: this.activeCheckpoint.markdownFingerprint,
-						config: this.activeCheckpoint.config,
-					});
+					const cp = this.checkpointForSession(session);
 					if (cp && this.activeCheckpoint.writer) {
 						this.activeCheckpoint.writer.update(cp, true);
 						void this.activeCheckpoint.writer.flush().catch((err: unknown) => this.handleCheckpointWriteError(err));
@@ -563,7 +572,6 @@ export class PracticeView extends ItemView {
 	}
 
 	private async preserveBeforeRestart(): Promise<void> {
-		if (this.focusedAttempt) this.abandonFocusedAttempt();
 		const cpMeta = this.activeCheckpoint;
 		const session = this.session;
 		if (!cpMeta) {
@@ -576,11 +584,7 @@ export class PracticeView extends ItemView {
 				await cpMeta.writer?.close(false);
 			} else if (snap.phase === 'typing' || snap.phase === 'paused') {
 				if (snap.phase === 'typing') session.pause();
-				const cp = session.toCheckpoint({
-					notePath: cpMeta.notePath,
-					markdownFingerprint: cpMeta.markdownFingerprint,
-					config: cpMeta.config,
-				});
+				const cp = this.checkpointForSession(session);
 				if (cp && cpMeta.writer) {
 					try {
 						cpMeta.writer.update(cp, true);
@@ -611,27 +615,15 @@ export class PracticeView extends ItemView {
 	private scheduleCheckpointSave(boundary: boolean): void {
 		const cpMeta = this.activeCheckpoint;
 		const session = this.session;
-		if (!cpMeta?.writer || !isLineSession(session) || this.focusedAttempt) return;
-		const cp = session.toCheckpoint({
-			notePath: cpMeta.notePath,
-			markdownFingerprint: cpMeta.markdownFingerprint,
-			config: cpMeta.config,
-		});
-		if (!cp) return;
-		cpMeta.writer.update(cp, boundary);
+		if (!cpMeta?.writer || !isLineSession(session)) return;
+		cpMeta.writer.updateFrom(() => this.checkpointForSession(session), boundary);
 	}
 
 	private saveCheckpointNow(): void {
 		const cpMeta = this.activeCheckpoint;
 		const session = this.session;
-		if (!cpMeta?.writer || !isLineSession(session) || this.focusedAttempt) return;
-		const cp = session.toCheckpoint({
-			notePath: cpMeta.notePath,
-			markdownFingerprint: cpMeta.markdownFingerprint,
-			config: cpMeta.config,
-		});
-		if (!cp) return;
-		cpMeta.writer.update(cp, true);
+		if (!cpMeta?.writer || !isLineSession(session)) return;
+		this.scheduleCheckpointSave(true);
 		void cpMeta.writer.flush().catch((error: unknown) => this.handleCheckpointWriteError(error));
 	}
 
@@ -645,6 +637,8 @@ export class PracticeView extends ItemView {
 		this.session = null;
 		this.originalChunks = [];
 		this.focusedAttempt = null;
+		this.documentProgress = null;
+		this.documentMetrics.clear();
 		this.mainClockExcludedMs = 0;
 		this.mainClockFrozenAt = null;
 		this.mainClockLastValue = null;
@@ -847,6 +841,8 @@ export class PracticeView extends ItemView {
 			const writer = allowWriter ? this.createWriter(store) : null;
 			this.activeCheckpoint = { store, notePath: wholeNote, markdownFingerprint, config, writer };
 		}
+		this.documentProgress = restoredState?.documentProgress ?? null;
+		for (const entry of restoredState?.characters ?? []) this.documentMetrics.set(entry.chunkId, entry.metrics);
 
 		this.session = createTypingSession(
 			style,
@@ -868,6 +864,11 @@ export class PracticeView extends ItemView {
 		const stageEl = this.renderShell();
 		stage.mount(stageEl);
 		if (!stage.relayout(true)) stage.render();
+		const activeSentenceId = this.documentProgress?.activeSentenceId;
+		if (activeSentenceId) {
+			const activeAnchor = this.findDocumentAnchor(activeSentenceId, isLineSession(this.session) ? this.session.document() : []);
+			if (activeAnchor) this.startFocusedAttempt(activeAnchor, true);
+		}
 		this.updateStats();
 	}
 
@@ -885,7 +886,7 @@ export class PracticeView extends ItemView {
 		const session = this.session;
 		if (!session || this.saved) return;
 
-		if (this.activeCheckpoint && !this.focusedAttempt) {
+		if (this.activeCheckpoint) {
 			if (!explicit) return;
 			session.finish();
 			const cpMeta = this.activeCheckpoint;
@@ -901,11 +902,7 @@ export class PracticeView extends ItemView {
 			const frozen = (this.frozenFinalSummary ??= freezeCheckpointSummary(summary, attemptId));
 
 			if (cpMeta.writer && isLineSession(session)) {
-				const baseCp = session.toCheckpoint({
-					notePath: cpMeta.notePath,
-					markdownFingerprint: cpMeta.markdownFingerprint,
-					config: cpMeta.config,
-				});
+				const baseCp = this.checkpointForSession(session);
 				const writer = cpMeta.writer;
 				cpMeta.writer = null;
 				try {
@@ -956,7 +953,7 @@ export class PracticeView extends ItemView {
 		this.saved = true;
 		const rawSummary = session.toSummary();
 		const summary = rawSummary && this.focusedAttempt
-			? projectFocusedSummary(rawSummary, this.focusedAttempt.content)
+			? this.projectDocumentSummary(rawSummary)
 			: rawSummary;
 		if (!summary) return;
 		try {
@@ -989,13 +986,21 @@ export class PracticeView extends ItemView {
 		this.mainClockFrozenAt = null;
 	}
 
-	private startFocusedAttempt(anchor: SentenceAnchor): void {
-		const main = this.session;
-		if (!isLineSession(main) || this.focusedAttempt || this.resultsShown) return;
+	private startFocusedAttempt(anchor: InlineDocumentAnchor, restoreProjection = false): void {
+		const current = this.session;
+		const main = this.focusedAttempt?.main ?? (isLineSession(current) ? current : null);
+		if (!main || this.resultsShown) return;
+		if (isLineSession(current)) this.captureDocumentProgress(current);
 		const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
 		if (!content) return;
+		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
+		this.documentProgress.activeSentenceId = anchor.id;
+		const currentCheckpoint = isLineSession(current) ? this.checkpointForSession(current) : null;
 
 		const settings = this.services.settings.get();
+		const restore = currentCheckpoint
+			? this.restoreProjection(currentCheckpoint, content, restoreProjection)
+			: undefined;
 		const attempt = createTypingSession('lines', content.chunks, {
 			preset: this.preset,
 			match: this.matchOptions,
@@ -1003,42 +1008,296 @@ export class PracticeView extends ItemView {
 			dayStartsAt: dayStartMinutes(settings),
 			source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
 			level: this.level,
+			restore,
 		}, this.services.deps);
-		this.focusedAttempt = { main, content, excludedFrom: this.services.deps.now() };
+		if (restore) attempt.resume();
+		const excludedFrom = this.focusedAttempt?.excludedFrom ?? this.services.deps.now();
+		this.focusedAttempt = { main, content, excludedFrom };
 		this.session = attempt;
 		this.saved = false;
 		this.resultsShown = false;
 		this.stage?.destroy();
 		this.stage = createStage('lines', this.stageHost);
 		const stageEl = this.renderShell();
-		stageEl.parentElement?.insertBefore(this.makeFocusedControls(), stageEl);
 		this.stage.mount(stageEl);
 		if (!this.stage.relayout(true)) this.stage.render();
 		this.updateStats();
 	}
 
-	private makeFocusedControls(): HTMLElement {
-		const controls = this.body?.createDiv({ cls: 'ttr-actions ttr-focused-controls' });
-		if (!controls) throw new Error('The practice view has no body yet.');
-		controls.createEl('button', { text: 'Abandon focused attempt' }).addEventListener('click', () => this.abandonFocusedAttempt());
-		return controls;
+	private checkpointForSession(session: LineSession): AttemptCheckpoint | null {
+		const cpMeta = this.activeCheckpoint;
+		const notePath = cpMeta?.notePath ?? this.wholeNoteTarget() ?? session.snapshot().chunk?.notePath;
+		if (!notePath) return null;
+		const rawMarkdown = this.sourceByPath.get(notePath) ?? '';
+		const settings = this.services.settings.get();
+		const meta = {
+			notePath,
+			markdownFingerprint: cpMeta?.markdownFingerprint ?? fingerprintMarkdown(rawMarkdown),
+			config: cpMeta?.config ?? {
+				level: 1 as const,
+				preset: settings.preset,
+				extraction: toExtractOptions(settings),
+				matching: this.matchOptions,
+				pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			},
+		};
+		this.captureDocumentProgress(session, meta);
+		const checkpoint = session.toCheckpoint(meta);
+		if (!checkpoint || !this.documentProgress) return checkpoint;
+		checkpoint.documentProgress = {
+			activeSentenceId: this.documentProgress.activeSentenceId,
+			ranges: this.documentProgress.ranges.map((range) => ({ ...range })),
+		};
+		for (const entry of checkpoint.characters) this.documentMetrics.set(entry.chunkId, entry.metrics);
+		checkpoint.characters = this.originalChunks.map((chunk) => {
+			const ranges = this.documentProgress!.ranges
+				.filter((range) => range.chunkId === chunk.id)
+				.sort((a, b) => a.startOffset - b.startOffset);
+			let coveredCodePoints = 0;
+			let typed = '';
+			let completed = false;
+			for (const range of ranges) {
+				const start = Array.from(chunk.text.slice(0, range.startOffset)).length;
+				if (start > coveredCodePoints) break;
+				const skip = Math.max(0, coveredCodePoints - start);
+				const actual = Array.from(range.typed);
+				if (skip < actual.length) typed += actual.slice(skip).join('');
+				coveredCodePoints = Math.max(coveredCodePoints, start + actual.length);
+				completed ||= range.completed && coveredCodePoints >= Array.from(chunk.text).length;
+			}
+			return {
+				chunkId: chunk.id,
+				text: chunk.text,
+				typed,
+				completed,
+				metrics: this.documentMetrics.get(chunk.id),
+			};
+		});
+		if (this.focusedAttempt) {
+			const position = checkpoint.position;
+			const index = Math.min(this.originalChunks.length - 1, this.focusedAttempt.content.firstChunkIndex + position.chunkIndex);
+			const chunk = this.originalChunks[index];
+			if (chunk) {
+				checkpoint.position = {
+					chunkIndex: index,
+					chunkId: chunk.id,
+					characterOffset: position.characterOffset + (position.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0),
+				};
+			}
+		}
+		return checkpoint;
 	}
 
-	private abandonFocusedAttempt(): void {
-		const focused = this.focusedAttempt;
-		if (!focused) return;
-		this.mainClockFrozenAt = this.mainClockLastValue ?? focused.excludedFrom - this.mainClockExcludedMs;
-		this.mainClockExcludedMs += this.services.deps.now() - focused.excludedFrom;
-		this.focusedAttempt = null;
-		this.session = focused.main;
-		this.saved = false;
-		this.resultsShown = false;
-		this.stage?.destroy();
-		this.stage = createStage('lines', this.stageHost);
-		const stageEl = this.renderShell();
-		this.stage.mount(stageEl);
-		if (!this.stage.relayout(true)) this.stage.render();
+	private captureDocumentProgress(
+		session: LineSession,
+		meta?: { notePath: string; markdownFingerprint: string; config: CheckpointConfig },
+	): void {
+		const cpMeta = this.activeCheckpoint;
+		const notePath = meta?.notePath ?? cpMeta?.notePath ?? this.wholeNoteTarget() ?? session.snapshot().chunk?.notePath;
+		if (!notePath) return;
+		const settings = this.services.settings.get();
+		const checkpoint = session.toCheckpoint(meta ?? {
+			notePath,
+			markdownFingerprint: cpMeta?.markdownFingerprint ?? fingerprintMarkdown(this.sourceByPath.get(notePath) ?? ''),
+			config: cpMeta?.config ?? {
+				level: 1,
+				preset: settings.preset,
+				extraction: toExtractOptions(settings),
+				matching: this.matchOptions,
+				pipelineKey: CHECKPOINT_PIPELINE_KEY,
+			},
+		});
+		if (!checkpoint) return;
+		const content = this.focusedAttempt?.content;
+		const baseIndex = content?.firstChunkIndex ?? 0;
+		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
+		for (let index = 0; index < checkpoint.characters.length; index++) {
+			const entry = checkpoint.characters[index];
+			const sourceChunk = this.originalChunks[baseIndex + index];
+			if (!entry || !sourceChunk) continue;
+			const startOffset = content && index === 0 ? content.startOffset : 0;
+			const rangeId = `${sourceChunk.id}:${startOffset}:${sourceChunk.text.length}`;
+			const next: CheckpointDocumentRange = {
+				rangeId,
+				chunkId: sourceChunk.id,
+				startOffset,
+				endOffset: sourceChunk.text.length,
+				typed: entry.typed,
+				completed: entry.completed,
+			};
+			this.upsertDocumentRange(next);
+		}
+		const main = this.focusedAttempt?.main ?? session;
+		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		if (built.status !== 'ready') return;
+		for (const anchor of built.markers) {
+			const bounds = this.anchorBounds(main, anchor);
+			if (!bounds) continue;
+			const projectionIndex = this.focusedAttempt ? bounds.chunkIndex - baseIndex : bounds.chunkIndex;
+			const entry = checkpoint.characters[projectionIndex];
+			const sourceChunk = this.originalChunks[bounds.chunkIndex];
+			if (!entry || !sourceChunk || projectionIndex < 0) continue;
+			const projectionStart = this.focusedAttempt && projectionIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
+			const projectionStartCp = Array.from(sourceChunk.text.slice(0, projectionStart)).length;
+			const startCp = Array.from(sourceChunk.text.slice(0, bounds.startOffset)).length;
+			const endCp = Array.from(sourceChunk.text.slice(0, bounds.endOffset)).length;
+			const typed = Array.from(entry.typed);
+			if (startCp < projectionStartCp || endCp > projectionStartCp + typed.length) continue;
+			const rangeTyped = typed.slice(startCp - projectionStartCp, endCp - projectionStartCp).join('');
+			const expected = Array.from(sourceChunk.text.slice(bounds.startOffset, bounds.endOffset));
+			const allMatch = expected.every((character, index) => charsMatch(character, Array.from(rangeTyped)[index] ?? '', this.matchOptions));
+			this.upsertDocumentRange({
+				rangeId: `${sourceChunk.id}:${bounds.startOffset}:${bounds.endOffset}`,
+				chunkId: sourceChunk.id,
+				startOffset: bounds.startOffset,
+				endOffset: bounds.endOffset,
+				typed: rangeTyped,
+				completed: rangeTyped.length > 0 && Array.from(rangeTyped).length === expected.length && (!this.matchOptions.stopOnError || allMatch),
+			});
+		}
+	}
+
+	private upsertDocumentRange(next: CheckpointDocumentRange): void {
+		if (!this.documentProgress) return;
+		const existing = this.documentProgress.ranges.find((range) => range.rangeId === next.rangeId);
+		if (!existing) this.documentProgress.ranges.push(next);
+		else if (!existing.completed && (next.completed || Array.from(next.typed).length >= Array.from(existing.typed).length)) Object.assign(existing, next);
+	}
+
+	private anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): { chunkIndex: number; startOffset: number; endOffset: number } | null {
+		const first = anchor.ranges[0];
+		const last = anchor.ranges.at(-1);
+		if (!first || !last || first.chunkIndex !== last.chunkIndex) return null;
+		const docChunk = main.document()[first.chunkIndex];
+		const chunk = this.originalChunks[first.chunkIndex];
+		if (!docChunk || !chunk) return null;
+		let cursor = 0;
+		let firstStart = -1;
+		let lastStart = -1;
+		for (const line of docChunk.lines) {
+			const start = chunk.text.indexOf(line.text, cursor);
+			if (start < 0) return null;
+			if (line.id === first.lineId) firstStart = start;
+			if (line.id === last.lineId) lastStart = start;
+			cursor = start + line.text.length;
+		}
+		if (firstStart < 0 || lastStart < 0) return null;
+		const startOffset = firstStart + Array.from(docChunk.lines[first.lineIndex]?.text ?? '').slice(0, first.lineCharStart).join('').length;
+		const endOffset = lastStart + Array.from(docChunk.lines[last.lineIndex]?.text ?? '').slice(0, last.lineCharEnd).join('').length;
+		return endOffset > startOffset ? { chunkIndex: first.chunkIndex, startOffset, endOffset } : null;
+	}
+
+	private restoreProjection(
+		checkpoint: AttemptCheckpoint,
+		content: FocusedAttemptContent,
+		keepActiveInput: boolean,
+	): RestoredCheckpointState {
+		const ranges = this.documentProgress?.ranges ?? [];
+		const characters = content.chunks.map((chunk, index) => {
+			const sourceChunk = this.originalChunks[content.firstChunkIndex + index];
+			if (!sourceChunk) return { chunkId: chunk.id, text: chunk.text, typed: '', completed: false };
+			const startOffset = index === 0 ? content.startOffset : 0;
+			const startCodePoints = Array.from(sourceChunk.text.slice(0, startOffset)).length;
+			const range = ranges.find((item) => item.chunkId === sourceChunk.id &&
+				Array.from(item.typed).length >= startCodePoints - Array.from(sourceChunk.text.slice(0, item.startOffset)).length &&
+				item.startOffset <= startOffset);
+			const rangeStartCodePoints = range ? Array.from(sourceChunk.text.slice(0, range.startOffset)).length : 0;
+			const offset = Math.max(0, startCodePoints - rangeStartCodePoints);
+			let typed = range ? Array.from(range.typed).slice(offset).join('') : '';
+			let completed = Boolean(range?.completed && range.endOffset === sourceChunk.text.length && range.startOffset <= startOffset);
+			if (index === 0 && !keepActiveInput) {
+				typed = '';
+				completed = false;
+			}
+			const metrics = checkpoint.characters.find((entry) => entry.chunkId === sourceChunk.id)?.metrics;
+			return { chunkId: chunk.id, text: chunk.text, typed, completed, ...(metrics ? { metrics } : {}) };
+		});
+		const activeIndex = Math.max(0, characters.findIndex((entry) => !entry.completed));
+		const active = content.chunks[activeIndex];
+		const activeEntry = characters[activeIndex];
+		const projectionCheckpoint: AttemptCheckpoint = {
+			...checkpoint,
+			position: {
+				chunkIndex: activeIndex,
+				chunkId: active?.id ?? null,
+				characterOffset: active && activeEntry ? Array.from(active.text).slice(0, Array.from(activeEntry.typed).length).join('').length : 0,
+			},
+			characters,
+			documentProgress: this.documentProgress ?? checkpoint.documentProgress,
+		};
+		return restoreCheckpointState(projectionCheckpoint);
+	}
+
+	private findDocumentAnchor(id: string, document: ReturnType<LineSession['document']>): InlineDocumentAnchor | null {
+		const built = buildInlineDocument(document, new Map(this.sourceByPath));
+		return built.status === 'ready' ? built.markers.find((anchor) => anchor.id === id) ?? null : null;
+	}
+
+	private restartActiveChunk(): void {
+		const session = this.session;
+		if (!session) return;
+		const snap = session.snapshot();
+		const chunkIndex = this.focusedAttempt ? this.focusedAttempt.content.firstChunkIndex + snap.chunkIndex : snap.chunkIndex;
+		const original = this.originalChunks[chunkIndex];
+		if (original && this.documentProgress) {
+			this.documentProgress.ranges = this.documentProgress.ranges.filter((range) => range.chunkId !== original.id);
+		}
+		if (original) this.documentMetrics.delete(original.id);
+		session.restartChunk();
+		this.scheduleCheckpointSave(true);
+		this.stage?.render();
 		this.updateStats();
+	}
+
+	private firstPendingAnchor(main: LineSession): InlineDocumentAnchor | null {
+		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		if (built.status !== 'ready') return null;
+		const anchors = [...built.markers].sort((a, b) => {
+			const ar = a.ranges[0];
+			const br = b.ranges[0];
+			return (ar?.chunkIndex ?? 0) - (br?.chunkIndex ?? 0) ||
+				(ar?.lineIndex ?? 0) - (br?.lineIndex ?? 0) ||
+				(ar?.lineCharStart ?? 0) - (br?.lineCharStart ?? 0);
+		});
+		for (const anchor of anchors) {
+			const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
+			const bounds = this.anchorBounds(main, anchor);
+			const chunk = bounds ? this.originalChunks[bounds.chunkIndex] : undefined;
+			if (!content || !bounds || !chunk) continue;
+			const rangeId = `${chunk.id}:${bounds.startOffset}:${bounds.endOffset}`;
+			if (!this.documentProgress?.ranges.some((range) => range.rangeId === rangeId && range.completed)) return anchor;
+		}
+		return null;
+	}
+
+	private documentIsFullyPractised(): boolean {
+		return this.originalChunks.every((chunk) => this.isChunkProgressComplete(chunk));
+	}
+
+	private isChunkProgressComplete(chunk: Chunk): boolean {
+		const ranges = (this.documentProgress?.ranges ?? []).filter((item) => item.chunkId === chunk.id).sort((a, b) => a.startOffset - b.startOffset);
+		let covered = 0;
+		let completeThrough = false;
+		for (const range of ranges) {
+			const start = Array.from(chunk.text.slice(0, range.startOffset)).length;
+			if (start > covered) break;
+			const typed = Array.from(range.typed).length;
+			covered = Math.max(covered, start + typed);
+			completeThrough = range.completed && covered >= Array.from(chunk.text.slice(0, range.endOffset)).length;
+			if (range.completed) covered = Math.max(covered, Array.from(chunk.text.slice(0, range.endOffset)).length);
+		}
+		return covered >= Array.from(chunk.text).length && completeThrough;
+	}
+
+	private projectDocumentSummary(summary: SessionSummary): SessionSummary {
+		return {
+			...summary,
+			chunks: summary.chunks.map((result) => {
+				const chunk = this.originalChunks.find((item) => item.id === result.chunkId);
+				if (!chunk || !this.isChunkProgressComplete(chunk)) return { ...result, completed: false, recallScore: null };
+				return { ...result, completed: true };
+			}),
+		};
 	}
 
 	// ---- events ------------------------------------------------------------------------------
@@ -1049,11 +1308,26 @@ export class PracticeView extends ItemView {
 		const target = ev.target;
 		if (!session || !stage || !(target instanceof HTMLInputElement) || !stage.ownsInput(target)) return;
 		if (this.composing || (ev as InputEvent).isComposing) return;
+		this.acceptInput(target, target.value);
+	}
+
+	private acceptInput(target: HTMLInputElement, value: string): void {
+		const session = this.session;
+		const stage = this.stage;
+		if (!session || !stage || !stage.ownsInput(target) || this.composing) return;
 		if (!this.focusedAttempt) this.resumeMainClock();
 		const before = session.snapshot();
-		stage.typed(target.value);
+		stage.typed(value);
 		const snap = session.snapshot();
 		if (snap.phase === 'finished') {
+			if (isLineSession(session)) this.captureDocumentProgress(session);
+			if (this.focusedAttempt && !this.documentIsFullyPractised()) {
+				const pending = this.firstPendingAnchor(this.focusedAttempt.main);
+				if (pending) {
+					this.startFocusedAttempt(pending);
+					return;
+				}
+			}
 			this.showResults();
 			return;
 		}
@@ -1094,10 +1368,20 @@ export class PracticeView extends ItemView {
 		} else if (ev.key === 'Tab' && this.stage?.ownsInput(ev.target)) {
 			ev.preventDefault();
 			ev.stopPropagation();
-			session.restartChunk();
-			this.scheduleCheckpointSave(true);
-			this.stage.render();
-			this.updateStats();
+			if (isLineSession(session) && isExactCodeChunk(snap.chunk) && ev.target instanceof HTMLInputElement) {
+				ev.target.value += '    ';
+				this.acceptInput(ev.target, ev.target.value);
+			} else {
+				this.restartActiveChunk();
+			}
+		} else if (ev.key === 'Enter' && this.stage?.ownsInput(ev.target) && isLineSession(session) && isExactCodeChunk(snap.chunk)) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			if (session.enter()) {
+				this.scheduleCheckpointSave(true);
+				this.stage.render();
+				this.updateStats();
+			}
 		} else if (ev.key === 'Backspace' && this.stage?.ownsInput(ev.target) && this.stage.handleBackspaceAtStart?.()) {
 			ev.preventDefault();
 			ev.stopPropagation();
@@ -1149,13 +1433,22 @@ export class PracticeView extends ItemView {
 		this.progressEl = stats.createSpan({ cls: 'ttr-stat ttr-stat-progress' });
 		const stageEl = body.createDiv({ cls: 'ttr-stage' });
 		this.overlayEl = body.createDiv({ cls: 'ttr-overlay ttr-hidden' });
-		const limitReason = this.focusedAttempt
-			? 'Durable resume is unavailable for focused attempts; main attempt progress is preserved.'
-			: this.durableResumeLimitReason(this.services.settings.get());
+		const limitReason = this.durableResumeLimitReason(this.services.settings.get());
 		if (limitReason) {
 			body.createDiv({ cls: 'ttr-checkpoint-limit', text: limitReason, attr: { role: 'status' } });
 		}
-		body.createDiv({ cls: 'ttr-foot', text: 'Esc pauses. Tab restarts the chunk.' });
+		const foot = body.createDiv({ cls: 'ttr-foot' });
+		foot.createSpan({ text: 'Esc pauses. Tab restarts the chunk, except Tab types four spaces in exact code.' });
+		this.restartChunkButton = foot.createEl('button', {
+			cls: 'ttr-restart-chunk ttr-hidden',
+			text: 'Restart chunk',
+			attr: { type: 'button', 'aria-label': 'Restart chunk' },
+		});
+		this.restartChunkButton.addEventListener('click', () => {
+			const active = this.session;
+			if (!active || !isExactCodeChunk(active.snapshot().chunk)) return;
+			this.restartActiveChunk();
+		});
 		return stageEl;
 	}
 
@@ -1280,7 +1573,7 @@ export class PracticeView extends ItemView {
 		overlay.empty();
 		overlay.toggleClass('ttr-hidden', snap.phase !== 'paused');
 		if (snap.phase !== 'paused') return;
-		if (this.confirmStartOver && this.activeCheckpoint && !this.focusedAttempt) {
+		if (this.confirmStartOver && this.activeCheckpoint) {
 			overlay.createEl('p', { text: 'Discard saved checkpoint and start over?' });
 			const actions = overlay.createDiv({ cls: 'ttr-actions' });
 			actions.createEl('button', { text: 'Confirm discard', cls: 'mod-warning' }).addEventListener('click', () => {
@@ -1306,7 +1599,7 @@ export class PracticeView extends ItemView {
 			this.stage?.render();
 			this.updateStats();
 		});
-		if (this.activeCheckpoint && !this.focusedAttempt) {
+		if (this.activeCheckpoint) {
 			actions.createEl('button', { text: 'Start over' }).addEventListener('click', () => {
 				this.confirmStartOver = true;
 				this.renderOverlay(snap);
@@ -1363,6 +1656,7 @@ export class PracticeView extends ItemView {
 		this.wpmEl?.setText(snap.activeSeconds < MIN_LIVE_WPM_SECONDS ? '– wpm' : `${Math.round(snap.netWpm)} wpm`);
 		this.accEl?.setText(formatPercent(snap.accuracy));
 		this.progressEl?.setText(progressText(this.preset, snap));
+		this.restartChunkButton?.toggleClass('ttr-hidden', !isLineSession(session) || !isExactCodeChunk(snap.chunk));
 		this.stage?.syncIfStale();
 	}
 
@@ -1376,7 +1670,7 @@ export class PracticeView extends ItemView {
 		const snap = session.snapshot();
 		const rawSummary = session.toSummary();
 		const summary = rawSummary && this.focusedAttempt
-			? projectFocusedSummary(rawSummary, this.focusedAttempt.content)
+			? this.projectDocumentSummary(rawSummary)
 			: rawSummary;
 		this.bar?.expand();
 		this.refreshBar();
@@ -1394,9 +1688,6 @@ export class PracticeView extends ItemView {
 		}
 		void this.finalise(true);
 		const actions = results.createDiv({ cls: 'ttr-actions' });
-		if (this.focusedAttempt) {
-			actions.createEl('button', { text: 'Return to main attempt' }).addEventListener('click', () => this.abandonFocusedAttempt());
-		}
 		const another = this.selection?.source === 'random' ? this.services.anotherRandom : undefined;
 		if (another) actions.createEl('button', { text: 'Another one', cls: 'mod-cta' }).addEventListener('click', () => another());
 		actions.createEl('button', { text: 'Practise again', cls: another ? '' : 'mod-cta' }).addEventListener('click', () => {

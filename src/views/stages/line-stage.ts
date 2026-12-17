@@ -11,13 +11,14 @@ import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } f
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
 import { buildInlineDocument } from './inline-document';
+import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
 import type {
 	InlineCharStyle,
 	InlineDocumentBlock,
+	InlineDocumentAnchor,
 	InlineDocumentResult,
 	InlineInputSegment,
 	InlineTextSlice,
-	SentenceAnchor,
 } from './inline-document';
 import type { Stage, StageHost } from './stage';
 
@@ -49,23 +50,16 @@ interface InlineSegDom extends InlineLineDom {
 }
 
 interface SegmentSentenceMarker {
-	anchor: SentenceAnchor;
+	anchor: InlineDocumentAnchor;
 	localCharStart: number;
 	isGutter: boolean;
-}
-
-function sentenceButtonLabel(sentenceText: string): string {
-	const compact = sentenceText.replace(/\s+/g, ' ').trim();
-	if (compact === '') return 'Go to sentence';
-	const chars = Array.from(compact);
-	const preview = chars.length > 42 ? `${chars.slice(0, 41).join('')}\u2026` : compact;
-	return `Go to sentence: ${preview}`;
 }
 
 interface SourceRenderState {
 	blocks: Map<string, HTMLElement>;
 	readonlyBlocks: Map<string, HTMLElement>;
 	segments: Map<string, InlineSegDom>;
+	prefixes: Map<string, HTMLElement>;
 	gaps: Map<string, HTMLElement>;
 	origins: Map<string, HTMLElement>;
 	component: Component;
@@ -475,11 +469,12 @@ export class LineStage implements Stage {
 				blocks: new Map(),
 				readonlyBlocks: new Map(),
 				segments: new Map(),
+				prefixes: new Map(),
 				gaps: new Map(),
 				origins: new Map(),
 				component: owned,
 			};
-			this.syncSourceDocument(docEl, built, chunks, state, false);
+			this.syncSourceDocument(docEl, built, chunks, state, false, false);
 			return;
 		}
 		this.syncInlineDocument(docEl, chunks, new Map(), new Map());
@@ -517,6 +512,7 @@ export class LineStage implements Stage {
 				blocks: new Map(),
 				readonlyBlocks: new Map(),
 				segments: new Map(),
+				prefixes: new Map(),
 				gaps: new Map(),
 				origins: new Map(),
 				component,
@@ -659,6 +655,7 @@ export class LineStage implements Stage {
 		chunks: readonly LineDocumentChunk[],
 		state: SourceRenderState,
 		allowFallback: boolean,
+		interactiveMarkers = true,
 	): void {
 		const lineLookup = new Map<string, LineDocumentLine>();
 		const firstChunkByNote = new Map<string, LineDocumentChunk>();
@@ -671,6 +668,7 @@ export class LineStage implements Stage {
 		const wantedBlocks = new Set<string>();
 		const wantedReadonly = new Set<string>();
 		const wantedSegs = new Set<string>();
+		const wantedPrefixes = new Set<string>();
 		const wantedGaps = new Set<string>();
 		const wantedOrigins = new Set<string>();
 
@@ -691,12 +689,16 @@ export class LineStage implements Stage {
 			}
 
 			for (const block of section.blocks) {
-				const isTypeable = (block.kind === 'heading' || block.kind === 'paragraph') && block.segments.length > 0;
+				const segments: readonly InlineInputSegment[] = block.kind === 'fallback' ? block.segments : (block.segments ?? []);
+				const isTypeable = isTypeableInlineBlock(block);
 				if (!isTypeable) {
 					let roEl = state.readonlyBlocks.get(block.key);
 					if (!roEl) {
 						roEl = this.createReadonlyBlock(host, block, state.component, allowFallback);
 						state.readonlyBlocks.set(block.key, roEl);
+					}
+					if (block.kind === 'paragraph' || (block.kind === 'list' && this.host.settings().includeLists)) {
+						roEl.addClass('ttr-doc-pending-source');
 					}
 					ordered.push(roEl);
 					wantedReadonly.add(block.key);
@@ -707,15 +709,25 @@ export class LineStage implements Stage {
 				if (!blockEl) {
 					blockEl = block.kind === 'heading'
 						? host.createEl(`h${block.level}`, { cls: `ttr-doc-block ttr-doc-heading ttr-doc-h${block.level}` })
-						: host.createEl('p', { cls: 'ttr-doc-block ttr-doc-paragraph' });
+						: block.kind === 'paragraph'
+							? host.createEl('p', { cls: 'ttr-doc-block ttr-doc-paragraph' })
+							: block.kind === 'list'
+								? host.createEl(/^\s*\d+[.)]/m.test(block.rawMarkdown) ? 'ol' : 'ul', { cls: 'ttr-doc-block ttr-doc-list' })
+							: block.kind === 'code'
+								? host.createEl('pre', { cls: 'ttr-doc-block ttr-doc-code' })
+								: host.createDiv({ cls: `ttr-doc-block ${block.kind === 'fallback' ? 'ttr-doc-fallback' : 'ttr-doc-code'}` });
 					state.blocks.set(block.key, blockEl);
 				}
-				const hasInlineGaps = block.segments.some((seg) => seg.trailingGap !== undefined);
+				if (block.kind === 'fallback') {
+					blockEl.dataset.reducedFidelity = 'true';
+					blockEl.setAttribute('aria-label', 'Practice text shown without exact Markdown source mapping');
+				}
+				const hasInlineGaps = segments.some((seg) => seg.trailingGap !== undefined);
 				blockEl.toggleClass('ttr-doc-has-gaps', hasInlineGaps);
 
 				const markersBySeg = new Map<string, SegmentSentenceMarker[]>();
-				const firstSegKey = block.segments[0]?.key;
-				for (const anchor of block.anchors) {
+				const firstSegKey = segments[0]?.key;
+				for (const anchor of interactiveMarkers ? (block.markers ?? []) : []) {
 					const firstRange = anchor.ranges[0];
 					if (!firstRange) continue;
 					const list = markersBySeg.get(firstRange.segmentKey) ?? [];
@@ -728,14 +740,29 @@ export class LineStage implements Stage {
 				}
 
 				const blockChildren: HTMLElement[] = [];
-				for (const seg of block.segments) {
+				if (block.kind === 'paragraph' && block.leadingText) {
+					let prefix = state.prefixes.get(block.key);
+					if (!prefix) {
+						prefix = blockEl.createSpan({ cls: 'ttr-inline-leading-pending' });
+						for (const char of block.leadingText) {
+							const cls = char === ' ' ? 'ttr-char ttr-space ttr-pending' : 'ttr-char ttr-pending';
+							prefix.createSpan({ cls, text: char });
+						}
+						state.prefixes.set(block.key, prefix);
+					}
+					blockChildren.push(prefix);
+					wantedPrefixes.add(block.key);
+				}
+				for (const seg of segments) {
 					const line = lineLookup.get(seg.lineId);
 					if (!line) continue;
 					wantedSegs.add(seg.key);
 					let segDom = state.segments.get(seg.key);
 					if (!segDom) {
 						const rowCls = hasInlineGaps ? 'ttr-inline-line ttr-inline-seg ttr-line' : 'ttr-inline-line ttr-line';
-						const row = blockEl.createSpan({ cls: rowCls });
+						const row = block.kind === 'list'
+							? blockEl.createEl('li', { cls: rowCls })
+							: blockEl.createSpan({ cls: rowCls });
 						const prompt = row.createSpan({ cls: 'ttr-prompt' });
 						if (block.kind === 'heading') prompt.dataset.heading = '1';
 						segDom = {
@@ -784,6 +811,12 @@ export class LineStage implements Stage {
 			if (!wantedSegs.has(key)) {
 				segDom.row.remove();
 				state.segments.delete(key);
+			}
+		}
+		for (const [key, prefix] of state.prefixes) {
+			if (!wantedPrefixes.has(key)) {
+				prefix.remove();
+				state.prefixes.delete(key);
 			}
 		}
 		for (const [key, gapEl] of state.gaps) {
@@ -914,7 +947,6 @@ export class LineStage implements Stage {
 			for (const slice of seg.slices) {
 				for (const char of slice.text) {
 					const markersHere = markersByChar.get(localIndex);
-					const pendingButtons: HTMLButtonElement[] = [];
 					if (markersHere) {
 						for (const marker of markersHere) {
 							const anchorEl = dom.prompt.createSpan({ cls: 'ttr-sentence-anchor' });
@@ -928,25 +960,20 @@ export class LineStage implements Stage {
 								},
 							});
 							btn.dataset.sentenceAnchorId = marker.anchor.id;
-							btn.dataset.blockOccurrence = String(marker.anchor.blockOccurrence);
-							btn.dataset.sourceStart = String(marker.anchor.sourceStart);
-							btn.dataset.sourceEnd = String(marker.anchor.sourceEnd);
+							if (marker.anchor.kind === 'source') {
+								btn.dataset.blockOccurrence = String(marker.anchor.blockOccurrence);
+								btn.dataset.sourceStart = String(marker.anchor.sourceStart);
+								btn.dataset.sourceEnd = String(marker.anchor.sourceEnd);
+							} else {
+								btn.dataset.pieceId = marker.anchor.pieceId;
+								btn.dataset.extractionOrder = String(marker.anchor.extractionOrder);
+								btn.dataset.pieceLocalStart = String(marker.anchor.localStart);
+							}
 							setIcon(btn, 'chevron-right');
-							const practise = anchorEl.createEl('button', {
-								cls: 'ttr-sentence-practise',
-								text: 'Practise from here',
-								attr: {
-									type: 'button',
-									'aria-label': `Practise from here: ${marker.anchor.text}`,
-									title: `Practise from here: ${marker.anchor.text}`,
-								},
-							});
-							practise.dataset.sentenceAnchorId = marker.anchor.id;
-							practise.addEventListener('click', (ev) => {
+							btn.addEventListener('click', (ev) => {
 								ev.stopPropagation();
-								this.host.onPractiseFromSentence?.(marker.anchor);
+								this.host.onActivateSentence?.(marker.anchor);
 							});
-							pendingButtons.push(btn);
 						}
 					}
 					const charSpan = dom.prompt.createSpan({
@@ -954,20 +981,6 @@ export class LineStage implements Stage {
 						text: char,
 					});
 					dom.spans.push(charSpan);
-					for (const btn of pendingButtons) {
-						const go = (): void => this.scrollToSentenceTarget(viewport, charSpan, dom.row);
-						btn.addEventListener('click', (ev) => {
-							ev.stopPropagation();
-							go();
-						});
-						btn.addEventListener('keydown', (ev) => {
-							if (ev.key === 'Enter' || ev.key === ' ') {
-								ev.preventDefault();
-								ev.stopPropagation();
-								go();
-							}
-						});
-					}
 					localIndex += 1;
 				}
 			}
@@ -1151,27 +1164,6 @@ export class LineStage implements Stage {
 		span.toggleClass('ttr-wrong', state === 'wrong');
 		span.toggleClass('ttr-pending', state === 'pending');
 		rendered.states[index] = state;
-	}
-
-	private scrollToSentenceTarget(viewport: HTMLElement, targetSpan: HTMLElement, row: HTMLElement): void {
-		if (!viewport.classList.contains('ttr-inline-doc')) return;
-		const view = viewport.getBoundingClientRect();
-		const spanRect = targetSpan.getBoundingClientRect();
-		const rowRect = row.getBoundingClientRect();
-		const targetEl = spanRect.height > 0 || spanRect.top !== 0 ? targetSpan : row;
-		const rect = targetEl === targetSpan ? spanRect : rowRect;
-		if (view.height > 0) {
-			const margin = Math.min(48, view.height * 0.15);
-			if (rect.top < view.top + margin) {
-				viewport.scrollTop = Math.max(0, viewport.scrollTop - (view.top + margin - rect.top));
-			} else if (rect.bottom > view.bottom - margin) {
-				viewport.scrollTop += rect.bottom - (view.bottom - margin);
-			}
-			return;
-		}
-		if (typeof targetEl.scrollIntoView === 'function') {
-			targetEl.scrollIntoView({ block: 'nearest' });
-		}
 	}
 
 	private scrollInlineCaret(): void {

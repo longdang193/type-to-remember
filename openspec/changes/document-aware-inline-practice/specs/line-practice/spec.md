@@ -2,324 +2,522 @@
 
 ## ADDED Requirements
 
-### Requirement: Inline character-state contrast
+### Requirement: Keep Inline character feedback readable
 
-The Inline document SHALL make pending, correct, and incorrect characters
-visibly distinguishable in light and dark themes. Completed lines SHALL retain
-readable contrast. Shared character styling for Under, Below, Fade, and Hint
-SHALL remain intact. Wrong characters SHALL retain a non-color cue where
-supported.
+Inline practice SHALL keep the active prompt readable in every input
+interaction state. The real input overlay SHALL remain transparent across
+default, hover, focus, focus-visible, active, and disabled states. The native
+caret, IME composition, and local focus indication SHALL remain usable. The
+full active row SHALL NOT be covered by a focus highlight.
+
+#### Scenario: Hover and focus the active prompt
+
+- **GIVEN** an Inline prompt contains pending, correct, or incorrect text
+- **WHEN** the learner hovers, focuses, clicks, pauses, resumes, or transitions
+  through the active input
+- **THEN** the expected prompt remains visible and readable
+- **AND** an opaque input background does not cover the prompt
+- **AND** the caret and IME remain operable where applicable
+- **AND** local focus feedback does not become a full-width active-row cover
+
+#### Scenario: Read active headings and character states
+
+- **GIVEN** a heading or paragraph is pending, active, completed, or visited
+- **WHEN** it is displayed in Inline practice or document review
+- **THEN** its semantic heading level and text remain visible without
+  duplication
+- **AND** pending, correct, and incorrect states remain distinguishable and
+  readable
+
+### Requirement: Keep Inline character feedback distinct
+
+Pending, correct, and incorrect characters SHALL remain distinct and readable
+in light and dark themes. Incorrect characters SHALL retain a non-color cue
+where supported. Shared styling for Under, Below, Fade, and Hint SHALL remain
+intact.
 
 #### Scenario: Distinguish pending and completed text
 
-- **WHEN** a learner views pending and completed characters in an Inline Copy
+- **GIVEN** pending, correct, and incorrect characters appear together
+- **WHEN** the learner views them in light or dark theme
+- **THEN** each state remains readable and separately identifiable
+- **AND** incorrect text retains a non-color cue where supported
+
+### Requirement: Activate typing from one sentence marker
+
+Inline practice SHALL expose one accessible marker at each typeable sentence
+start. Activating it by pointer or keyboard SHALL bring the target into view,
+move the active typing position to its semantic practice position, and focus the
+real input for immediate typing. Markers SHALL have a clear visual affordance
+and a usable hit target without obscuring sentence text.
+
+#### Scenario: Activate a sentence
+
+- **WHEN** the learner activates a sentence marker by click, Enter, or Space
+- **THEN** the target sentence becomes the active typing position
+- **AND** the real input receives focus for immediate typing
+- **AND** the target is brought into view without changing document structure
+- **AND** a fallback target uses its practice-piece identity without claiming
+  a Markdown source position
+- **AND** the marker is distinguishable from the first character and can be
+  activated without pixel-precise pointing
+
+#### Scenario: Jump to a paragraph after a heading
+
+- **GIVEN** a selected sentence begins a paragraph after a heading or other
+  source content in the same practice chunk
+- **WHEN** the learner activates that sentence marker
+- **THEN** the selected paragraph text is active in its original source block
+- **AND** headings and preceding text retain their structure and pending or
+  completed feedback
+- **AND** the selected sentence does not replace or inherit the preceding
+  source block
+
+#### Scenario: Jump within a paragraph without dropping its prefix
+
+- **GIVEN** a sentence starts after earlier text in the same paragraph
+- **WHEN** the learner activates that sentence marker
+- **THEN** the earlier paragraph text remains visible as pending practice text
+- **AND** the selected sentence stays in the same paragraph after that prefix
+- **AND** text before the target is not omitted from the document
+
+### Requirement: Keep eligible list items in the Inline typing surface
+
+When list extraction is enabled and a list item's text is selected for
+practice, Inline practice SHALL render and type that text in the source list
+structure. Skipped or unselected list items SHALL remain read-only. Activating
+a sentence marker in an eligible item SHALL type the selected item text without
+dropping its list position.
+
+#### Scenario: Type selected list items
+
+- **GIVEN** list extraction is enabled and one or more list items are selected
+  for the active chunk
+- **WHEN** Inline practice renders the document
+- **THEN** eligible list-item text appears in the active typing surface in
+  list order
+- **AND** each item retains a visible list marker
+- **AND** list items outside the active selection remain read-only
+
+### Requirement: Keep sentence markers stable without source mapping
+
+Sentence marker identity SHALL use a stable source anchor where available. In
+a plain fallback piece it SHALL use the practice-piece identity and local
+range offset, without claiming a Markdown source position. Identical sentences
+SHALL remain independently addressable in either representation.
+
+#### Scenario: Activate a fallback sentence marker
+
+- **GIVEN** a typeable sentence has no reliable source-block identity
+- **WHEN** the learner activates its marker
+- **THEN** the marker resolves by practice-piece identity and local offset
+- **AND** it does not assert an unknown Markdown source position
+
+### Requirement: Preserve progress during sentence navigation
+
+Sentence navigation SHALL support repeated jumps without changing the saved
+Inline preference or adding a separate visible practice action. Skipped text
+SHALL remain pending and receive no completion, statistics, or scheduling
+credit. Genuine prior progress SHALL remain available; revisiting completed
+text SHALL NOT duplicate progress or credit.
+
+#### Scenario: Jump without awarding skipped progress
+
+- **GIVEN** the learner navigates past pending text or revisits a completed
+  sentence
+- **WHEN** the new target becomes active
+- **THEN** skipped text remains pending and receives no completion, statistics,
+  or scheduling credit
+- **AND** actual prior progress remains available
+- **AND** revisiting completed text does not duplicate progress or credit
+
+#### Scenario: Navigate duplicate sentences and reflow
+
+- **GIVEN** identical sentences occur at different source positions
+- **WHEN** the learner navigates to either sentence before or after resize
+- **THEN** the selected occurrence remains independently addressable by its
+  source position
+- **AND** visual line reflow does not change semantic progress
+
+### Requirement: Keep one canonical range progress state
+
+The system SHALL keep one authoritative state for completed/partial ranges,
+their typed values and chunk counters, and the active sentence/range. A range
+identity SHALL use original chunk ID and canonical practice offsets; an
+unmapped range SHALL also use its stable practice-piece ID.
+
+#### Scenario: Preserve ranges outside the active session
+
+- **GIVEN** the learner has partially typed one sentence
+- **WHEN** the practice view projects another active sentence
+- **THEN** the partial value and completion state remain in the canonical
+  range state
+- **AND** untyped and skipped ranges remain incomplete
+
+### Requirement: Replace the active LineSession on navigation
+
+Only one sequential LineSession SHALL be active at a time. It SHALL cover the
+selected sentence through the remaining practice content. Before a jump
+replaces it, the system SHALL merge its typed values, completion states, and
+counters into canonical range state. The next session SHALL be projected from
+that state, preserving prior ranges and leaving skipped ranges untouched.
+
+#### Scenario: Jump from a partial range
+
+- **GIVEN** the learner partially typed one sentence
+- **WHEN** another sentence is activated
+- **THEN** the partial feedback remains available at the first sentence
+- **AND** the selected sentence becomes immediately typeable
+- **AND** the new LineSession covers the selected sentence through the
+  remaining practice content
+
+### Requirement: Retype completed sentences without duplicate credit
+
+A previously completed sentence SHALL remain selectable and typeable. New
+keystrokes SHALL count as typing activity, but SHALL NOT award unique document
+or chunk completion again. Retyping SHALL begin at the sentence's first
+character and merge new activity into the same original chunk totals.
+
+#### Scenario: Retype a completed sentence
+
+- **GIVEN** a sentence was previously completed
+- **WHEN** the learner selects and types it again
+- **THEN** new keystrokes may contribute to typing activity statistics
+- **AND** unique completion and chunk completion are not awarded twice
+
+#### Scenario: Restart the active chunk
+
+- **GIVEN** completed and partial ranges exist in more than one chunk
+- **WHEN** the learner restarts the active chunk
+- **THEN** all ranges and counters in that original chunk reset to pending and
+  zero activity
+- **AND** progress and counters in every other chunk remain unchanged
+
+#### Scenario: Reach the last sentence with gaps remaining
+
+- **GIVEN** one or more eligible ranges remain pending
+- **WHEN** the learner completes the final sentence in the document
+- **THEN** pending ranges remain incomplete
+- **AND** the document is not reported as fully practised or naturally
+  finalized
+
+#### Scenario: Complete a chunk after navigation
+
+- **GIVEN** a chunk contains multiple eligible ranges
+- **WHEN** some ranges are skipped or only partially typed
+- **THEN** the chunk receives no completion credit
+- **AND** it may be completed only after all required eligible content is
+  actually practised
+
+### Requirement: Preserve eligible code and exact whitespace in place
+
+Code typing eligibility SHALL NOT change a code block's container or position.
+Skipped code SHALL remain visible and read-only. Exact code SHALL be typeable
+in place while preserving indentation, repeated whitespace, and line breaks.
+Comment-only eligibility SHALL expose only eligible comment text. Query
+language blocks SHALL remain static and safe.
+
+#### Scenario: Skip code
+
+- **GIVEN** code practice is disabled for a fenced code block
+- **WHEN** the Inline document is displayed
+- **THEN** the original code block remains visible at its source position
+- **AND** it has no typeable range or practice credit
+
+#### Scenario: Type exact code
+
+- **GIVEN** exact code practice is enabled for a fenced code block
+- **WHEN** the learner practises the block in Inline mode
+- **THEN** the code remains in its source block and is typeable there
+- **AND** indentation, repeated spaces, and line breaks are preserved
+- **AND** code eligibility does not trigger a whole-note layout fallback
+
+### Requirement: Define exact-code keyboard input
+
+Exact-code practice SHALL convert each literal tab to four practice spaces.
+Pressing Tab SHALL type the same four-space sequence and SHALL NOT trigger
+chunk restart. Tab conversion is not byte-exact matching and SHALL NOT modify
+the source note.
+
+#### Scenario: Type indentation with Tab
+
+- **GIVEN** the next code input is four practice spaces
+- **WHEN** the learner presses Tab
+- **THEN** the four spaces are entered as practice input
+- **AND** the chunk is not restarted
+- **AND** the source Markdown is unchanged
+
+### Requirement: Advance exact code by logical lines
+
+Code line completion SHALL advance to the next logical line without
+finalizing the chunk. Non-empty lines SHALL advance automatically only when
+all expected characters are typed. Enter on an incomplete non-empty line SHALL
+be ignored without advancing or recording a mistake. Empty lines SHALL remain
+visible; Enter SHALL advance exactly one empty line, including each line in a
+run of consecutive empty lines. Enter SHALL NOT submit or finish the chunk.
+
+#### Scenario: Advance across code lines
+
+- **GIVEN** exact code contains a completed line or an empty line
+- **WHEN** the learner completes the non-empty line or presses Enter on an
+  empty line
+- **THEN** the next logical line is presented with its whitespace intact
+- **AND** line advancement alone does not finalize the code chunk
+- **AND** Enter on an incomplete non-empty line has no effect
+
+#### Scenario: Restart exact code chunk
+
+- **GIVEN** exact-code practice is active
+- **WHEN** the learner activates the accessible Restart chunk control
+- **THEN** the active original chunk's progress and counters reset
+- **AND** other chunks' progress and counters remain unchanged
+- **AND** Tab remains available to type code indentation
+
+### Requirement: Preserve coarse source provenance
+
+Fine-grained provenance SHALL NOT gate whole-document Inline mode. Extraction
+SHALL emit stable practice-piece identity and document order, plus coarse
+block ownership where known, before simplification, paragraph splitting, or
+chunk merging. Preserve those values through the transformations. A typeable
+block with known ownership but incomplete fine alignment SHALL use canonical
+practice text within its semantic container.
+
+#### Scenario: Split a long paragraph
+
+- **GIVEN** an eligible paragraph is split into multiple practice parts
+- **WHEN** the document is rendered
+- **THEN** available source ranges are sliced or rebased for each part
+- **AND** repeated text is not used to guess source positions
+- **AND** splitting alone does not force a whole-note fallback
+- **AND** practice-piece document order remains stable across the split
+
+#### Scenario: A typeable block has incomplete fine-grained mapping
+
+- **GIVEN** a typeable block has valid block identity but incomplete character
+  provenance
+- **WHEN** Inline practice renders the block
+- **THEN** canonical practice text remains available within that block's
+  semantic container
+- **AND** uncertain character positions are not represented as exact
+- **AND** eligible characters are not silently skipped or falsely completed
+
+### Requirement: Degrade mapping failures safely
+
+If block mapping is unavailable, render the content once as a plain Inline
+fallback piece at its extraction-order position among mapped blocks and
+identify reduced fidelity. Do not claim uncertain mappings are exact or
+invent source positions. A local failure SHALL NOT change the saved
+input-position preference or switch the whole note to Under/Below. The system
+SHALL NOT omit eligible characters, fabricate mappings, mark untyped content
+complete, or duplicate practice text.
+
+#### Scenario: Mapping is unavailable for a block
+
+- **GIVEN** a source block cannot be mapped precisely
+- **WHEN** Inline practice renders the affected content
+- **THEN** it remains available once in a continuous Inline surface at its
+  extraction-order position
+- **AND** reduced fidelity is identified without claiming exact character
+  mapping
+- **AND** the whole-note input-position preference is preserved
+
+#### Scenario: Block identity cannot be recovered
+
+- **GIVEN** eligible practice text has no reliable source-block identity
+- **WHEN** the Inline surface renders that text
+- **THEN** the text remains available once in a continuous plain Inline
+  representation in extraction order
+- **AND** reduced fidelity is identified
+- **AND** no source position is invented and no duplicate practice copy appears
+- **AND** it is interleaved with mapped blocks by extraction order
+- **AND** sentence markers use its practice-piece identity and local offset
+
+### Requirement: Recover from native render failures locally
+
+If native rendering fails for a read-only block, replace only that element
+with readable source text. Ignore stale callbacks from destroyed or replaced
+stages. Native Markdown rendering SHALL use source-note context for relative
+links and clean up with the view lifecycle.
+
+#### Scenario: A read-only native render fails
+
+- **GIVEN** native rendering fails for a read-only source block
+- **WHEN** the failure is reported
+- **THEN** only that block is replaced by readable source text
+- **AND** the rest of the Inline document remains active
+- **AND** callbacks from a destroyed or replaced stage do not alter the live
   document
-- **THEN** pending characters appear muted but readable
-- **AND** correct and incorrect characters remain separately identifiable
-- **AND** completed-line styling does not erase those differences
-- **AND** wrong characters retain a non-color cue where supported
 
-### Requirement: Keep Inline focus local
+#### Scenario: Render Markdown with source context
 
-Inline focus indication SHALL remain local to the caret or active text and
-SHALL NOT use a full-width active-row highlight.
+- **WHEN** a source block is rendered with the native Markdown renderer
+- **THEN** relative links resolve against the source note
+- **AND** the renderer is cleaned up with the practice view lifecycle
 
-#### Scenario: Focus an Inline practice range
+### Requirement: Preserve accurate per-chunk checkpoint statistics
 
-- **WHEN** an Inline practice range receives keyboard focus
-- **THEN** the caret or local focus cue identifies the active position
-- **AND** the whole document row is not highlighted as a selected editor row
+Checkpoints SHALL persist the per-run counters and state required by existing
+per-chunk summaries and restart behavior. Restoring a checkpoint SHALL NOT
+infer corrected mistakes or redistribute aggregate counters among chunks when
+that history is not present in the saved data. Missing historical metrics
+SHALL remain unknown and SHALL NOT be represented as exact.
 
-#### Scenario: Retain incorrect feedback after completion
+#### Scenario: Restore corrected mistakes across chunks
 
-- **GIVEN** a completed line contains an incorrect character
-- **WHEN** it is shown in Inline document review
-- **THEN** the character remains identifiable as incorrect by color and a
-  non-color cue where supported
+- **GIVEN** corrected mistakes occurred in more than one chunk before saving
+- **WHEN** the learner resumes the checkpoint
+- **THEN** each chunk's saved counters match the uninterrupted attempt
+- **AND** subsequent chunk restart behavior remains consistent
 
-### Requirement: Separate document visibility from typing eligibility
+### Requirement: Restore reliable progress from older checkpoints
 
-Inline Copy SHALL keep the original document's ordered content visible
-independently from typing eligibility. Existing extraction settings SHALL
-determine which text is typeable. Excluded content SHALL remain visible in
-place and SHALL NOT contribute to practice feedback, progress, statistics, or
-scheduling. Frontmatter and comments SHALL remain hidden as in reading view.
+An older checkpoint with compatible source/configuration, reliable typed
+progress, and a reliable active position SHALL restore that progress. Missing
+historical counters SHALL remain unknown; they SHALL NOT be reconstructed from
+aggregate counters or final character states.
 
-#### Scenario: Display excluded content
+#### Scenario: Restore reliable older progress
 
-- **GIVEN** a source document contains code, math, or another block excluded
-  from typing by current settings
-- **WHEN** the learner practises in Inline Copy
-- **THEN** the excluded block remains visible at its original document position
-- **AND** it has no typeable range or typing feedback
-- **AND** it contributes no typing or scheduling credit
+- **GIVEN** an older checkpoint has reliable typed progress and active
+  position but lacks some historical counters
+- **WHEN** the checkpoint is opened
+- **THEN** reliable progress is restored
+- **AND** missing metrics remain unknown
 
-### Requirement: Preserve source document structure
+### Requirement: Avoid scheduling from unknown checkpoint metrics
 
-The Inline document SHALL retain semantic structure and source position for
-supported headings, paragraphs, lists, quotes, callouts, tables, code, math,
-images, and other blocks. Typeable source ranges SHALL map to existing practice
-content without duplicate rendered text.
+Practice SHALL remain available with restored progress when historical per-chunk
+metrics are unknown. That chunk SHALL NOT produce a grading or scheduling
+result until the learner restarts and completes it with newly measured
+counters. Unreliable progress or active position SHALL start a fresh attempt.
+A corrupt checkpoint SHALL permit a fresh attempt with a concise,
+nonblocking notice.
 
-#### Scenario: Preserve heading hierarchy and location
+#### Scenario: Continue when old counters are unknown
 
-- **GIVEN** a source document contains nested headings and eligible heading
-  practice is enabled
-- **WHEN** it is displayed for Inline Copy practice
-- **THEN** heading levels and source order are retained
-- **AND** each eligible heading is represented once in its original location
+- **GIVEN** reliable old progress is restored but a chunk's counters are
+  unknown
+- **WHEN** the learner continues practice without restarting that chunk
+- **THEN** the chunk produces no grading or scheduling result
+- **AND** ordinary practice remains usable
 
-#### Scenario: Review completed source document
+#### Scenario: Start fresh when old state is unsafe
 
-- **GIVEN** an Inline Copy session has completed
-- **WHEN** the learner opens document review
-- **THEN** the source-aware structure and final character feedback are shown
-- **AND** read-only blocks remain distinct from typeable ranges
+- **GIVEN** an older checkpoint has unreliable progress or active position,
+  or a checkpoint is corrupt
+- **WHEN** the learner opens practice
+- **THEN** a fresh attempt is available
+- **AND** a concise notice explains that saved progress could not be fully
+  restored
+- **AND** ordinary practice remains usable
 
-#### Scenario: Preserve line and paragraph boundaries
+### Requirement: Defer checkpoint construction until flush
 
-- **GIVEN** source Markdown contains explicit hard breaks, soft breaks, and
-  paragraph boundaries
-- **WHEN** the document is presented for Inline practice
-- **THEN** hard breaks and paragraph boundaries retain their source meaning
-- **AND** soft breaks follow reading-view behavior
+Ordinary input SHALL mark the active attempt dirty without constructing or
+cloning a full checkpoint snapshot. The snapshot SHALL be prepared when the
+existing debounce or maximum-interval timer flushes. Existing bounded save
+intervals and immediate flushes on pause, close, and meaningful boundaries
+SHALL remain. Scheduled work SHALL NOT resurrect finalized or replaced
+checkpoints.
 
-### Requirement: Map practice text to source positions
+#### Scenario: Type during a save interval
 
-The system SHALL emit provenance alongside extraction and chunking so
-normalized practice ranges map to source ranges or are explicitly marked
-synthetic. Raw-source and practice-string slicing offsets SHALL use UTF-16 code
-units; character-feedback indices SHALL use Unicode code points. Existing
-practice text, chunk IDs, hashes, and separator accounting SHALL remain
-unchanged. Mapping SHALL NOT depend on global text search or visual line layout.
+- **WHEN** the learner types multiple characters before a checkpoint flush
+- **THEN** input updates the dirty state without building and cloning a full
+  snapshot for every character
+- **AND** a bounded timer still persists the latest state
 
-#### Scenario: Map normalized and synthetic text
+#### Scenario: Finalize while a save is scheduled
 
-- **GIVEN** source formatting, repeated spaces, excluded inline math, or
-  paragraph joiners are normalized during extraction
-- **WHEN** practice ranges are mapped to document blocks
-- **THEN** source spans and synthetic separators are distinguished explicitly
-- **AND** every eligible practice character is represented exactly once
-- **AND** synthetic separators do not appear as duplicate document text
+- **GIVEN** a checkpoint save is scheduled and the attempt is finalized or
+  replaced
+- **WHEN** the scheduled work runs
+- **THEN** it cannot recreate or overwrite the finalized/replaced checkpoint
 
-#### Scenario: Preserve mappings across layout changes
+### Requirement: Validate checkpoint input with session Unicode semantics
 
-- **WHEN** the Inline document is resized and visual lines are recalculated
-- **THEN** source mappings and semantic practice progress remain unchanged
+Checkpoint validation SHALL count typed input using the same normalized
+Unicode character semantics as the session engine, including synthetic
+separators. UTF-16 offsets used for slicing SHALL remain distinct from Unicode
+code-point counts. Invalid or incompatible stored input SHALL NOT prevent a
+fresh ordinary practice attempt.
 
-### Requirement: Map common Markdown transformations
+#### Scenario: Save and restore Unicode mistakes
 
-Provenance SHALL map eligible headings and common paragraph transformations,
-including emphasis, Markdown link labels, collapsed whitespace, excluded inline
-math gaps, and LF/CRLF soft-line normalization. Removed markup and excluded
-content SHALL NOT become typeable ranges. Unsupported transformations SHALL
-return a detectable failure for the document-level fallback.
+- **GIVEN** a partial attempt contains emoji, non-ASCII letters, or combining
+  marks
+- **WHEN** the checkpoint is validated and restored
+- **THEN** validation uses the session engine's character semantics
+- **AND** legitimate input is not rejected solely because UTF-16 length
+  differs from code-point count
+- **AND** backspace and partial-input restoration remain correct
 
-#### Scenario: Map formatted text around excluded math
+### Requirement: Scope and finalize durable checkpoints safely
 
-- **GIVEN** a paragraph contains emphasized text, repeated whitespace, and
-  excluded inline math
-- **WHEN** the existing extraction pipeline produces practice text
-- **THEN** eligible normalized text maps to its contributing source spans
-- **AND** excluded math remains a visible gap without practice feedback
-- **AND** canonical practice text and chunk identity remain unchanged
-
-### Requirement: Support initial Inline target types
-
-Inline SHALL support headings and ordinary prose as initial typeable targets.
-List and quote text MAY be inline targets where caret geometry is compatible.
-Eligible complex code or math SHALL remain typeable through one readable
-in-place literal target or the existing Under/Below layout for that note.
-
-#### Scenario: Type eligible styled content in place
-
-- **GIVEN** a heading or prose block is eligible under current extraction
-  settings and has supported caret geometry
-- **WHEN** it is displayed for Inline Copy practice
-- **THEN** its eligible text is typed once at its source position
-- **AND** existing matching and character feedback are used
-
-### Requirement: Fall back safely for unsupported Inline content
-
-Unsupported rendering, source mapping, or caret placement SHALL NOT block
-ordinary practice or silently omit eligible text. A note-level Under/Below
-fallback SHALL include a brief explanation. Native Markdown rendering SHALL
-use the source note context for relative links and clean up with the view.
-
-#### Scenario: Fall back when an inline target is unsupported
-
-- **GIVEN** a block cannot be rendered or mapped with reliable caret placement
-- **WHEN** Inline practice starts for the note
-- **THEN** the note remains practicable with the existing Under/Below layout
-- **AND** a brief explanation is shown without blocking practice
-- **AND** the typeable content is not duplicated or silently dropped
-- **AND** Fade, Hint, and saved input-position preferences remain unchanged
-
-### Requirement: Semantic sentence navigation
-
-Inline practice SHALL identify eligible sentences by stable source position,
-independent of visual line wrapping. An accessible button or gutter marker with
-a label and tooltip SHALL appear at each sentence start and distinguish
-viewport-only navigation from practice initiation. Navigating to a sentence
-SHALL change the viewport without changing attempt progress.
-
-#### Scenario: Navigate to a sentence
-
-- **WHEN** the learner activates a sentence navigation button
-- **THEN** the selected sentence is brought into view without changing typing
-  progress
-- **AND** keyboard users can reach and activate the control
-- **AND** the sentence control is anchored at the semantic sentence start
-
-#### Scenario: Distinguish navigation from practice initiation
-
-- **WHEN** a learner activates a sentence marker
-- **THEN** “Go to sentence” only changes the viewport
-- **AND** “Practise from here” is a separate action that starts a focused attempt
-
-#### Scenario: Practise from a later sentence
-
-- **GIVEN** the learner starts a focused attempt at a sentence after pending
-  content
-- **WHEN** the learner completes the focused attempt
-- **THEN** only actually typed content is recorded as practised
-- **AND** skipped sentences remain pending
-- **AND** no partially practised chunk receives full completion credit
-- **AND** the attempt ends at the end of the selected practice content
-- **AND** partial original chunks are explicitly marked incomplete
-- **AND** fully covered original chunks may use normal completion rules
-- **AND** the main attempt and its checkpoint remain unchanged
-- **AND** focused-attempt time is not added to the main attempt
-- **AND** the focused attempt starts with clean feedback independent of the
-  saved main-attempt feedback
-
-#### Scenario: Segment German and repeated sentences
-
-- **GIVEN** a document contains German abbreviations, Unicode text, or repeated
-  identical sentences
-- **WHEN** sentence anchors are created
-- **THEN** boundaries follow sentence segmentation rather than visual lines
-- **AND** repeated sentences retain distinct source-position identities
-
-### Requirement: Scope durable Inline checkpoints
-
-The first release SHALL provide durable checkpoints for whole-note Inline Copy
-only, with one device-local checkpoint per note and compatible configuration.
-Other scopes and modes SHALL remain usable and clearly indicate that durable
-resume is unavailable. At most one active writer SHALL own a checkpoint.
-
-#### Scenario: Open a note with an existing active view
-
-- **GIVEN** the same note already has an active practice view
-- **WHEN** the learner opens the note for Inline practice again
-- **THEN** the existing view is focused where possible
-- **AND** a second active checkpoint writer is not created
-
-#### Scenario: Use a mode without durable checkpoint support
-
-- **GIVEN** the learner selects a session scope or mode outside whole-note
-  Inline Copy
-- **WHEN** the learner starts practice
-- **THEN** practice remains available with the existing session lifecycle
-- **AND** the interface indicates that durable resume is unavailable
-
-### Requirement: Validate checkpoint compatibility
-
-The system SHALL store unfinished attempt checkpoints separately from completed
-session history and restore only when exact raw Markdown, extraction/matching
-rules, level, preset, and compatible schema/pipeline versions match. Theme and
-viewport width SHALL NOT affect compatibility.
-
-#### Scenario: Validate source and cosmetic changes
-
-- **GIVEN** a checkpoint exists for a note
-- **WHEN** only its theme or viewport width changes
-- **THEN** the checkpoint remains compatible
-- **WHEN** its raw Markdown or practice rules change
-- **THEN** stale attempt state is not restored
-
-### Requirement: Restore sufficient attempt state
-
-A checkpoint SHALL retain canonical practice position, partial input or
-equivalent character state, progress counters, key and weak-word tallies,
-restart baseline, fixed attempt ID/start time, and active practice time. Restore
-SHALL NOT replay keystrokes or increment counters. Checkpoint writes SHALL have
-a maximum interval and SHALL NOT occur on every keystroke.
+Durable checkpoints SHALL remain limited to whole-note Inline Copy with
+device-local storage and one active writer. Compatibility SHALL require exact
+source and practice configuration; theme and viewport changes alone SHALL NOT
+invalidate a checkpoint.
 
 #### Scenario: Resume unchanged source
 
-- **GIVEN** a compatible checkpoint exists for a document whose Markdown
-  content is unchanged
-- **WHEN** the learner reopens Inline practice
-- **THEN** active position, partial input, character feedback, and active
-  practice time, counters, tallies, and restart baseline are restored
+- **GIVEN** a compatible whole-note Inline Copy checkpoint exists
+- **WHEN** the learner reopens the unchanged note
+- **THEN** progress, partial input, persisted counters, and active practice
+  time are restored without replaying input
+- **AND** offline time is excluded
 - **AND** layout is recalculated for the current viewport
-- **AND** restoration does not replay input or increment statistics
-- **AND** the attempt remains paused until the learner resumes
-- **AND** offline time does not affect active time or key-speed metrics
-
-#### Scenario: Offer resume or start over
-
-- **GIVEN** a valid compatible checkpoint exists for the whole note
-- **WHEN** the learner opens Inline Copy practice
-- **THEN** Resume and Start over are offered
-- **AND** Start over requires an explicit replace or discard choice
 
 #### Scenario: Source or practice rules changed
 
-- **GIVEN** a checkpoint exists but source Markdown or typing eligibility/
-  matching configuration has changed
+- **GIVEN** raw Markdown or practice configuration differs from the saved
+  checkpoint
 - **WHEN** the learner opens practice
-- **THEN** stale character state is not applied
-- **AND** the learner can start a fresh attempt
-- **AND** cosmetic theme or viewport changes alone do not invalidate it
+- **THEN** stale attempt state is not applied and a fresh attempt remains
+  available
 
-#### Scenario: Checkpoint is missing or corrupt
+### Requirement: Restore range progress and active sentence
 
-- **WHEN** checkpoint data is absent or cannot be restored
-- **THEN** normal new practice remains available
-- **AND** the failure does not block the document
+A checkpoint SHALL persist the same completed and partial ranges used by live
+navigation, their stable range identities, and the active range/sentence
+identity. Source position SHALL be stored when available.
+Restoring SHALL recover non-contiguous progress and partial input without
+replaying keystrokes. The checkpoint SHALL NOT use a separate progress model
+from navigation and rendering.
 
-#### Scenario: Save during sustained typing
+#### Scenario: Resume after non-contiguous practice
 
-- **WHEN** typing continues without a sentence or chunk boundary
-- **THEN** a maximum checkpoint save interval still bounds the unsaved work
-- **AND** boundary saves are coalesced without writing on every keystroke
+- **GIVEN** sentences 1 and 2 are complete, sentences 3–5 are pending, and
+  sentence 6 has partial input
+- **WHEN** the learner closes and reopens the unchanged document
+- **THEN** sentences 1 and 2 remain complete
+- **AND** sentences 3–5 remain pending
+- **AND** sentence 6 restores its partial input and active position
 
-### Requirement: Finalize and remove checkpoints safely
+### Requirement: Finalize durable checkpoints safely
 
 Closing, pausing, or switching away from an unfinished supported attempt SHALL
-save its checkpoint without recording a completed session. Explicit Finish and
-natural completion SHALL freeze and persist one stable summary before removing
-the checkpoint. Retries SHALL use the same attempt identity and summary so
-statistics and scheduling are credited at most once. Stale writes SHALL NOT
-resurrect a finalized checkpoint.
+preserve it without recording a completed session. Finalization SHALL use one
+stable summary identity and remove checkpoint state only after successful
+persistence. Retries SHALL NOT duplicate statistics or scheduling credit.
 
-#### Scenario: Finalize a resumed attempt once
+#### Scenario: Finalize once after interruption
 
-- **GIVEN** a resumed attempt is completed while a checkpoint exists
-- **WHEN** summary persistence or checkpoint removal is interrupted and retried
-- **THEN** the attempt contributes to statistics and scheduling at most once
-- **AND** the checkpoint is removed only after successful finalization
-- **AND** retry uses the same summary ID, end time, and destination month
-- **AND** temporary/backup state cannot restore a finalized attempt
+- **GIVEN** summary persistence or checkpoint removal is interrupted
+- **WHEN** finalization is retried
+- **THEN** the same summary identity is used
+- **AND** statistics and scheduling credit are applied at most once
+- **AND** checkpoint state is removed only after successful persistence
 
-#### Scenario: Preserve an unfinished attempt
+### Requirement: Keep completed-document review read-only
 
-- **WHEN** the learner pauses, closes the view, switches to another note, or
-  switches to an incompatible practice mode
-- **THEN** the supported attempt is saved as unfinished
-- **AND** it is not also recorded as a completed session
+Completed-document review SHALL retain document structure and final character
+feedback without active typing controls. It SHALL NOT mutate progress or
+checkpoint state. Sentence markers SHALL be hidden in review.
 
-#### Scenario: Start over from a checkpoint
+#### Scenario: Open a completed-document review
 
-- **GIVEN** a valid checkpoint exists
-- **WHEN** the learner chooses Start over
-- **THEN** replacement or discard is explicitly confirmed
-- **AND** a fresh attempt remains available if checkpoint saving fails
-
-#### Scenario: Handle checkpoint storage failure
-
-- **WHEN** checkpoint or final-summary storage fails
-- **THEN** ordinary practice remains usable
-- **AND** recoverable state is retained where possible with a nonblocking warning
+- **GIVEN** a completed Inline document is shown for review
+- **WHEN** the learner views its source structure and character results
+- **THEN** no sentence marker, active input, or caret is shown
+- **AND** progress and checkpoint state remain unchanged

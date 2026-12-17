@@ -235,4 +235,130 @@ describe('extractSections', () => {
 		expect(map?.spans.some((span) => span.sourceEnd - span.sourceStart === 2)).toBe(true);
 		expect(map?.spans.at(-1)?.practiceEnd).toBe('café 🎉'.length);
 	});
+
+	it('emits stable piece IDs, monotonic extraction order, and coarse block ownership even when fine provenance fails', () => {
+		const source = [
+			'# Heading',
+			'',
+			'Plain <span>html</span> paragraph.',
+			'',
+			'- list item one',
+			'  continuation',
+			'',
+			'> [!note] Title',
+			'> Callout body',
+			'',
+			'> Quote body',
+			'',
+			'| A | B |',
+			'| --- | --- |',
+			'| 1 | 2 |',
+		].join('\n');
+
+		const sections = extractSections(source, opts({ tables: true }));
+		const section = sections[0];
+		expect(section?.headingPiece?.pieceId).toBeTruthy();
+		expect(section?.headingPiece?.sourceBlock).toMatchObject({ kind: 'heading' });
+		expect(section?.pieces.map((p) => p.sourceBlock?.kind)).toEqual([
+			'paragraph',
+			'list-item',
+			'callout',
+			'quote',
+			'table',
+			'table',
+		]);
+
+		const allPieces = [
+			...(section?.headingPiece ? [section.headingPiece] : []),
+			...(section?.pieces ?? []),
+		];
+		const orders = allPieces.map((p) => p.extractionOrder);
+		for (let i = 1; i < orders.length; i++) {
+			expect(orders[i]!).toBeGreaterThan(orders[i - 1]!);
+		}
+		expect(new Set(allPieces.map((p) => p.pieceId)).size).toBe(allPieces.length);
+
+		// Repeated extraction emits identical IDs and order.
+		const again = extractSections(source, opts({ tables: true }))[0];
+		expect(again?.headingPiece?.pieceId).toBe(section?.headingPiece?.pieceId);
+		expect(again?.pieces.map((p) => p.pieceId)).toEqual(section?.pieces.map((p) => p.pieceId));
+
+		// Coarse block ownership survives failed fine provenance (HTML, list continuation, callout, quote, table).
+		const htmlPiece = section?.pieces[0];
+		expect(htmlPiece?.provenance.status).toBe('failed');
+		expect(htmlPiece?.sourceBlock?.sourceStart).toBe(source.indexOf('Plain <span>'));
+		expect(htmlPiece?.sourceBlock?.sourceEnd).toBe(source.indexOf('Plain <span>') + 'Plain <span>html</span> paragraph.'.length);
+		const listPiece = section?.pieces[1];
+		expect(listPiece?.text).toBe('list item one continuation');
+		expect(listPiece?.sourceBlock?.sourceEnd).toBe(source.indexOf('  continuation') + '  continuation'.length);
+	});
+
+	it('preserves source block identity for skipped, exact, and comments code and expands literal tabs to four spaces in exact mode', () => {
+		const md = [
+			'Before.',
+			'',
+			'```ts',
+			'const a = 1;',
+			'\treturn a;',
+			'```',
+			'',
+			'```dataview',
+			'TABLE file.name',
+			'```',
+			'',
+			'```js',
+			'// comment one',
+			'const ignored = 1;',
+			'```',
+			'',
+			'After.',
+		].join('\n');
+
+		const skipped = extractSections(md, opts({ codeBlocks: 'skip' }))[0];
+		expect(skipped?.paragraphs).toEqual(['Before.', 'After.']);
+		expect(skipped?.skippedBlocks?.map((b) => ({ kind: b.kind, codeMode: b.codeMode, isQuery: b.isQuery, language: b.language }))).toEqual([
+			{ kind: 'code', codeMode: 'skip', isQuery: false, language: 'ts' },
+			{ kind: 'code', codeMode: 'skip', isQuery: true, language: 'dataview' },
+			{ kind: 'code', codeMode: 'skip', isQuery: false, language: 'js' },
+		]);
+		const skippedOccurrences = [
+			skipped?.pieces[0]?.sourceBlock?.occurrence ?? -1,
+			...(skipped?.skippedBlocks?.map((b) => b.occurrence) ?? []),
+			skipped?.pieces[1]?.sourceBlock?.occurrence ?? -1,
+		];
+		expect(new Set(skippedOccurrences).size).toBe(5);
+
+		const exact = extractSections(md, opts({ codeBlocks: 'exact' }))[0];
+		expect(exact?.paragraphs).toEqual([
+			'Before.',
+			'const a = 1;\n    return a;',
+			'// comment one\nconst ignored = 1;',
+			'After.',
+		]);
+		expect(exact?.pieces[1]?.sourceBlock).toMatchObject({
+			kind: 'code',
+			codeMode: 'exact',
+			language: 'ts',
+			isQuery: false,
+			sourceStart: md.indexOf('```ts'),
+			sourceEnd: md.indexOf('```', md.indexOf('```ts') + 5) + 3,
+		});
+		expect(exact?.skippedBlocks).toMatchObject([{ kind: 'code', codeMode: 'skip', isQuery: true, language: 'dataview' }]);
+
+		const comments = extractSections(md, opts({ codeBlocks: 'comments' }))[0];
+		expect(comments?.paragraphs).toEqual([
+			'Before.',
+			'comment one',
+			'After.',
+		]);
+		const commentCodePiece = comments?.pieces[1];
+		expect(commentCodePiece?.sourceBlock).toMatchObject({
+			kind: 'code',
+			codeMode: 'comments',
+			language: 'js',
+			isQuery: false,
+			sourceStart: md.indexOf('```js'),
+			sourceEnd: md.indexOf('```', md.indexOf('```js') + 5) + 3,
+		});
+	});
 });

@@ -1,7 +1,11 @@
-import type { ExtractOptions, Section } from '../types';
+import type { CodeBlockMode, ExtractOptions, ProvenanceMap, SourceBlockIdentity } from '../types';
 import { failedProvenance, mapInlineProvenance } from '../provenance';
 import { stripFrontmatter } from './frontmatter';
 import { simplifyInline } from './inline';
+import { makePieceId } from './pieces';
+import type { CoarseSourceBlock, ExtractedPiece, ExtractedSection, SourceBlockKind } from './pieces';
+
+export type { CoarseSourceBlock, ExtractedPiece, ExtractedSection, SourceBlockKind } from './pieces';
 
 /** Fenced blocks in these languages are queries, never typeable, whatever the code-block setting. */
 const QUERY_LANGUAGES = new Set(['dataview', 'dataviewjs', 'query', 'tasks', 'base']);
@@ -55,6 +59,8 @@ interface Fence {
 	marker: string;
 	language: string;
 	lines: string[];
+	start: number;
+	end: number;
 }
 
 type ParagraphKind = 'text' | 'quote' | 'callout';
@@ -63,7 +69,7 @@ type ParagraphKind = 'text' | 'quote' | 'callout';
  * Markdown to sections of typeable paragraphs. Pure; follows initial-details/06-content-pipeline.md.
  * Known limit: Setext headings (underlined with === or ---) are not recognised.
  */
-export function extractSections(markdown: string, options: ExtractOptions): Section[] {
+export function extractSections(markdown: string, options: ExtractOptions): ExtractedSection[] {
 	const sourceBody = stripFrontmatter(markdown);
 	const frontmatterLength = markdown.length - sourceBody.length;
 	const lines = sourceBody.replace(/\r\n?/g, '\n').split('\n');
@@ -77,14 +83,15 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 	}
 	const inline = { math: options.math };
 
-	const sections: Section[] = [];
-	let current: Section = { headingPath: [], heading: null, paragraphs: [] };
+	const sections: ExtractedSection[] = [];
+	let current: ExtractedSection = { headingPath: [], heading: null, paragraphs: [], pieces: [] };
 	sections.push(current);
 	const headingStack: { level: number; text: string }[] = [];
 
 	let buffer: string[] = [];
 	let bufferSourceStart: number | null = null;
 	let bufferSourceEnd = 0;
+	let quoteBlockStart: number | null = null;
 	let bufferKind: ParagraphKind = 'text';
 	let quoteKind: ParagraphKind | null = null;
 	let lastWasList = false;
@@ -93,29 +100,96 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 	const comments: CommentState = { closer: null };
 	let lineIndex = -1;
 	let occurrence = 0;
+	let nextOrder = 0;
 
-	const emit = (text: string, sourceStart = lineStarts[lineIndex] ?? 0, sourceEnd = sourceStart, kind: 'paragraph' | 'list-item' | 'table' | 'code' | 'math' = 'paragraph'): void => {
+	const emit = (
+		text: string,
+		sourceStart = lineStarts[lineIndex] ?? 0,
+		sourceEnd = sourceStart,
+		kind: Exclude<SourceBlockKind, 'heading'> = 'paragraph',
+		codeMeta?: { language?: string; codeMode?: CodeBlockMode; isQuery?: boolean },
+	): void => {
 		if (text !== '') {
+			const occ = occurrence++;
+			const order = nextOrder++;
+			const spanKind: SourceBlockIdentity['kind'] = kind === 'callout' ? 'quote' : kind;
+			const provenance: ProvenanceMap = kind === 'code'
+				? failedProvenance(
+					codeMeta?.codeMode === 'exact'
+						? 'Exact code uses literal layout without inline provenance'
+						: 'Code comment extraction uses coarse block ownership',
+				)
+				: mapInlineProvenance(markdown.slice(sourceStart, sourceEnd), text, sourceStart, { occurrence: occ, kind: spanKind }, options.math);
+			const sourceBlock: CoarseSourceBlock = {
+				occurrence: occ,
+				kind,
+				sourceStart,
+				sourceEnd,
+				...(codeMeta ?? {}),
+			};
+			const piece: ExtractedPiece = {
+				pieceId: makePieceId(order, kind, sourceStart, sourceEnd),
+				extractionOrder: order,
+				text,
+				sourceBlock,
+				provenance,
+			};
 			current.paragraphs.push(text);
 			current.provenance ??= [];
-			current.provenance.push(mapInlineProvenance(markdown.slice(sourceStart, sourceEnd), text, sourceStart, { occurrence: occurrence++, kind }, options.math));
+			current.provenance.push(provenance);
+			current.pieces.push(piece);
 		}
 	};
 	const flush = (): void => {
-		if (buffer.length > 0) emit(simplifyInline(buffer.join(' '), inline), bufferSourceStart ?? lineStarts[lineIndex] ?? 0, bufferSourceEnd);
+		if (buffer.length > 0) {
+			const kind: Exclude<SourceBlockKind, 'heading'> =
+				bufferKind === 'callout' ? 'callout' : bufferKind === 'quote' ? 'quote' : 'paragraph';
+			const start = kind === 'callout' && quoteBlockStart !== null ? quoteBlockStart : (bufferSourceStart ?? lineStarts[lineIndex] ?? 0);
+			emit(simplifyInline(buffer.join(' '), inline), start, bufferSourceEnd, kind);
+		}
 		buffer = [];
 		bufferSourceStart = null;
 		bufferSourceEnd = 0;
+		quoteBlockStart = null;
 	};
 
 	const closeFence = (): void => {
 		if (!fence) return;
-		const { language, lines: body } = fence;
+		const { language, lines: body, start: fenceStart, end: fenceEnd } = fence;
 		fence = null;
-		if (QUERY_LANGUAGES.has(language.toLowerCase()) || options.codeBlocks === 'skip') return;
+		const isQuery = QUERY_LANGUAGES.has(language.toLowerCase());
+		if (isQuery || options.codeBlocks === 'skip') {
+			const occ = occurrence++;
+			current.skippedBlocks ??= [];
+			current.skippedBlocks.push({
+				occurrence: occ,
+				kind: 'code',
+				sourceStart: fenceStart,
+				sourceEnd: fenceEnd,
+				language,
+				codeMode: 'skip',
+				isQuery,
+			});
+			return;
+		}
 		if (options.codeBlocks === 'exact') {
-			const text = body.join('\n').replace(/\s+$/, '');
-			if (text.trim() !== '') emit(text);
+			const rawCode = body.join('\n').replace(/\s+$/, '');
+			const text = rawCode.replace(/\t/g, '    ');
+			if (text.trim() !== '') {
+				emit(text, fenceStart, fenceEnd, 'code', { language, codeMode: 'exact', isQuery: false });
+			} else {
+				const occ = occurrence++;
+				current.skippedBlocks ??= [];
+				current.skippedBlocks.push({
+					occurrence: occ,
+					kind: 'code',
+					sourceStart: fenceStart,
+					sourceEnd: fenceEnd,
+					language,
+					codeMode: 'exact',
+					isQuery: false,
+				});
+			}
 			return;
 		}
 		const comment: string[] = [];
@@ -123,12 +197,30 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			const hit = CODE_COMMENT.exec(row);
 			if (hit?.[1]) comment.push(hit[1]);
 		}
-		emit(simplifyInline(comment.join(' '), inline));
+		const commentText = simplifyInline(comment.join(' '), inline);
+		if (commentText !== '') {
+			emit(commentText, fenceStart, fenceEnd, 'code', { language, codeMode: 'comments', isQuery: false });
+		} else {
+			const occ = occurrence++;
+			current.skippedBlocks ??= [];
+			current.skippedBlocks.push({
+				occurrence: occ,
+				kind: 'code',
+				sourceStart: fenceStart,
+				sourceEnd: fenceEnd,
+				language,
+				codeMode: 'comments',
+				isQuery: false,
+			});
+		}
 	};
 
 	for (const raw of lines) {
 		lineIndex++;
+		const lineStart = lineStarts[lineIndex] ?? 0;
+		const lineEnd = lineStart + raw.length;
 		if (fence) {
+			fence.end = lineEnd;
 			const close = new RegExp(`^\\s*${fence.marker[0] === '`' ? '`' : '~'}{${fence.marker.length},}\\s*$`);
 			if (close.test(raw)) closeFence();
 			else fence.lines.push(raw);
@@ -140,7 +232,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			flush();
 			quoteKind = null;
 			lastWasList = false;
-			fence = { marker: openFence[1], language: openFence[2] ?? '', lines: [] };
+			fence = { marker: openFence[1], language: openFence[2] ?? '', lines: [], start: lineStart, end: lineEnd };
 			continue;
 		}
 
@@ -158,7 +250,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 		if (trimmed.startsWith('$$')) {
 			flush();
 			if (!(trimmed.length > 2 && trimmed.endsWith('$$'))) mathOpen = true;
-			else if (options.math) emit(simplifyInline(trimmed.slice(2, -2), inline));
+			else if (options.math) emit(simplifyInline(trimmed.slice(2, -2), inline), lineStart, lineEnd, 'math');
 			continue;
 		}
 
@@ -181,12 +273,28 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 				headingStack.pop();
 			}
 			headingStack.push({ level, text });
-			const headingStart = (lineStarts[lineIndex] ?? 0) + line.indexOf(heading[2] ?? '');
+			const headingStart = lineStart + line.indexOf(heading[2] ?? '');
+			let headingProvenance: ProvenanceMap | undefined;
+			let headingPiece: ExtractedPiece | undefined;
+			if (options.headings) {
+				const occ = occurrence++;
+				const order = nextOrder++;
+				headingProvenance = mapInlineProvenance(heading[2] ?? '', text, headingStart, { occurrence: occ, kind: 'heading' }, options.math);
+				headingPiece = {
+					pieceId: makePieceId(order, 'heading', lineStart, lineEnd),
+					extractionOrder: order,
+					text,
+					sourceBlock: { occurrence: occ, kind: 'heading', sourceStart: lineStart, sourceEnd: lineEnd },
+					provenance: headingProvenance,
+				};
+			}
 			current = {
 				headingPath: headingStack.map((h) => h.text),
 				heading: options.headings ? text : null,
 				paragraphs: [],
-				headingProvenance: options.headings ? mapInlineProvenance(heading[2] ?? '', text, headingStart, { occurrence: occurrence++, kind: 'heading' }, options.math) : undefined,
+				pieces: [],
+				headingProvenance,
+				headingPiece,
 			};
 			sections.push(current);
 			continue;
@@ -209,7 +317,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 				.split('|')
 				.map((cell) => simplifyInline(cell, inline))
 				.filter((cell) => cell !== '');
-			if (cells.length > 0) emit(cells.join(', '));
+			if (cells.length > 0) emit(cells.join(', '), lineStart, lineEnd, 'table');
 			continue;
 		}
 
@@ -219,6 +327,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (startsGroup) {
 				flush();
 				quoteKind = CALLOUT_HEAD.test(body.trim()) ? 'callout' : 'quote';
+				if (quoteKind === 'callout') quoteBlockStart = lineStart;
 			}
 			lastWasList = false;
 			if (startsGroup && quoteKind === 'callout') continue; // the type line is dropped
@@ -230,8 +339,8 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (buffer.length > 0 && bufferKind !== quoteKind) flush();
 			bufferKind = quoteKind ?? 'quote';
 			buffer.push(body.trim());
-			bufferSourceStart ??= lineStarts[lineIndex] ?? 0;
-			bufferSourceEnd = (lineStarts[lineIndex] ?? 0) + raw.length;
+			bufferSourceStart ??= lineStart;
+			bufferSourceEnd = lineEnd;
 			continue;
 		}
 		quoteKind = null;
@@ -243,7 +352,7 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			if (!options.lists) continue;
 			const body = (item[3] ?? '').replace(TASK_MARKER, '');
 			const text = simplifyInline(body, inline);
-			if (text !== '') emit(options.listMarkers ? `${item[2] ?? ''} ${text}` : text, lineStarts[lineIndex] ?? 0, (lineStarts[lineIndex] ?? 0) + raw.length, 'list-item');
+			if (text !== '') emit(options.listMarkers ? `${item[2] ?? ''} ${text}` : text, lineStart, lineEnd, 'list-item');
 			continue;
 		}
 
@@ -253,10 +362,22 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 			const last = current.paragraphs.length - 1;
 			if (extra !== '' && last >= 0) {
 				const prior = current.paragraphs[last] ?? '';
-				current.paragraphs[last] = `${prior} ${extra}`;
+				const combined = `${prior} ${extra}`;
+				current.paragraphs[last] = combined;
 				const map = current.provenance?.[last];
-				if (map?.status === 'mapped') {
-					current.provenance![last] = failedProvenance('List continuation mapping is unsupported');
+				const failed = map?.status === 'mapped'
+					? failedProvenance('List continuation mapping is unsupported')
+					: map;
+				if (failed && current.provenance) {
+					current.provenance[last] = failed;
+				}
+				const lastPiece = current.pieces[last];
+				if (lastPiece) {
+					lastPiece.text = combined;
+					if (lastPiece.sourceBlock) {
+						lastPiece.sourceBlock = { ...lastPiece.sourceBlock, sourceEnd: lineEnd };
+					}
+					if (failed) lastPiece.provenance = failed;
 				}
 			}
 			continue;
@@ -266,8 +387,8 @@ export function extractSections(markdown: string, options: ExtractOptions): Sect
 		if (buffer.length > 0 && bufferKind !== 'text') flush();
 		bufferKind = 'text';
 		buffer.push(trimmed);
-		bufferSourceStart ??= lineStarts[lineIndex] ?? 0;
-		bufferSourceEnd = (lineStarts[lineIndex] ?? 0) + raw.length;
+		bufferSourceStart ??= lineStart;
+		bufferSourceEnd = lineEnd;
 	}
 
 	flush();

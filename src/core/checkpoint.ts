@@ -4,7 +4,7 @@ import type { CharState } from './match/match';
 import { charsMatch } from './match/match';
 import type { ExtractOptions, MatchOptions, SessionSummary } from './types';
 
-export const CHECKPOINT_SCHEMA_VERSION = 1;
+export const CHECKPOINT_SCHEMA_VERSION = 3;
 export const CHECKPOINT_PIPELINE_KEY = 'whole-note-inline-copy-v1';
 
 export interface CheckpointConfig {
@@ -19,6 +19,31 @@ export interface CheckpointCharacterState {
 	chunkId: string;
 	text: string;
 	/** Completed prompt text or the active prompt's partial input; later input remains empty. */
+	typed: string;
+	completed: boolean;
+	/** Exact per-chunk counters. Absent on version 1 checkpoints, where history is unknown. */
+	metrics?: CheckpointChunkMetrics;
+}
+
+export interface CheckpointChunkMetrics {
+	keystrokes: number;
+	correctKeystrokes: number;
+	incorrectKeystrokes: number;
+	correctCharacters: number;
+	completedWords: number;
+}
+
+export interface CheckpointDocumentProgress {
+	activeSentenceId: string | null;
+	ranges: CheckpointDocumentRange[];
+}
+
+export interface CheckpointDocumentRange {
+	rangeId: string;
+	chunkId: string;
+	/** UTF-16 offsets into the canonical practice text stored for chunkId. */
+	startOffset: number;
+	endOffset: number;
 	typed: string;
 	completed: boolean;
 }
@@ -66,6 +91,8 @@ export interface AttemptCheckpoint {
 	updatedAt: string;
 	position: CheckpointPosition;
 	characters: CheckpointCharacterState[];
+	/** Canonical non-contiguous range progress; absent in checkpoints created before schema version 3. */
+	documentProgress?: CheckpointDocumentProgress;
 	counters: CheckpointCounters;
 	keyTallies: KeyTally[];
 	weakWords: Array<{ word: string; errors: number }>;
@@ -79,6 +106,8 @@ export interface RestoredCheckpointState {
 	startedAt: string;
 	position: CheckpointPosition;
 	characters: Array<CheckpointCharacterState & { states: CharState[] }>;
+	documentProgress?: CheckpointDocumentProgress;
+	metricsKnown: boolean;
 	counters: CheckpointCounters;
 	keyTallies: KeyTally[];
 	weakWords: Array<{ word: string; errors: number }>;
@@ -119,7 +148,7 @@ export function checkpointIsCompatible(
 	markdown: string,
 	config: CheckpointConfig,
 ): boolean {
-	return checkpoint.schemaVersion === CHECKPOINT_SCHEMA_VERSION &&
+	return (checkpoint.schemaVersion === 1 || checkpoint.schemaVersion === 2 || checkpoint.schemaVersion === CHECKPOINT_SCHEMA_VERSION) &&
 		checkpoint.markdownFingerprint === fingerprintMarkdown(markdown) &&
 		checkpoint.configKey === checkpointConfigKey(config) &&
 		checkpoint.configKey === checkpointConfigKey(checkpoint.config);
@@ -156,6 +185,11 @@ export function restoreCheckpointState(checkpoint: AttemptCheckpoint): RestoredC
 		startedAt: checkpoint.startedAt,
 		position: { ...checkpoint.position },
 		characters,
+		documentProgress: checkpoint.documentProgress === undefined ? undefined : {
+			activeSentenceId: checkpoint.documentProgress.activeSentenceId,
+			ranges: checkpoint.documentProgress.ranges.map((range) => ({ ...range })),
+		},
+		metricsKnown: checkpoint.characters.every((entry) => entry.metrics !== undefined),
 		counters: { ...checkpoint.counters },
 		keyTallies: checkpoint.keyTallies.map((tally) => ({ ...tally })),
 		weakWords: checkpoint.weakWords.map((word) => ({ ...word })),
@@ -183,7 +217,7 @@ export function freezeCheckpointSummary(summary: SessionSummary, attemptId = sum
 }
 
 export function isAttemptCheckpoint(value: unknown): value is AttemptCheckpoint {
-	if (!isRecord(value) || value.schemaVersion !== CHECKPOINT_SCHEMA_VERSION) return false;
+	if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== CHECKPOINT_SCHEMA_VERSION)) return false;
 	if (typeof value.notePath !== 'string' || typeof value.markdownFingerprint !== 'string' ||
 		typeof value.configKey !== 'string' || typeof value.attemptId !== 'string' ||
 		typeof value.startedAt !== 'string' || typeof value.updatedAt !== 'string' ||
@@ -193,9 +227,40 @@ export function isAttemptCheckpoint(value: unknown): value is AttemptCheckpoint 
 		!Array.isArray(value.characters) || !value.characters.every(isCharacterState) ||
 		!Array.isArray(value.keyTallies) || !value.keyTallies.every(isKeyTally) ||
 		!Array.isArray(value.weakWords) || !value.weakWords.every(isWeakWord) ||
-		!isBaseline(value.restartBaseline) || !positionMatches(value.position, value.characters)) return false;
+		!isBaseline(value.restartBaseline) || !positionMatches(value.position, value.characters) ||
+		(value.schemaVersion < 3 && value.documentProgress !== undefined) ||
+		(value.documentProgress !== undefined && !isDocumentProgress(value.documentProgress, value.characters))) return false;
 	return value.frozenSummary === undefined ||
 		(isFrozenSummary(value.frozenSummary) && value.frozenSummary.sessionId === value.attemptId);
+}
+
+function isDocumentProgress(value: unknown, characters: CheckpointCharacterState[]): value is CheckpointDocumentProgress {
+	if (!isRecord(value) || !(value.activeSentenceId === null || (typeof value.activeSentenceId === 'string' && value.activeSentenceId.trim() !== '')) ||
+		!Array.isArray(value.ranges)) return false;
+	const rangeIds = new Set<string>();
+	for (const range of value.ranges) {
+		if (!isRecord(range) || typeof range.rangeId !== 'string' || range.rangeId.trim() === '' || rangeIds.has(range.rangeId) ||
+			typeof range.chunkId !== 'string' || range.chunkId.trim() === '' || typeof range.typed !== 'string' || typeof range.completed !== 'boolean' ||
+			!Number.isInteger(range.startOffset) || !Number.isInteger(range.endOffset)) return false;
+		const chunk = characters.find((entry) => entry.chunkId === range.chunkId);
+		const start = range.startOffset as number;
+		const end = range.endOffset as number;
+		if (!chunk || start < 0 || end <= start || end > chunk.text.length ||
+			!isCodePointBoundary(chunk.text, start) || !isCodePointBoundary(chunk.text, end)) return false;
+		const expected = Array.from(chunk.text.slice(start, end).normalize('NFC'));
+		const typed = Array.from(range.typed.normalize('NFC'));
+		if (typed.length > expected.length) return false;
+		if (range.completed && typed.length !== expected.length) return false;
+		rangeIds.add(range.rangeId);
+	}
+	return true;
+}
+
+function isCodePointBoundary(text: string, offset: number): boolean {
+	if (offset === 0 || offset === text.length) return true;
+	const before = text.charCodeAt(offset - 1);
+	const after = text.charCodeAt(offset);
+	return !(before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff);
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -225,7 +290,14 @@ function isCounters(value: unknown): value is CheckpointCounters {
 
 function isCharacterState(value: unknown): value is CheckpointCharacterState {
 	return isRecord(value) && typeof value.chunkId === 'string' && typeof value.text === 'string' &&
-		typeof value.typed === 'string' && typeof value.completed === 'boolean' && value.typed.length <= value.text.length;
+		typeof value.typed === 'string' && typeof value.completed === 'boolean' &&
+		Array.from(value.typed.normalize('NFC')).length <= Array.from(value.text.normalize('NFC')).length &&
+		(value.metrics === undefined || isChunkMetrics(value.metrics));
+}
+
+function isChunkMetrics(value: unknown): value is CheckpointChunkMetrics {
+	return isRecord(value) && ['keystrokes', 'correctKeystrokes', 'incorrectKeystrokes', 'correctCharacters', 'completedWords']
+		.every((key) => Number.isInteger(value[key]) && (value[key] as number) >= 0);
 }
 
 function positionMatches(position: CheckpointPosition, characters: CheckpointCharacterState[]): boolean {

@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { chunkSections } from '../../core/chunk/chunk';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
 import { extractSections } from '../../core/extract/extract';
+import type { ExtractedSection } from '../../core/extract/pieces';
 import type { ExtractOptions } from '../../core/types';
 import { createLineSession } from '../../modes/line/session';
-import type { LineSessionDeps } from '../../modes/line/session';
+import type { LineDocumentChunk, LineSessionDeps } from '../../modes/line/session';
+import { layoutLiteralLines } from '../../core/chunk/lines';
+import { evaluateLine } from '../../core/match/match';
 import { buildInlineDocument, parseSourceBlocks, scanInlineStyles } from './inline-document';
+import { focusedAttemptContent } from '../../modes/line/focused-attempt';
+import { isTypeableInlineBlock } from './inline-controls';
 
 const opts = (over: Partial<ExtractOptions> = {}): ExtractOptions => ({ ...DEFAULT_EXTRACT_OPTIONS, ...over });
 
@@ -116,6 +121,57 @@ describe('parseSourceBlocks', () => {
 });
 
 describe('buildInlineDocument', () => {
+	it('keeps a focused paragraph mapped to its source block when it follows a typed heading', () => {
+		const md = '# Networking\n\n## TCP\n\nFirst sentence. Second sentence.';
+		const chunks = chunkSections(extractSections(md, opts()), 'note.md');
+		const config = {
+			preset: { kind: 'none' as const },
+			layout: { kind: 'words' as const },
+			match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS,
+			dayStartsAt: DEFAULT_DAY_STARTS_AT,
+			source: 'note' as const,
+			level: 1 as const,
+		};
+		const main = createLineSession(chunks, config, makeDeps());
+		const mainDoc = buildInlineDocument(main.document(), new Map([['note.md', md]]));
+		expect(mainDoc.status).toBe('ready');
+		if (mainDoc.status !== 'ready') return;
+		const target = mainDoc.markers.find((anchor) => anchor.blockKind === 'paragraph' && anchor.sentenceIndex === 0);
+		expect(target?.text).toBe('First sentence.');
+		if (!target) return;
+
+		const focused = focusedAttemptContent(chunks, main.document(), target);
+		expect(focused?.chunks[0]?.text).toBe('First sentence. Second sentence.');
+		if (!focused) return;
+		const projection = createLineSession(focused.chunks, config, makeDeps());
+		const focusedDoc = buildInlineDocument(projection.document(), new Map([['note.md', md]]));
+		expect(focusedDoc.status).toBe('ready');
+		if (focusedDoc.status !== 'ready') return;
+
+		const heading = focusedDoc.sections[0]?.blocks.find((block) => block.kind === 'heading' && block.level === 1);
+		const paragraph = focusedDoc.sections[0]?.blocks.find((block) => block.kind === 'paragraph');
+		expect(heading).toMatchObject({ kind: 'heading', rawMarkdown: '# Networking', segments: [] });
+		expect(paragraph?.kind).toBe('paragraph');
+		if (paragraph?.kind !== 'paragraph') return;
+		expect(paragraph.segments.flatMap((segment) => segment.slices).map((slice) => slice.text).join('')).toContain('First sentence. Second sentence.');
+		expect(focusedDoc.markers.some((anchor) => anchor.text === 'First sentence.' && anchor.blockKind === 'paragraph')).toBe(true);
+
+		const secondTarget = mainDoc.markers.find((anchor) => anchor.blockKind === 'paragraph' && anchor.sentenceIndex === 1);
+		expect(secondTarget?.text).toBe('Second sentence.');
+		if (!secondTarget) return;
+		const secondFocused = focusedAttemptContent(chunks, main.document(), secondTarget);
+		if (!secondFocused) return;
+		const secondProjection = createLineSession(secondFocused.chunks, config, makeDeps());
+		const secondDoc = buildInlineDocument(secondProjection.document(), new Map([['note.md', md]]));
+		expect(secondDoc.status).toBe('ready');
+		if (secondDoc.status !== 'ready') return;
+		const secondParagraph = secondDoc.sections[0]?.blocks.find((block) => block.kind === 'paragraph');
+		expect(secondParagraph?.kind).toBe('paragraph');
+		if (secondParagraph?.kind !== 'paragraph') return;
+		expect(secondParagraph.leadingText).toBe('First sentence.');
+	});
+
 	it('maps headings and paragraphs once in source order with excluded blocks in place', () => {
 		const md = [
 			'# Heading One',
@@ -210,14 +266,373 @@ describe('buildInlineDocument', () => {
 		expect((blocks[3] as { segments: unknown[] }).segments.length).toBeGreaterThan(0);
 	});
 
-	it('returns a detectable fallback when provenance fails (e.g. HTML or eligible list items)', () => {
+	it('keeps incomplete fine provenance inside its semantic container with reduced fidelity instead of whole-note fallback', () => {
 		const mdHtml = 'Paragraph with <span>inline html</span> here.';
 		const sessionHtml = makeSession(mdHtml);
-		expect(buildInlineDocument(sessionHtml.document(), new Map([['note.md', mdHtml]])).status).toBe('fallback');
+		const htmlDoc = buildInlineDocument(sessionHtml.document(), new Map([['note.md', mdHtml]]));
+		expect(htmlDoc.status).toBe('ready');
+		if (htmlDoc.status !== 'ready') return;
+		const htmlBlock = htmlDoc.sections[0]?.blocks[0];
+		expect(htmlBlock?.kind).toBe('paragraph');
+		if (htmlBlock?.kind !== 'paragraph') return;
+		expect(htmlBlock.reducedFidelity).toBe(true);
+		expect(htmlBlock.segments.flatMap((s) => s.slices).map((s) => s.text).join('')).toBe('Paragraph with inline html here.');
+		expect(htmlBlock.segments.flatMap((s) => s.slices).every((s) => s.coarseOnly)).toBe(true);
+		expect(htmlDoc.anchors.map((a) => a.text)).toEqual(['Paragraph with inline html here.']);
 
 		const mdList = '- first item\n- second item';
 		const sessionList = makeSession(mdList, 'note.md', { lists: true });
-		expect(buildInlineDocument(sessionList.document(), new Map([['note.md', mdList]])).status).toBe('fallback');
+		const listDoc = buildInlineDocument(sessionList.document(), new Map([['note.md', mdList]]));
+		expect(listDoc.status).toBe('ready');
+		if (listDoc.status !== 'ready') return;
+		const listBlock = listDoc.sections[0]?.blocks[0];
+		expect(listBlock?.kind).toBe('list');
+		if (listBlock?.kind !== 'list') return;
+		expect(listBlock.reducedFidelity).toBe(true);
+		expect(isTypeableInlineBlock(listBlock)).toBe(true);
+		expect(listBlock.segments?.flatMap((s) => s.slices).map((s) => s.text).join('')).toBe('first item second item');
+		expect(listBlock.segments?.length).toBeGreaterThan(0);
+		expect(listBlock.markers?.map((m) => m.text)).toEqual(['first item', 'second item']);
+	});
+
+	it('keeps unselected list items read-only', () => {
+		const md = 'Intro paragraph.\n\n- first item\n- second item';
+		const session = makeSession(md, 'note.md', { lists: false });
+		const result = buildInlineDocument(session.document(), new Map([['note.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+		const list = result.sections[0]?.blocks.find((block) => block.kind === 'list');
+		expect(list?.kind).toBe('list');
+		if (list?.kind !== 'list') return;
+		expect(list.segments).toEqual([]);
+		expect(isTypeableInlineBlock(list)).toBe(false);
+	});
+
+	it('maps selected list items in a note with headings, links, and adjacent paragraphs', () => {
+		const md = [
+			'# Networking',
+			'',
+			'## TCP',
+			'',
+			'TEST is a **connection-oriented** protocol. It uses a three-way handshake: SYN, SYN-ACK, then ACK, so both sides agree on initial sequence numbers before any data flows. See [[UDP|the other protocol]] for contrast.',
+			'',
+			'- Reliable delivery through acknowledgements',
+			'- Ordered delivery through sequence numbers',
+			'- Congestion control to protect the network',
+			'',
+			'## UDP',
+			'',
+			'TEST2 is connectionless and has no handshake, no ordering and no retransmission, which makes it fast and light. It suits DNS lookups, video calls and games where a late packet is worse than a lost one.',
+		].join('\n');
+		const session = makeSession(md, 'note.md', { lists: true });
+		const result = buildInlineDocument(session.document(), new Map([['note.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+		const list = result.sections[0]?.blocks.find((block) => block.kind === 'list');
+		expect(list?.kind).toBe('list');
+		if (list?.kind !== 'list') return;
+		expect(list.segments?.length).toBeGreaterThan(0);
+		expect(list.markers?.length).toBe(3);
+		expect(isTypeableInlineBlock(list)).toBe(true);
+	});
+
+	it('splits long paragraphs without whole-note fallback or repeated-text guessing', () => {
+		const sentence = (p: string): string => `${Array.from({ length: 28 }, (_, i) => `${p}${i}`).join(' ')} end.`;
+		const repeated = sentence('Rep');
+		const md = `${sentence('Alpha')} ${repeated} ${sentence('Beta')} ${repeated}`;
+		const session = makeSession(md, 'long.md');
+		expect(session.document().length).toBeGreaterThanOrEqual(2);
+		const result = buildInlineDocument(session.document(), new Map([['long.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+
+		const blocks = result.sections[0]?.blocks ?? [];
+		expect(blocks).toHaveLength(1);
+		const para = blocks[0];
+		if (para?.kind !== 'paragraph') throw new Error('Expected paragraph');
+		expect(para.reducedFidelity).toBeFalsy();
+		expect(result.anchors.map((a) => a.text)).toEqual([sentence('Alpha'), repeated, sentence('Beta'), repeated]);
+		expect(result.anchors[1]?.sourceStart).not.toBe(result.anchors[3]?.sourceStart);
+		expect(result.anchors[3]?.sourceStart).toBe(md.lastIndexOf(repeated));
+	});
+
+	it('interleaves unresolved fallback pieces by extraction order with piece-local sentence markers and no invented source positions', () => {
+		const md = '# Heading\n\nMapped paragraph.\n\n```ts\nconst skipped = true;\n```\n\nFinal paragraph.';
+		const extracted = extractSections(md, opts({ codeBlocks: 'skip' }));
+		const hPiece = extracted[0]?.headingPiece;
+		const p1 = extracted[0]?.pieces[0];
+		const p2 = extracted[0]?.pieces[1];
+		if (!hPiece || !p1 || !p2) throw new Error('Expected extracted pieces');
+
+		// Inject an unowned fallback piece between p1 and p2 (without sourceBlock identity).
+		const section: ExtractedSection = {
+			headingPath: ['Heading'],
+			heading: 'Heading',
+			paragraphs: [p1.text, 'Fallback one. Fallback two.', p2.text],
+			headingPiece: hPiece,
+			headingProvenance: hPiece.provenance,
+			pieces: [
+				{ ...p1, extractionOrder: 1 },
+				{
+					pieceId: 'unmapped-piece-2',
+					extractionOrder: 2,
+					text: 'Fallback one. Fallback two.',
+					provenance: { status: 'failed', spans: [], failure: 'missing block identity' },
+				},
+				{ ...p2, extractionOrder: 3 },
+			],
+		};
+
+		const chunks = chunkSections([section], 'note.md');
+		const session = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+
+		const result = buildInlineDocument(session.document(), new Map([['note.md', md]]));
+		expect(result.status).toBe('ready');
+		if (result.status !== 'ready') return;
+
+		const blocks = result.sections[0]?.blocks ?? [];
+		expect(blocks.map((b) => b.kind)).toEqual(['heading', 'paragraph', 'code', 'fallback', 'paragraph']);
+
+		const fallback = blocks[3];
+		if (fallback?.kind !== 'fallback') throw new Error('Expected fallback piece block');
+		expect(fallback.pieceId).toBe('unmapped-piece-2');
+		expect(fallback.extractionOrder).toBe(2);
+		expect(fallback.reducedFidelity).toBe(true);
+		expect('sourceStart' in fallback).toBe(false);
+		expect(fallback.segments.flatMap((s) => s.slices).filter((s) => !s.synthetic).map((s) => s.text).join('')).toBe('Fallback one. Fallback two.');
+		expect(fallback.segments.flatMap((s) => s.slices).every((s) => s.sourceStart === undefined && s.pieceId === 'unmapped-piece-2')).toBe(true);
+
+		expect(fallback.markers).toHaveLength(2);
+		expect(fallback.markers[0]).toMatchObject({
+			kind: 'piece',
+			pieceId: 'unmapped-piece-2',
+			localStart: 0,
+			localEnd: 'Fallback one.'.length,
+			text: 'Fallback one.',
+		});
+		expect(fallback.markers[1]).toMatchObject({
+			kind: 'piece',
+			pieceId: 'unmapped-piece-2',
+			localStart: 'Fallback one. '.length,
+			localEnd: 'Fallback one. Fallback two.'.length,
+			text: 'Fallback two.',
+		});
+		expect('sourceStart' in (fallback.markers[0] ?? {})).toBe(false);
+
+		// Appears once (no duplication).
+		const allMarkerTexts = result.markers.map((m) => m.text);
+		expect(allMarkerTexts.filter((t) => t === 'Fallback one.')).toHaveLength(1);
+	});
+
+	it('keeps exact and comments code inside their original code blocks with literal whitespace and tab conversion', () => {
+		const md = [
+			'Intro.',
+			'',
+			'```py',
+			'def f():',
+			'',
+			'\treturn   1',
+			'```',
+			'',
+			'```js',
+			'// hello comment',
+			'const x = 1;',
+			'```',
+		].join('\n');
+
+		// Exact code mode with literal line layout.
+		const exactChunks = chunkSections(extractSections(md, opts({ codeBlocks: 'exact' })), 'code.md');
+		const exactDocChunks: LineDocumentChunk[] = exactChunks.map((chunk, chunkIndex) => {
+			const codePiece = chunk.pieces.find((p) => p.sourceBlock?.codeMode === 'exact');
+			const lines = codePiece && chunk.pieces.length === 1
+				? layoutLiteralLines(chunk.text).map((l, lineIndex) => ({
+					id: `${chunkIndex}:${lineIndex}`,
+					chunkIndex,
+					lineIndex,
+					text: l.text,
+					status: 'pending' as const,
+					typed: '',
+					cursor: 0,
+					charStates: evaluateLine(l.text, '', DEFAULT_MATCH_OPTIONS),
+				}))
+				: createLineSession([chunk], {
+					preset: { kind: 'none' },
+					layout: { kind: 'words' },
+					match: DEFAULT_MATCH_OPTIONS,
+					thresholds: DEFAULT_THRESHOLDS,
+					dayStartsAt: DEFAULT_DAY_STARTS_AT,
+					source: 'note',
+					level: 1,
+				}, makeDeps()).document()[0]!.lines;
+			return { chunk, chunkIndex, lines };
+		});
+		// Build a clean exact-code-only LineDocumentChunk test for the py block.
+		const pyMd = '```py\ndef f():\n\n\treturn   1\n```';
+		const pyChunk = chunkSections(extractSections(pyMd, opts({ codeBlocks: 'exact' })), 'py.md')[0]!;
+		const pyLiteral = layoutLiteralLines(pyChunk.text);
+		const pyDoc = buildInlineDocument([{
+			chunk: pyChunk,
+			chunkIndex: 0,
+			lines: pyLiteral.map((l, lineIndex) => ({
+				id: `0:${lineIndex}`,
+				chunkIndex: 0,
+				lineIndex,
+				text: l.text,
+				status: lineIndex === 0 ? 'active' : 'pending',
+				typed: '',
+				cursor: 0,
+				charStates: evaluateLine(l.text, '', DEFAULT_MATCH_OPTIONS),
+			})),
+		}], new Map([['py.md', pyMd]]));
+		expect(pyDoc.status).toBe('ready');
+		if (pyDoc.status !== 'ready') return;
+		const pyBlock = pyDoc.sections[0]?.blocks[0];
+		expect(pyBlock?.kind).toBe('code');
+		if (pyBlock?.kind !== 'code') return;
+		expect(pyBlock.codeMode).toBe('exact');
+		expect(pyBlock.language).toBe('py');
+		expect(pyBlock.segments?.map((s) => s.slices.map((x) => x.text).join(''))).toEqual([
+			'def f():',
+			'',
+			'    return   1',
+		]);
+		expect(pyBlock.literalLines?.map((l) => l.isEmpty)).toEqual([false, true, false]);
+		expect(exactDocChunks.length).toBeGreaterThanOrEqual(1);
+
+		// Comments mode keeps the code container and exposes only eligible comment text.
+		const commentsSession = makeSession(md, 'c.md', { codeBlocks: 'comments' });
+		const commentsDoc = buildInlineDocument(commentsSession.document(), new Map([['c.md', md]]));
+		expect(commentsDoc.status).toBe('ready');
+		if (commentsDoc.status !== 'ready') return;
+		const blocks = commentsDoc.sections[0]?.blocks ?? [];
+		expect(blocks.map((b) => b.kind)).toEqual(['paragraph', 'code', 'code']);
+		const pyReadonly = blocks[1];
+		const jsComments = blocks[2];
+		if (pyReadonly?.kind !== 'code' || jsComments?.kind !== 'code') throw new Error('Expected code blocks');
+		expect(pyReadonly.segments ?? []).toHaveLength(0);
+		expect(jsComments.codeMode).toBe('comments');
+		expect(jsComments.segments?.flatMap((s) => s.slices).map((s) => s.text).join('')).toBe('hello comment');
+	});
+
+	it('keeps quotes, callouts, tables, and block math in their semantic containers when eligible', () => {
+		const md = [
+			'> Quote line.',
+			'',
+			'> [!info] Callout',
+			'> Callout line.',
+			'',
+			'| A | B |',
+			'| --- | --- |',
+			'| 1 | 2 |',
+			'',
+			'$$x^2$$',
+		].join('\n');
+		const session = makeSession(md, 'blocks.md', { quotes: true, callouts: true, tables: true, math: true });
+		const doc = buildInlineDocument(session.document(), new Map([['blocks.md', md]]));
+		expect(doc.status).toBe('ready');
+		if (doc.status !== 'ready') return;
+
+		const blocks = doc.sections[0]?.blocks ?? [];
+		expect(blocks.map((b) => b.kind)).toEqual(['quote', 'callout', 'table', 'math']);
+		for (const block of blocks) {
+			if (block.kind === 'fallback' || block.kind === 'heading' || block.kind === 'paragraph') {
+				throw new Error('Expected semantic container block');
+			}
+			expect((block.segments ?? []).length).toBeGreaterThan(0);
+			expect((block.markers ?? []).length).toBeGreaterThan(0);
+			if (block.kind !== 'math') {
+				expect(block.reducedFidelity).toBe(true);
+			}
+		}
+	});
+
+	it('keeps identical fallback pieces independently addressable across reflow and handles legacy chunks without duplication', () => {
+		const section: ExtractedSection = {
+			headingPath: [],
+			heading: null,
+			paragraphs: ['Same line. Second line.', 'Same line. Second line.'],
+			pieces: [
+				{
+					pieceId: 'fb-0',
+					extractionOrder: 0,
+					text: 'Same line. Second line.',
+					provenance: { status: 'failed', spans: [], failure: 'no block' },
+				},
+				{
+					pieceId: 'fb-1',
+					extractionOrder: 1,
+					text: 'Same line. Second line.',
+					provenance: { status: 'failed', spans: [], failure: 'no block' },
+				},
+			],
+		};
+		const chunks = chunkSections([section], 'fb.md');
+		const session = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const narrow = buildInlineDocument(session.document(), new Map([['fb.md', '']]));
+		expect(narrow.status).toBe('ready');
+		if (narrow.status !== 'ready') return;
+		expect(narrow.markers).toHaveLength(4);
+		expect(new Set(narrow.markers.map((m) => m.id)).size).toBe(4);
+
+		session.setLineLayout({ kind: 'width', maxCells: 10 });
+		const refit = buildInlineDocument(session.document(), new Map([['fb.md', '']]));
+		expect(refit.status).toBe('ready');
+		if (refit.status !== 'ready') return;
+		expect(refit.markers.map((m) => m.id)).toEqual(narrow.markers.map((m) => m.id));
+
+		// Legacy chunk without pieces or provenance renders once without duplicating source blocks.
+		const legacyMd = 'Plain legacy text.';
+		const legacySession = createLineSession(
+			[{
+				id: 'legacy-0',
+				notePath: 'legacy.md',
+				headingPath: [],
+				text: legacyMd,
+				wordCount: 3,
+				keyTerms: [],
+				contentHash: 'h',
+				index: 0,
+			}],
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const legacyDoc = buildInlineDocument(legacySession.document(), new Map([['legacy.md', legacyMd]]));
+		expect(legacyDoc.status).toBe('ready');
+		if (legacyDoc.status !== 'ready') return;
+		expect(legacyDoc.sections[0]?.blocks).toHaveLength(1);
+		expect(legacyDoc.sections[0]?.blocks[0]?.kind).toBe('fallback');
 	});
 
 	it('handles duplicate headings and paragraphs at distinct source positions', () => {
@@ -228,9 +643,16 @@ describe('buildInlineDocument', () => {
 		if (result.status !== 'ready') return;
 		const blocks = result.sections[0]?.blocks ?? [];
 		expect(blocks).toHaveLength(4);
-		expect(blocks.every((b) => (b as { segments: unknown[] }).segments.length > 0)).toBe(true);
-		expect(blocks[0]?.sourceStart).not.toBe(blocks[2]?.sourceStart);
-		expect(blocks[1]?.sourceStart).not.toBe(blocks[3]?.sourceStart);
+		expect(blocks.every((b) => b.kind !== 'fallback' && (b as { segments: unknown[] }).segments.length > 0)).toBe(true);
+		const b0 = blocks[0];
+		const b1 = blocks[1];
+		const b2 = blocks[2];
+		const b3 = blocks[3];
+		if (!b0 || b0.kind === 'fallback' || !b1 || b1.kind === 'fallback' || !b2 || b2.kind === 'fallback' || !b3 || b3.kind === 'fallback') {
+			throw new Error('Expected source blocks');
+		}
+		expect(b0.sourceStart).not.toBe(b2.sourceStart);
+		expect(b1.sourceStart).not.toBe(b3.sourceStart);
 
 		expect(result.anchors.map((a) => a.text)).toEqual(['Repeat', 'Same sentence.', 'Repeat', 'Same sentence.']);
 		expect(new Set(result.anchors.map((a) => a.id)).size).toBe(4);
