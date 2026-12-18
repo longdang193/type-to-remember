@@ -191,7 +191,7 @@ describe('inline document controls', () => {
 		checked.mockClear();
 		const start = performance.now();
 		for (let index = 0; index < 100; index++) stage.typed(index % 2 === 0 ? 'Se' : 'Sen');
-		if (process.env.TTR_MEASURE) console.info('marker benchmark:', checked.mock.calls.length, (performance.now() - start).toFixed(2), 'ms');
+		if (process.env.TTR_MEASURE) process.stdout.write(`marker benchmark: ${checked.mock.calls.length} ${(performance.now() - start).toFixed(2)} ms\n`);
 		expect(checked.mock.calls.length).toBeLessThanOrEqual(300);
 	});
 
