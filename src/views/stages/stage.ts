@@ -31,6 +31,9 @@ export interface StageHost {
 	onActivateSentence?(anchor: InlineDocumentAnchor): void;
 	/** Accepted document progress is authoritative for completed marker state. */
 	isSentenceComplete?(anchor: InlineDocumentAnchor): boolean;
+	canCorrectSentence?(anchor: InlineDocumentAnchor): boolean;
+	inCorrectionReview?(): boolean;
+	correctionCaret?(): { lineId: string; charIndex: number } | null;
 	/** Speed of the race's pace marker, in words per minute. */
 	pace(): number;
 	/** Called at the end of every full draw: the pause overlay and the options bar follow the session. */

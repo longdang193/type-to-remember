@@ -1596,3 +1596,31 @@ describe('automatic progression across synthetic structural joins', () => {
 		expect(focusedSession.toSummary()?.accuracy).toBe(1);
 	});
 });
+
+describe('in-place corrections', () => {
+	it('corrects a locked line without changing the next input or subtracting the original error', () => {
+		const { session } = setup([makeChunk('Alpha bravo.'), makeChunk('Charlie delta.', 1)], {
+			match: { stopOnError: false, punctuationStrict: true },
+		});
+		typeChars(session, 'Alpxa bravo.');
+		typeChars(session, 'Cha');
+		const before = session.snapshot();
+		expect(session.correctCharacter(0, 0, 3, 'h')).toBe(true);
+		expect(session.document()[0]?.lines[0]?.typed).toBe('Alpha bravo.');
+		expect(session.document()[0]?.lines[0]?.charStates[3]).toBe('correct');
+		expect(session.snapshot().inputValue).toBe('Cha');
+		expect(session.snapshot().chunksDone).toBe(before.chunksDone);
+		expect(session.toSummary()?.chunks[0]?.errors).toBe(1);
+		expect(session.toSummary()?.chunks[0]?.accuracy).toBeCloseTo(12 / 13);
+	});
+
+	it('will not correct optional auto-consumption, untouched characters or a sealed result', () => {
+		const { session } = setup([makeChunk('Café, great.')], { match: { stopOnError: false } });
+		typeChars(session, 'Cafx great.');
+		expect(session.correctCharacter(0, 0, 4, ',')).toBe(false);
+		const summary = session.toSummary();
+		session.finish();
+		expect(session.correctCharacter(0, 0, 3, 'é')).toBe(false);
+		expect(session.toSummary()).toEqual(summary);
+	});
+});

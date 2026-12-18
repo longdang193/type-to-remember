@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Inline practice
+- In Inline Copy with Stop on error off, a finished sentence with mistakes can be reopened at its first error. Corrections keep the rest of the text and the original keystroke history. Untimed sessions with mistakes offer correction before saving results.
 - Exact-code sentence markers now jump to the beginning of required indentation. Tab and Shift+Tab choose the nearest available chunk in the requested direction when sentence mapping is unavailable.
 - Typing checks only the markers affected by the edited line. Navigation and checkpointing reuse the current source layout and stay in the same practice session.
 

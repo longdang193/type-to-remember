@@ -1315,6 +1315,7 @@ describe('Source-aware Inline Copy document and review', () => {
 		input.dispatch('input');
 
 		expect(getActiveSession(view).snapshot().phase).toBe('finished');
+		findButton(root, 'Finish session')!.click();
 		const toggle = findButton(root, 'Review document')!;
 		expect(toggle).toBeDefined();
 		toggle.click();
@@ -2036,10 +2037,7 @@ describe('focused sentence attempts', () => {
 		expect(ranges).toContainEqual(expect.objectContaining({ typed: 'S', completed: false }));
 	});
 
-	it.each([
-		{ stopOnError: true, completed: false },
-		{ stopOnError: false, completed: true },
-	])('checks each expected character before completing a focused sentence (stopOnError=$stopOnError)', async ({ stopOnError, completed }) => {
+	it.each([true, false])('distinguishes unfinished and correctable markers (Stop on error: %s)', async (stopOnError) => {
 		const { root } = await setupView({
 			markdown: 'First sentence. Second sentence. Third sentence.',
 			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, stopOnError },
@@ -2049,7 +2047,9 @@ describe('focused sentence attempts', () => {
 		input.value = 'Xecond sentence.';
 		input.dispatch('input');
 
-		expect(root.querySelectorAll('.ttr-sentence-btn')[1]?.disabled).toBe(completed);
+		const marker = root.querySelectorAll('.ttr-sentence-btn')[1]!;
+		expect(marker.disabled).toBe(false);
+		expect(marker.classList.contains('ttr-sentence-correctable')).toBe(!stopOnError);
 		expect(root.querySelector('.ttr-results')).toBeNull();
 	});
 
@@ -2296,19 +2296,37 @@ describe('focused sentence attempts', () => {
 		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. '.length);
 	});
 
-	it.each([
-		{ stopOnError: false, disabled: true },
-		{ stopOnError: true, disabled: false },
-	])('uses accepted progress for marker completion with stopOnError=$stopOnError', async ({ stopOnError, disabled }) => {
-		const { root } = await setupView({
-			markdown: 'First sentence. Second sentence.',
-			settings: { inputPosition: 'inline', level: 1, stopOnError },
+	it('corrects a finished heading in place and returns to the next sentence', async () => {
+		const { view, root } = await setupView({
+			markdown: '# TCP\n\nIt establishes a connection. Another sentence follows.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1, typeHeadings: true, stopOnError: false },
 		});
 		const input = root.querySelector('input')!;
-		input.value = 'Xirst sentence.';
-		input.dispatch('input');
-		const first = root.querySelectorAll('.ttr-sentence-btn')[0] as FakeButtonElement;
-		expect(first.disabled).toBe(disabled);
+		typeInView(input, 'TCX');
+		typeInView(input, 'It');
+		const originalPosition = getActiveCanonicalPosition(view);
+		const session = getActiveSession(view);
+		expect(input.value).toBe('It');
+		const marker = root.querySelector('.ttr-doc-h1')!.querySelector('.ttr-sentence-btn')!;
+		expect(marker.getAttribute('aria-label')).toBe('Correct errors: TCP');
+		const before = session.snapshot();
+		marker.click();
+		expect(root.querySelector('.ttr-inline-caret-before')?.textContent).toBe('P');
+		expect(input.value).toBe('');
+		input.dispatch('keydown', { key: 'Escape' });
+		expect(input.value).toBe('It');
+		marker.click();
+		typeInView(input, 'Q');
+		expect(root.querySelector('.ttr-inline-caret-before')?.textContent).toBe('P');
+		typeInView(input, 'P');
+		expect(root.querySelector('input')).toBe(input);
+		expect(input.value).toBe('It');
+		expect(getActiveCanonicalPosition(view)).toEqual(originalPosition);
+		expect(root.querySelector('.ttr-doc-h1')!.querySelectorAll('.ttr-wrong')).toHaveLength(0);
+		expect(marker.disabled).toBe(true);
+		expect(session.snapshot().accuracy).toBeLessThan(1);
+		expect(session.snapshot().chunksDone).toBe(before.chunksDone);
+		expect(root.querySelector('.ttr-results')).toBeNull();
 	});
 
 	it('wraps input and timer completion to the earliest unfinished sentence before showing results', async () => {
@@ -2846,10 +2864,48 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		await flushMicrotasks();
 
 		expect(resumedSession.snapshot().phase).toBe('finished');
+		findButton(reopened.root, 'Finish session')!.click();
+		await flushMicrotasks();
 		const sessions = await h.log.loadMonth('2026-10');
 		expect(sessions).toHaveLength(1);
 		expect(sessions[0]?.sessionId).toBe(attemptId);
 		expect(sessions[0]?.weakWords).toEqual([{ word: 'alpha', errors: 1 }]);
+		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
+		await reopened.view.onClose();
+	});
+
+	it('keeps mistakes in the final sentence correctable across close and resume, then freezes the saved result', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': 'Alpha bravo.' },
+			settings: { stopOnError: false, punctuationStrict: true },
+		});
+		const input = h.root.querySelector('input')!;
+		typeInView(input, 'Alpxa bravx.');
+		expect(getActiveSession(h.view).snapshot().phase).toBe('finished');
+		expect(h.root.querySelector('.ttr-results')).toBeNull();
+		expect(await h.log.loadMonth('2026-10')).toHaveLength(0);
+		findButton(h.root, 'Correct next error')!.click();
+		expect(h.root.querySelector('.ttr-inline-caret-before')?.textContent).toBe('h');
+		typeInView(input, 'h');
+		expect(h.root.querySelector('.ttr-inline-caret-before')?.textContent).toBe('o');
+		await h.view.onClose();
+
+		const saved = JSON.parse(h.adapter.files.get(cpFilePath('note.md')) ?? 'null') as AttemptCheckpoint;
+		expect(saved.documentProgress?.ranges).toContainEqual(expect.objectContaining({ typed: 'Alpha bravx.', completed: true }));
+		expect(saved.counters.incorrectKeystrokes).toBe(2);
+
+		const reopened = await h.openView();
+		expect(reopened.root.querySelector('.ttr-results')).toBeNull();
+		findButton(reopened.root, 'Correct next error')!.click();
+		expect(reopened.root.querySelector('.ttr-inline-caret-before')?.textContent).toBe('o');
+		const resumed = getActiveSession(reopened.view);
+		typeInView(reopened.root.querySelector('input')!, 'o');
+		expect(findButton(reopened.root, 'Correct next error')?.disabled).toBe(true);
+		expect(resumed.snapshot().accuracy).toBeCloseTo(12 / 14);
+		findButton(reopened.root, 'Finish session')!.click();
+		await flushMicrotasks();
+		expect((await h.log.loadMonth('2026-10'))[0]?.chunks[0]?.errors).toBe(2);
+		expect(reopened.root.querySelector('input')).toBeNull();
 		expect(h.adapter.files.has(cpFilePath('note.md'))).toBe(false);
 		await reopened.view.onClose();
 	});
