@@ -551,6 +551,15 @@ stale activations SHALL be rejected.
   remaining characters stay pending
 - **AND** returning to the first sentence restores the partial input
 
+#### Scenario: Resume an unfinished sentence that wraps across typing lines
+
+- **GIVEN** a sentence in a paragraph or list item has a fully typed first
+  typing line and partial input on its continuation
+- **WHEN** the learner navigates away and then returns using the sentence
+  marker or keyboard navigation
+- **THEN** the caret resumes after the retained input on the continuation
+- **AND** the learner can type the rest without retyping the earlier line
+
 #### Scenario: Ignore stale range completion beyond typed coverage
 
 - **GIVEN** a retained range has a completed flag but its typed and

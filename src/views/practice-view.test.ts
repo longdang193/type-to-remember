@@ -2657,6 +2657,34 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		await reopened.view.onClose();
 	});
 
+	it.each(['marker', 'Shift+Tab'])('resumes a wrapped list item at its unfinished continuation via %s', async (navigation) => {
+		const item = 'Ordered delivery through sequence numbers continues across several typing lines before it finally ends';
+		const { view, root } = await setupView({
+			markdown: `- First item\n- ${item}\n- Last item`,
+			settings: { includeLists: true, inputPosition: 'inline', lineLayout: 'words' },
+		});
+		const input = root.querySelector('input')!;
+		const marker = (index: number) => root.querySelectorAll('.ttr-sentence-btn')[index]!;
+		const secondStart = 'First item '.length;
+		marker(1).click();
+		const lineEnd = getActiveSession(view).snapshot().lines[0]!.length;
+		expect(lineEnd).toBeGreaterThan(secondStart);
+		expect(lineEnd).toBeLessThan(secondStart + item.length);
+		typeInView(input, item.slice(0, lineEnd - secondStart));
+		typeInView(input, item.slice(lineEnd - secondStart, lineEnd - secondStart + 3));
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(lineEnd + 3);
+		marker(2).click();
+		if (navigation === 'marker') marker(1).click();
+		else input.dispatch('keydown', { key: 'Tab', shiftKey: true });
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(lineEnd + 3);
+		expect(input.value).toBe(item.slice(lineEnd - secondStart, lineEnd - secondStart + 3));
+		expect(root.querySelector('.ttr-inline-caret-before')?.textContent).toBe(item[lineEnd - secondStart + 3]);
+		typeInView(input, item.slice(lineEnd - secondStart + 3));
+		expect(marker(1).disabled).toBe(true);
+		expect(marker(0).disabled).toBe(false);
+		expect(getActiveSession(view).snapshot().chunksDone).toBe(0);
+	});
+
 	it('does not turn a sequential Order prefix into a completed list item on a marker jump', async () => {
 		const h = await setupCheckpointHarness({
 			markdownByPath: { 'note.md': '- Reliable delivery through acknowledgements\n- Ordered delivery through sequence numbers\n- Congestion control to protect the network' },
