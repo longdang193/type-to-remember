@@ -167,6 +167,34 @@ describe('inline document controls', () => {
 		expect(sentenceButtonLabel('It uses a three-way handshake.')).toBe('Go to sentence: It uses a three-way handshake.');
 	});
 
+	it('keeps marker checks local during an edit on a 200-sentence note', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+		const md = Array.from({ length: 200 }, (_, index) => `Sentence number ${index} is distinct.`).join(' ');
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const session = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note', level: 1,
+		}, makeDeps());
+		const checked = vi.fn(() => false);
+		const root = new TestElement('div', doc);
+		const stage = new LineStage({
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => session, level: () => 1, matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null, renderChunkOrigin: () => {}, pace: () => 40, afterRender: () => {},
+			sourceMarkdown: () => md, isSentenceComplete: checked,
+		});
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+		stage.typed('S'); // Start timing and stabilize the typing phase.
+		expect(root.querySelectorAll('.ttr-sentence-btn')).toHaveLength(200);
+		checked.mockClear();
+		const start = performance.now();
+		for (let index = 0; index < 100; index++) stage.typed(index % 2 === 0 ? 'Se' : 'Sen');
+		if (process.env.TTR_MEASURE) process.stdout.write(`marker benchmark: ${checked.mock.calls.length} ${(performance.now() - start).toFixed(2)} ms\n`);
+		expect(checked.mock.calls.length).toBeLessThanOrEqual(300);
+	});
+
 	it('refreshes reused sentence markers when completion changes without changing character spans', () => {
 		const doc = { activeElement: null as TestElement | null };
 		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });

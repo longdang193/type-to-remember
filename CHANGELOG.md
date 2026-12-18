@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Inline practice
+- Exact-code sentence markers now jump to the beginning of required indentation. Tab and Shift+Tab choose the nearest available chunk in the requested direction when sentence mapping is unavailable.
+- Typing checks only the markers affected by the edited line. Navigation and checkpointing reuse the current source layout and stay in the same practice session.
+
 ### Room at the bottom of the home page (owner report)
 - The last card (Weak keys) ran to the edge of the pane, under Obsidian's status bar, and could not be scrolled clear. The home page column is now as tall as its content, with extra padding below it, so the end of the page scrolls into view on every tab. Measured in the real app: about 20 px between the last card and the status bar at the end of the scroll.
 

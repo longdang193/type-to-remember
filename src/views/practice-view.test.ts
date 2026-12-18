@@ -1434,7 +1434,8 @@ describe('Source-aware Inline sentence practice markers', () => {
 		stage.scheduleRelayout();
 		expect(getActiveSession(view).snapshot().lines.length).toBeGreaterThan(1);
 
-		const originalText = getActiveSession(view).snapshot().chunk?.text ?? '';
+		const originalSession = getActiveSession(view);
+		const originalText = originalSession.snapshot().chunk?.text ?? '';
 		const expectedOffset = originalText.indexOf(targetSentence);
 		const targetButton = root.querySelectorAll('.ttr-sentence-btn')
 			.find((button) => button.getAttribute('aria-label') === `Go to sentence: ${targetSentence}`);
@@ -1457,9 +1458,8 @@ describe('Source-aware Inline sentence practice markers', () => {
 		projectionProbe.clientWidthValue = 1300;
 		projectionStage.scheduleRelayout();
 
-		const focused = (view as unknown as { focusedAttempt: { content: { startOffset: number } } }).focusedAttempt;
 		const position = (view as unknown as { activeCanonicalPosition(): { chunkIndex: number; offset: number } | null }).activeCanonicalPosition();
-		expect(focused.content.startOffset).toBe(0);
+		expect(getActiveSession(view)).toBe(originalSession);
 		expect(position?.offset).toBe(expectedOffset);
 		const activeSentenceChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
 		expect(activeSentenceChars.map((char) => char.textContent).join('')).toBe(targetSentence);
@@ -1876,6 +1876,17 @@ describe('Exact-code keyboard controls', () => {
 		expect(state.isAnchorComplete(session, marker)).toBe(false);
 	});
 
+	it('activates the first required indentation column when clicking an exact-code marker', async () => {
+		const { view, root } = await setupView({
+			markdown: 'Prose first.\n\n```ts\n    let x = 1;\n```',
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: true, codeBlockMode: 'exact' },
+		});
+		const codeMarker = root.querySelectorAll('.ttr-sentence-btn').at(-1)!;
+		codeMarker.click();
+		expect(getActiveSession(view).snapshot().chunk?.text).toContain('    let x = 1;');
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('Prose first.\n'.length);
+	});
+
 	it('uses Tab for sentence navigation and exposes an explicit chunk restart control', async () => {
 		const markdown = '```ts\n    let x = 1;\n```';
 		const { view, root } = await setupView({
@@ -2222,6 +2233,25 @@ describe('focused sentence attempts', () => {
 		expect(root.querySelectorAll('.ttr-sentence-btn').map((button) => button.dataset.sentenceAnchorId)).toContain(firstId);
 		const surface = (view as unknown as { documentSurface(): Array<{ lines: Array<{ charStates: string[] }> }> }).documentSurface();
 		expect(surface[0]?.lines.flatMap((line) => line.charStates).slice(0, 15).every((state) => state === 'correct')).toBe(true);
+	});
+
+	it('finds the nearest unfinished fallback chunk in the requested direction', async () => {
+		const { view } = await setupView({
+			markdown: ['First', 'Second', 'Third'].map((name) => `# ${name}\n\n${`${name} body sentence has enough words. `.repeat(6)}`).join('\n\n'),
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		const session = getActiveSession(view);
+		expect(session.document()).toHaveLength(3);
+		const nav = view as unknown as {
+			inlineDocument: () => { status: 'fallback'; reason: string };
+			navigateSentence: (direction: -1 | 1) => void;
+		};
+		vi.spyOn(nav, 'inlineDocument').mockReturnValue({ status: 'fallback', reason: 'mapping unavailable' });
+		expect(session.activatePosition(2, 0)).toBe(true);
+		nav.navigateSentence(-1);
+		expect(session.snapshot().chunkIndex).toBe(1);
+		nav.navigateSentence(1);
+		expect(session.snapshot().chunkIndex).toBe(2);
 	});
 
 	it('advances to later unfinished sentences before wrapping to an earlier gap', async () => {
@@ -2597,6 +2627,51 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		);
 		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
 		await reopened.view.onClose();
+	});
+
+	it.each([true, false])('keeps Order incomplete after navigation and reload (Stop on error: %s)', async (stopOnError) => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': '- Reliable delivery through acknowledgements\n- Ordered delivery through sequence numbers\n- Congestion control to protect the network' },
+			settings: { includeLists: true, inputPosition: 'inline', lineLayout: 'words', stopOnError },
+		});
+		const buttons = () => h.root.querySelectorAll('.ttr-sentence-btn');
+		expect(buttons()).toHaveLength(3);
+		buttons()[1]!.click();
+		const input = h.root.querySelector('input')!;
+		input.value = 'Order';
+		input.dispatch('input');
+		input.dispatch('keydown', { key: 'Tab' });
+		expect(getActiveCanonicalPosition(h.view)?.offset).toBeGreaterThan('Reliable delivery through acknowledgements Ordered delivery through sequence numbers'.length);
+		expect(buttons()[1]!.disabled).toBe(false);
+		const item = h.root.querySelectorAll('li')[1]!;
+		expect(item.querySelectorAll('.ttr-inline-done')).toHaveLength(0);
+		expect(item.querySelectorAll('.ttr-char').slice(0, 7).map((el) => el.classList.contains('ttr-correct')))
+			.toEqual([true, true, true, true, true, false, false]);
+		buttons()[1]!.click();
+		expect(h.root.querySelector('input')?.value).toBe('Order');
+		await h.view.onClose();
+
+		const reopened = await h.openView();
+		expect(reopened.root.querySelectorAll('.ttr-sentence-btn')[1]!.disabled).toBe(false);
+		expect(reopened.root.querySelector('input')?.value).toBe('Order');
+		await reopened.view.onClose();
+	});
+
+	it('does not turn a sequential Order prefix into a completed list item on a marker jump', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': '- Reliable delivery through acknowledgements\n- Ordered delivery through sequence numbers\n- Congestion control to protect the network' },
+			settings: { includeLists: true, inputPosition: 'inline', lineLayout: 'words' },
+		});
+		const input = h.root.querySelector('input')!;
+		input.value = 'Reliable delivery through acknowledgements Order';
+		input.dispatch('input');
+		h.root.querySelectorAll('.ttr-sentence-btn')[2]!.click();
+		const item = h.root.querySelectorAll('li')[1]!;
+		expect(item.querySelector('.ttr-sentence-btn')!.disabled).toBe(false);
+		expect(item.querySelectorAll('.ttr-inline-done')).toHaveLength(0);
+		item.querySelector('.ttr-sentence-btn')!.click();
+		expect(h.root.querySelector('input')?.value).toBe('Order');
+		await h.view.onClose();
 	});
 
 	it('captures a sequential partial across navigation, deletion, and checkpoint resume', async () => {

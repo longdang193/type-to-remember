@@ -165,7 +165,6 @@ export class LineStage implements Stage {
 		} else {
 			this.updateInlineInput(session, nextSnap);
 		}
-		this.refreshSentenceMarkers();
 		return true;
 	}
 
@@ -185,13 +184,32 @@ export class LineStage implements Stage {
 		this.followInlineCaret = true;
 	}
 
-	refreshSentenceMarkers(): void {
-		const sourceDoc = this.sourceDoc;
-		if (sourceDoc?.status !== 'ready') return;
-		this.linesEl?.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
-			const anchor = sourceDoc.markers.find((item) => item.id === button.dataset.sentenceAnchorId);
-			if (anchor) button.disabled = this.isSentenceComplete(anchor);
-		});
+	private indexedDocument: InlineDocumentResult | null = null;
+	private readonly markersById = new Map<string, InlineDocumentAnchor>();
+	private readonly rangesByLine = new Map<string, Array<{ anchor: InlineDocumentAnchor; range: InlineDocumentAnchor['ranges'][number] }>>();
+	private readonly markerButtons = new Map<string, HTMLButtonElement>();
+
+	private indexSentenceMarkers(built: Extract<InlineDocumentResult, { status: 'ready' }>): void {
+		if (this.indexedDocument === built) return;
+		this.indexedDocument = built;
+		this.markersById.clear();
+		this.rangesByLine.clear();
+		for (const anchor of built.markers) {
+			this.markersById.set(anchor.id, anchor);
+			for (const range of anchor.ranges) {
+				const entries = this.rangesByLine.get(range.lineId) ?? [];
+				entries.push({ anchor, range });
+				this.rangesByLine.set(range.lineId, entries);
+			}
+		}
+	}
+
+	private refreshSentenceMarkers(lineId: string): void {
+		const anchors = new Set(this.rangesByLine.get(lineId)?.map(({ anchor }) => anchor));
+		for (const anchor of anchors) {
+			const button = this.markerButtons.get(anchor.id);
+			if (button) button.disabled = this.isSentenceComplete(anchor);
+		}
 	}
 
 	// ---- input -------------------------------------------------------------------------------
@@ -341,7 +359,6 @@ export class LineStage implements Stage {
 		} else {
 			this.updateInlineInput(session, snap);
 		}
-		this.refreshSentenceMarkers();
 	}
 
 	render(): void {
@@ -514,7 +531,13 @@ export class LineStage implements Stage {
 		}
 
 		this.clearActiveSentenceDecoration();
+		this.indexSentenceMarkers(built);
 		this.syncSourceDocument(host, built, chunks, this.sourceState, true);
+		this.markerButtons.clear();
+		host.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
+			const id = button.dataset.sentenceAnchorId;
+			if (id) this.markerButtons.set(id, button);
+		});
 		if (!this.input) {
 			this.input = host.createEl('input', {
 				cls: 'ttr-input ttr-inline-input',
@@ -626,6 +649,7 @@ export class LineStage implements Stage {
 				if (segDom) this.setInlineCaret(segDom, Math.max(0, cursorCodePoints - projectionSeg.charStart));
 				else this.clearInlineCaret();
 				this.updateActiveSentenceAt(active.id, cursorCodePoints);
+				this.refreshSentenceMarkers(active.id);
 				if (input.value !== segTyped) input.value = segTyped;
 				input.disabled = snap.phase === 'paused';
 				if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
@@ -727,7 +751,7 @@ export class LineStage implements Stage {
 
 	private clearActiveSentenceDecoration(): void {
 		if (this.activeSentenceId && this.sourceDoc?.status === 'ready') {
-			const previous = this.sourceDoc.markers.find((anchor) => anchor.id === this.activeSentenceId);
+			const previous = this.markersById.get(this.activeSentenceId);
 			if (previous) this.toggleSentenceDecoration(previous, false);
 		}
 		this.activeSentenceId = null;
@@ -735,9 +759,7 @@ export class LineStage implements Stage {
 
 	private updateActiveSentenceAt(lineId: string, charOffset: number): void {
 		if (this.sourceDoc?.status !== 'ready' || !this.sourceState) return;
-		const candidates = this.sourceDoc.markers.flatMap((anchor) => anchor.ranges
-			.filter((range) => range.lineId === lineId)
-			.map((range) => ({ anchor, range })));
+		const candidates = this.rangesByLine.get(lineId) ?? [];
 		const finalRangeEnd = Math.max(...candidates.map(({ range }) => range.lineCharEnd), -1);
 		const active = candidates.find(({ range }) => charOffset >= range.lineCharStart && charOffset < range.lineCharEnd)?.anchor
 			?? (charOffset === finalRangeEnd ? candidates.find(({ range }) => range.lineCharEnd === finalRangeEnd)?.anchor : null)
@@ -779,6 +801,7 @@ export class LineStage implements Stage {
 			if (!line || lineStart === undefined) continue;
 			const lineEnd = lineStart + line.text.length;
 			if (lineEnd <= activeStartOffset || lineStart >= updateEndOffset) continue;
+			this.refreshSentenceMarkers(line.id);
 			const segments = sourceDoc.segmentsByLineId.get(line.id) ?? [];
 			if (segments.length === 0) continue;
 			const sourceOffsets: number[] = [];
@@ -1315,7 +1338,7 @@ export class LineStage implements Stage {
 		dom.prompt.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
 			const id = button.dataset.sentenceAnchorId;
 			const anchor = id && this.sourceDoc?.status === 'ready'
-				? this.sourceDoc.markers.find((item) => item.id === id)
+				? this.markersById.get(id)
 				: undefined;
 			button.disabled = Boolean(anchor && this.isSentenceComplete(anchor));
 		});

@@ -517,3 +517,23 @@ Do not add another progress database, renderer-owned progress cache, revision
 history, transaction framework, or broad navigation engine. Fix the active
 session's ownership and control flow; keep the single-session navigation move
 incremental and retain local rendering fallback.
+
+### Scheduled verification against `b8c180e`
+
+- [x] Add an exact `Order` / `Ordered delivery through sequence numbers`
+  regression: Tab away, inspect markers and character feedback, return, then
+  close and reopen. The reported false completion did not reproduce on the
+  baseline in the focused list scenario; do not infer a historical cause
+  from that passing test.
+- [x] Fix exact-code marker jumps that trimmed required indentation, and
+  fallback keyboard navigation that chose an earlier chunk irrespective of
+  direction.
+- [x] Benchmark 100 stable-line edits in a 200-marker note in Vitest
+  (three paired runs): marker-completion checks fell from 20,000 to 200;
+  median harness time fell from 322.52 ms to 189.83 ms. These are test-harness
+  timings, not desktop input lag.
+- [x] Reuse source layout until the lines are recut, and remove obsolete
+  projection offsets and duplicate checkpoint construction from the
+  canonical-session path.
+- [ ] Repeat the partial-list-item, exact-code, close/reopen, and long-note
+  caret and marker checks in Windows Obsidian using a scratch vault.
