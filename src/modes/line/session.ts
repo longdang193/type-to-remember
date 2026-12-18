@@ -1183,10 +1183,15 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 
 		if (lineIsFullyTyped(r, r.lineIndex)) {
 			const fullTyped = typedLineFromRanges(r, r.lineIndex);
-			r.typed = Array.from(fullTyped);
 			const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, r.starts[r.lineIndex], line, fullTyped, config.match);
 			if (!config.match.stopOnError || nonSyntheticCorrect === nonSyntheticCount) {
-				lockLine(r, line, nonSyntheticCorrect, nonSyntheticCount);
+				if (r.presentation.slice(0, r.lineIndex).every((previous) => previous.status === 'completed')) {
+					r.typed = Array.from(fullTyped);
+					lockLine(r, line, nonSyntheticCorrect, nonSyntheticCount);
+				} else if (r.lineIndex + 1 < r.lines.length) {
+					// Out-of-order practice can continue without locking or crediting earlier gaps.
+					advanceSparseLine(r);
+				}
 			}
 		} else if (activeOffset > 0 && resultTyped.length >= expected.length && r.lineIndex + 1 < r.lines.length) {
 			// expected is already sliced at activeOffset; the typed length is measured against that suffix.

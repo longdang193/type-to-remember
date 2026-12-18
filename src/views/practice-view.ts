@@ -83,6 +83,13 @@ const MIN_LIVE_WPM_SECONDS = 2;
 
 const activeCheckpointOwners = new WeakMap<CheckpointStore, Map<string, PracticeView>>();
 
+interface AnchorBound {
+	chunkIndex: number;
+	lineIndex: number;
+	startOffset: number;
+	endOffset: number;
+}
+
 interface ActiveCheckpointSession {
 	store: CheckpointStore;
 	notePath: string;
@@ -1031,8 +1038,10 @@ export class PracticeView extends ItemView {
 		const main = isLineSession(current) ? current : null;
 		if (!main || this.resultsShown) return;
 		if (isLineSession(current) && !restoringCheckpointChoice) this.captureDocumentProgress(current);
-		if (this.isAnchorComplete(main, anchor)) return;
-		const target = this.anchorBounds(main, anchor)[0];
+		// Restore input from the first unfinished range, not from an already typed
+		// first line of a sentence that continues on another typing line.
+		const bounds = this.anchorBounds(main, anchor);
+		const target = bounds.find((bound) => !this.isAnchorBoundComplete(main, bound));
 		if (!target || !main.activatePosition(target.chunkIndex, target.startOffset)) return;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
 		this.documentProgress.activeSentenceId = anchor.id;
@@ -1401,8 +1410,8 @@ export class PracticeView extends ItemView {
 		this.documentProgress.ranges = ranges;
 	}
 
-	private anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): Array<{ chunkIndex: number; startOffset: number; endOffset: number }> {
-		const bounds: Array<{ chunkIndex: number; startOffset: number; endOffset: number }> = [];
+	private anchorBounds(main: LineSession, anchor: InlineDocumentAnchor): AnchorBound[] {
+		const bounds: AnchorBound[] = [];
 		const document = main.document();
 		for (const range of anchor.ranges) {
 			const docChunk = document[range.chunkIndex];
@@ -1417,78 +1426,63 @@ export class PracticeView extends ItemView {
 			const startOffset = lineStart + lineChars.slice(0, startChar).join('').length;
 			const endOffset = lineStart + Array.from(line.text).slice(0, range.lineCharEnd).join('').length;
 			if (endOffset <= startOffset) return [];
-			bounds.push({ chunkIndex: range.chunkIndex, startOffset, endOffset });
+			bounds.push({ chunkIndex: range.chunkIndex, lineIndex: range.lineIndex, startOffset, endOffset });
 		}
 		return bounds.length === anchor.ranges.length ? bounds : [];
 	}
 
 	private isAnchorComplete(main: LineSession, anchor: InlineDocumentAnchor): boolean {
 		const bounds = this.anchorBounds(main, anchor);
-		if (bounds.length === 0) return false;
-		const current = this.session;
-		const currentIsRelevant = isLineSession(current) && current === main;
-		const currentDocument = currentIsRelevant && isLineSession(current) ? current.document() : [];
-		return bounds.every(({ chunkIndex, startOffset, endOffset }) => {
-			const chunk = this.originalChunks[chunkIndex];
-			if (!chunk) return false;
-			const sourceSlice = chunk.text.slice(startOffset, endOffset);
-			const sourceChars = Array.from(sourceSlice);
-			for (let index = 0; index < sourceChars.length; index++) {
-				const sourceOffset = startOffset + utf16OffsetForCodePoints(sourceSlice, index);
-				const expected = sourceChars[index];
-				const item = currentDocument[chunkIndex];
-				const localOffset = sourceOffset;
-				const starts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
-				const lineIndex = starts?.findIndex((lineStart, candidateIndex) => {
-					const line = item?.lines[candidateIndex];
-					return line !== undefined && lineStart !== undefined &&
-						localOffset >= lineStart && localOffset < lineStart + line.text.length;
-				}) ?? -1;
-				const line = item?.lines[lineIndex];
-				const lineStart = starts?.[lineIndex];
-				const lineCharIndex = line && lineStart !== undefined
-					? Array.from(line.text.slice(0, localOffset - lineStart)).length
-					: -1;
-				const charOffset = lineStart !== undefined && line
-					? lineStart + utf16OffsetForCodePoints(line.text, lineCharIndex)
-					: -1;
-				const autoConsumed = charOffset >= 0 && (line?.autoConsumedOffsets ?? []).includes(charOffset);
-				const typedRanges = line?.typedRanges?.length
-					? line.typedRanges
-						: line?.typed ? [{ start: 0, end: Array.from(line.typed).length, text: line.typed }] : [];
-					const editedRange = typedRanges.find((range) =>
-						lineCharIndex >= range.start && lineCharIndex < Math.max(range.start + Array.from(range.text).length, range.end ?? 0));
-					const liveActual = editedRange
-						? Array.from(editedRange.text)[lineCharIndex - editedRange.start]
-					: undefined;
-					if (currentIsRelevant && line !== undefined && (line.status === 'completed' || editedRange !== undefined)) {
-					if (!autoConsumed && editedRange !== undefined && liveActual === undefined) return false;
-					const match = isExactCodeChunk(chunk)
-						? { ...this.matchOptions, punctuationStrict: true }
-						: this.matchOptions;
-					if (autoConsumed || !this.matchOptions.stopOnError ||
-						(editedRange !== undefined
-							? charsMatch(expected ?? '', liveActual ?? '', match)
-							: line.charStates[lineCharIndex] === 'correct')) continue;
-					return false;
-				}
-				const coveringRanges = (this.documentProgress?.ranges ?? []).filter((range) =>
-					range.chunkId === chunk.id && sourceOffset >= range.startOffset && sourceOffset < range.endOffset);
-				const persistedRange = coveringRanges.at(-1);
-				if (persistedRange) {
-					const rangeIndex = Array.from(chunk.text.slice(persistedRange.startOffset, sourceOffset)).length;
-					if (rangeIndex >= Array.from(persistedRange.typed).length) return false;
-						const match = isExactCodeChunk(chunk)
-							? { ...this.matchOptions, punctuationStrict: true }
-							: this.matchOptions;
-						if ((persistedRange.autoConsumedOffsets ?? []).includes(sourceOffset) || !this.matchOptions.stopOnError ||
-							charsMatch(expected ?? '', Array.from(persistedRange.typed)[rangeIndex] ?? '', match)) continue;
-					return false;
-				}
-				return false;
+		return bounds.length > 0 && bounds.every((bound) => this.isAnchorBoundComplete(main, bound));
+	}
+
+	private isAnchorBoundComplete(
+		main: LineSession,
+		{ chunkIndex, lineIndex, startOffset, endOffset }: AnchorBound,
+	): boolean {
+		const chunk = this.originalChunks[chunkIndex];
+		const item = main.document()[chunkIndex];
+		const line = item?.lines[lineIndex];
+		const lineStart = item ? lineStartOffsets(item.chunk.text, item.lines)?.[lineIndex] : undefined;
+		if (!chunk || !line || lineStart === undefined) return false;
+
+		const typedRanges = (line.typedRanges?.length
+			? line.typedRanges
+			: line.typed ? [{ start: 0, end: Array.from(line.typed).length, text: line.typed }] : [])
+			.map((range) => {
+				const chars = Array.from(range.text);
+				return { start: range.start, end: Math.max(range.start + chars.length, range.end ?? 0), chars };
+			});
+		const persistedRanges = (this.documentProgress?.ranges ?? [])
+			.filter((range) => range.chunkId === chunk.id && range.startOffset < endOffset && range.endOffset > startOffset)
+			.reverse()
+			.map((range) => ({
+				...range,
+				chars: Array.from(range.typed),
+				automatic: new Set(range.autoConsumedOffsets),
+			}));
+		const automatic = new Set(line.autoConsumedOffsets);
+		const match = isExactCodeChunk(chunk) ? { ...this.matchOptions, punctuationStrict: true } : this.matchOptions;
+		let sourceOffset = startOffset;
+		let lineCharIndex = Array.from(line.text.slice(0, startOffset - lineStart)).length;
+		for (const expected of chunk.text.slice(startOffset, endOffset)) {
+			const edited = typedRanges.find((range) => lineCharIndex >= range.start && lineCharIndex < range.end);
+			if (line.status === 'completed' || edited) {
+				const actual = edited?.chars[lineCharIndex - edited.start];
+				const autoConsumed = automatic.has(sourceOffset);
+				if (!autoConsumed && edited && actual === undefined) return false;
+				if (!autoConsumed && match.stopOnError &&
+					!(edited ? charsMatch(expected, actual ?? '', match) : line.charStates[lineCharIndex] === 'correct')) return false;
+			} else {
+				const stored = persistedRanges.find((range) => sourceOffset >= range.startOffset && sourceOffset < range.endOffset);
+				if (!stored) return false;
+				const actual = stored.chars[Array.from(chunk.text.slice(stored.startOffset, sourceOffset)).length];
+				if (actual === undefined || (match.stopOnError && !stored.automatic.has(sourceOffset) && !charsMatch(expected, actual, match))) return false;
 			}
-			return true;
-		});
+			sourceOffset += expected.length;
+			lineCharIndex++;
+		}
+		return true;
 	}
 
 	private inlineDocument(session: LineSession): ReturnType<typeof buildInlineDocument> {
