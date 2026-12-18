@@ -1876,6 +1876,17 @@ describe('Exact-code keyboard controls', () => {
 		expect(state.isAnchorComplete(session, marker)).toBe(false);
 	});
 
+	it('activates the first required indentation column when clicking an exact-code marker', async () => {
+		const { view, root } = await setupView({
+			markdown: 'Prose first.\n\n```ts\n    let x = 1;\n```',
+			settings: { inputPosition: 'inline', level: 1, includeCodeBlocks: true, codeBlockMode: 'exact' },
+		});
+		const codeMarker = root.querySelectorAll('.ttr-sentence-btn').at(-1)!;
+		codeMarker.click();
+		expect(getActiveSession(view).snapshot().chunk?.text).toContain('    let x = 1;');
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('Prose first.\n'.length);
+	});
+
 	it('uses Tab for sentence navigation and exposes an explicit chunk restart control', async () => {
 		const markdown = '```ts\n    let x = 1;\n```';
 		const { view, root } = await setupView({
@@ -2596,6 +2607,32 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 			(session.document()[activePosition?.chunkIndex ?? -1]?.chunk.text.indexOf('Charlie delta echo.') ?? -1) + 'Cha'.length,
 		);
 		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
+		await reopened.view.onClose();
+	});
+
+	it('keeps Order incomplete in Ordered after navigation and checkpoint reload', async () => {
+		const h = await setupCheckpointHarness({
+			markdownByPath: { 'note.md': '- Reliable delivery through acknowledgements\n- Ordered delivery through sequence numbers\n- Congestion control to protect the network' },
+			settings: { includeLists: true, inputPosition: 'inline', lineLayout: 'words' },
+		});
+		const buttons = () => h.root.querySelectorAll('.ttr-sentence-btn');
+		expect(buttons()).toHaveLength(3);
+		buttons()[1]!.click();
+		const input = h.root.querySelector('input')!;
+		input.value = 'Order';
+		input.dispatch('input');
+		input.dispatch('keydown', { key: 'Tab' });
+		expect(buttons()[1]!.disabled).toBe(false);
+		const item = h.root.querySelectorAll('li')[1]!;
+		expect(item.querySelectorAll('.ttr-char').slice(0, 7).map((el) => el.classList.contains('ttr-correct')))
+			.toEqual([true, true, true, true, true, false, false]);
+		buttons()[1]!.click();
+		expect(h.root.querySelector('input')?.value).toBe('Order');
+		await h.view.onClose();
+
+		const reopened = await h.openView();
+		expect(reopened.root.querySelectorAll('.ttr-sentence-btn')[1]!.disabled).toBe(false);
+		expect(reopened.root.querySelector('input')?.value).toBe('Order');
 		await reopened.view.onClose();
 	});
 

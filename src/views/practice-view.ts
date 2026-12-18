@@ -29,7 +29,7 @@ import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types'
 import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSessionDeps } from '../modes/line/session';
-import { focusedAttemptContent, lineStartOffsets, utf16OffsetForCodePoints } from '../modes/line/focused-attempt';
+import { lineStartOffsets, utf16OffsetForCodePoints } from '../modes/line/focused-attempt';
 import type { FocusedAttemptContent } from '../modes/line/focused-attempt';
 import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
@@ -1031,8 +1031,8 @@ export class PracticeView extends ItemView {
 		if (!main || this.resultsShown) return;
 		if (isLineSession(current) && !restoringCheckpointChoice) this.captureDocumentProgress(current);
 		if (this.isAnchorComplete(main, anchor)) return;
-		const target = focusedAttemptContent(this.originalChunks, main.document(), anchor);
-		if (!target || !main.activatePosition(target.firstChunkIndex, target.startOffset)) return;
+		const target = this.anchorBounds(main, anchor)[0];
+		if (!target || !main.activatePosition(target.chunkIndex, target.startOffset)) return;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
 		this.documentProgress.activeSentenceId = anchor.id;
 		const content: FocusedAttemptContent = {
@@ -1616,8 +1616,7 @@ export class PracticeView extends ItemView {
 			const index = activeIndex < 0 ? offset - 1 : (activeIndex + offset) % anchors.length;
 			const anchor = anchors[index];
 			if (!anchor) continue;
-			const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
-			if (content && !this.isAnchorComplete(main, anchor)) return anchor;
+			if (this.anchorBounds(main, anchor).length && !this.isAnchorComplete(main, anchor)) return anchor;
 		}
 		return this.firstPendingCanonicalAnchor(main);
 	}
