@@ -184,6 +184,13 @@ export class PracticeView extends ItemView {
 	private closed = false;
 
 	private bar: SessionBar | null = null;
+	private correctionAnchorId: string | null = null;
+	private correctionReview = false;
+	private correctionControls: HTMLElement | null = null;
+	private correctionHint: HTMLElement | null = null;
+	private nextErrorButton: HTMLButtonElement | null = null;
+	private finishReviewButton: HTMLButtonElement | null = null;
+
 	private body: HTMLElement | null = null;
 	private overlayEl: HTMLElement | null = null;
 	private timeEl: HTMLElement | null = null;
@@ -213,7 +220,10 @@ export class PracticeView extends ItemView {
 				new Notice(`Inline practice is using its local text view because source mapping is unavailable: ${reason}`);
 			}
 		},
-		onActivateSentence: (anchor) => this.startFocusedAttempt(anchor),
+		onActivateSentence: (anchor) => this.activateSentenceMarker(anchor),
+		canCorrectSentence: (anchor) => this.firstSentenceError(anchor) !== null,
+		correctionCaret: () => this.currentCorrection(),
+		inCorrectionReview: () => this.correctionReview,
 		isSentenceComplete: (anchor) => {
 			const main = isLineSession(this.session) ? this.session : null;
 			return main ? this.isAnchorComplete(main, anchor) : false;
@@ -348,7 +358,7 @@ export class PracticeView extends ItemView {
 	isActiveForWholeNote(notePath: string): boolean {
 		const target = this.wholeNoteTarget();
 		if (target !== notePath || !this.session) return false;
-		return this.session.snapshot().phase !== 'finished';
+		return this.correctionReview || this.session.snapshot().phase !== 'finished';
 	}
 
 	focusActive(): void {
@@ -591,10 +601,10 @@ export class PracticeView extends ItemView {
 			return;
 		}
 		const snap = session?.snapshot();
-		if (isLineSession(session) && !this.saved && snap && snap.phase !== 'finished') {
+		if (isLineSession(session) && !this.saved && snap && (snap.phase !== 'finished' || this.correctionReview)) {
 			if (this.pendingResumeChoice) {
 				await cpMeta.writer?.close(false);
-			} else if (snap.phase === 'typing' || snap.phase === 'paused') {
+			} else if (snap.phase === 'typing' || snap.phase === 'paused' || this.correctionReview) {
 				if (snap.phase === 'typing') session.pause();
 				const cp = this.checkpointForSession(session);
 				if (cp && cpMeta.writer) {
@@ -651,6 +661,8 @@ export class PracticeView extends ItemView {
 		this.session = null;
 		this.originalChunks = [];
 		this.hasFocusedNavigation = false;
+		this.correctionAnchorId = null;
+		this.correctionReview = false;
 		this.documentProgress = null;
 		this.restoredUneditedRanges.clear();
 		this.documentMetrics.clear();
@@ -913,6 +925,10 @@ export class PracticeView extends ItemView {
 						: this.firstPendingAnchor(main, null);
 			if (anchor) this.startFocusedAttempt(anchor, this.pendingResumeChoice);
 		}
+		if (restoredState && this.session.snapshot().phase === 'finished') {
+			this.pendingResumeChoice = false;
+			this.handleFinishedSession(this.session);
+		}
 		this.updateStats();
 	}
 
@@ -1032,6 +1048,56 @@ export class PracticeView extends ItemView {
 		this.mainClockFrozenAt = null;
 	}
 
+	private firstSentenceError(anchor: InlineDocumentAnchor): { lineId: string; chunkIndex: number; lineIndex: number; charIndex: number } | null {
+		const session = this.session;
+		if (this.level !== 1 || this.matchOptions.stopOnError || this.resultsShown || !isLineSession(session)) return null;
+		for (const range of anchor.ranges) {
+			const line = session.document()[range.chunkIndex]?.lines[range.lineIndex];
+			if (!line || line.id !== range.lineId) continue;
+			const charIndex = line.charStates.indexOf('wrong', range.lineCharStart);
+			if (charIndex >= 0 && charIndex < range.lineCharEnd) {
+				return { lineId: line.id, chunkIndex: range.chunkIndex, lineIndex: range.lineIndex, charIndex };
+			}
+		}
+		return null;
+	}
+
+	private nextCorrectableSentence(session: LineSession): InlineDocumentAnchor | null {
+		if (this.level !== 1 || this.inlineFallbackReason !== null || this.matchOptions.stopOnError || this.resultsShown) return null;
+		const built = this.inlineDocument(session);
+		return built.status === 'ready'
+			? built.markers.find((anchor) => this.firstSentenceError(anchor) !== null && this.isAnchorComplete(session, anchor)) ?? null
+			: null;
+	}
+
+	private currentCorrection(): ReturnType<PracticeView['firstSentenceError']> {
+		const session = this.session;
+		if (this.correctionAnchorId === null || !isLineSession(session)) return null;
+		const anchor = this.findDocumentAnchor(this.correctionAnchorId, session);
+		return anchor ? this.firstSentenceError(anchor) : null;
+	}
+
+	private activateSentenceMarker(anchor: InlineDocumentAnchor): void {
+		const session = this.session;
+		if (!isLineSession(session) || this.resultsShown || this.pendingResumeChoice || session.snapshot().phase === 'paused') return;
+		if (!this.isAnchorComplete(session, anchor)) {
+			this.startFocusedAttempt(anchor);
+			return;
+		}
+		if (!this.firstSentenceError(anchor)) return;
+		this.setSentenceCorrection(anchor.id);
+	}
+
+	private setSentenceCorrection(anchorId: string | null): void {
+		this.correctionAnchorId = anchorId;
+		if (this.stage instanceof LineStage) this.stage.prepareSentenceJump();
+		this.stage?.render();
+		this.updateStats();
+		if (anchorId === null && this.correctionReview) {
+			(this.nextErrorButton?.disabled ? this.finishReviewButton : this.nextErrorButton)?.focus();
+		}
+	}
+
 	private startFocusedAttempt(anchor: InlineDocumentAnchor, restoringCheckpointChoice = false): void {
 		if (this.pendingResumeChoice && !restoringCheckpointChoice) return;
 		const current = this.session;
@@ -1043,6 +1109,7 @@ export class PracticeView extends ItemView {
 		const bounds = this.anchorBounds(main, anchor);
 		const target = bounds.find((bound) => !this.isAnchorBoundComplete(main, bound));
 		if (!target || !main.activatePosition(target.chunkIndex, target.startOffset)) return;
+		this.correctionAnchorId = null;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
 		this.documentProgress.activeSentenceId = anchor.id;
 		this.hasFocusedNavigation = true;
@@ -1500,6 +1567,7 @@ export class PracticeView extends ItemView {
 	}
 
 	private restartActiveChunk(): void {
+		this.correctionAnchorId = null;
 		const session = this.session;
 		if (!session) return;
 		const snap = session.snapshot();
@@ -1727,7 +1795,26 @@ export class PracticeView extends ItemView {
 	private acceptInput(target: HTMLInputElement, value: string): void {
 		const session = this.session;
 		const stage = this.stage;
-		if (!session || !stage || !stage.ownsInput(target) || this.composing || this.pendingResumeChoice || session.snapshot().phase === 'paused') return;
+		if (!session || !stage || !stage.ownsInput(target) || this.composing || this.pendingResumeChoice || this.resultsShown || session.snapshot().phase === 'paused') return;
+		if (this.correctionAnchorId !== null && isLineSession(session)) {
+			target.value = '';
+			const error = this.currentCorrection();
+			if (!error) {
+				this.setSentenceCorrection(null);
+				return;
+			}
+			// A correction replaces exactly one character; pasted text must not overwrite neighbouring input.
+			if (Array.from(value.normalize('NFC')).length !== 1) return;
+			session.correctCharacter(error.chunkIndex, error.lineIndex, error.charIndex, value);
+			this.captureDocumentProgress(session);
+			this.scheduleCheckpointSave(true);
+			this.setSentenceCorrection(this.currentCorrection() ? this.correctionAnchorId : null);
+			return;
+		}
+		if (this.correctionReview) {
+			target.value = '';
+			return;
+		}
 		// A separator left after an automatic jump belongs between sentences, not to the new sentence.
 		if (this.hasFocusedNavigation && isLineSession(session) && /^[\s.,!?;:]*$/u.test(value)) {
 			const activeId = this.documentProgress?.activeSentenceId;
@@ -1762,6 +1849,7 @@ export class PracticeView extends ItemView {
 	}
 
 	private handleFinishedSession(session: TypingSession): void {
+		if (this.resultsShown || this.correctionReview) return;
 		if (isLineSession(session) && this.hasFocusedNavigation) {
 			this.captureDocumentProgress(session);
 			if (this.preset.kind === 'none' && !this.documentIsFullyPractised()) {
@@ -1769,6 +1857,16 @@ export class PracticeView extends ItemView {
 				if (pending) this.startFocusedAttempt(pending);
 				return;
 			}
+		}
+		if (isLineSession(session) && this.preset.kind === 'none' && this.nextCorrectableSentence(session)) {
+			// End the typing pass, but don't save or make the remaining errors read-only yet.
+			this.correctionReview = true;
+			session.finishTyping();
+			this.scheduleCheckpointSave(true);
+			this.stage?.render();
+			this.updateStats();
+			this.nextErrorButton?.focus();
+			return;
 		}
 		this.showResults();
 	}
@@ -1779,7 +1877,17 @@ export class PracticeView extends ItemView {
 		if (!this.stage?.ownsInput(ev.target) && !(ev.target instanceof HTMLButtonElement)) return;
 		if (ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
 		const snap = session.snapshot();
-		if (snap.phase === 'finished') return;
+		if (this.correctionAnchorId !== null && (ev.key === 'Escape' || ev.key === 'Tab')) {
+			// Escape always leaves correction; Tab can still move away from a focused marker button.
+			if (ev.key === 'Escape' || this.stage?.ownsInput(ev.target)) {
+				ev.preventDefault();
+				ev.stopPropagation();
+				this.setSentenceCorrection(null);
+				return;
+			}
+		}
+		if (snap.phase === 'finished' || this.correctionReview) return;
+		if (this.correctionAnchorId !== null) return;
 
 		if (ev.key === 'Escape') {
 			ev.preventDefault();
@@ -1823,10 +1931,11 @@ export class PracticeView extends ItemView {
 
 	private onTick(): void {
 		const session = this.session;
-		if (!session) return;
-			this.resumeMainClock();
+		if (!session || this.correctionReview) return;
+		this.resumeMainClock();
 		// The timer only counts time you can see: a hidden tab or window pauses a running session.
 		if (session.snapshot().phase === 'typing' && (document.hidden || !this.contentEl.isShown())) {
+			this.correctionAnchorId = null;
 			session.pause();
 			this.saveCheckpointNow();
 			this.stage?.render();
@@ -1870,6 +1979,16 @@ export class PracticeView extends ItemView {
 		}
 		const foot = body.createDiv({ cls: 'ttr-foot' });
 		foot.createSpan({ text: 'Esc pauses. Tab moves to the next unfinished sentence; Shift+Tab moves to the previous.' });
+		this.correctionHint = foot.createSpan({ cls: 'ttr-hidden', attr: { role: 'status' } });
+		this.correctionControls = foot.createDiv({ cls: 'ttr-actions ttr-hidden' });
+		this.nextErrorButton = this.correctionControls.createEl('button', { text: 'Correct next error', attr: { type: 'button' } });
+		this.nextErrorButton.addEventListener('click', () => {
+			if (!isLineSession(this.session)) return;
+			const next = this.nextCorrectableSentence(this.session);
+			if (next) this.activateSentenceMarker(next);
+		});
+		this.finishReviewButton = this.correctionControls.createEl('button', { text: 'Finish session', attr: { type: 'button' } });
+		this.finishReviewButton.addEventListener('click', () => this.showResults(true));
 		this.restartChunkButton = foot.createEl('button', {
 			cls: 'ttr-restart-chunk ttr-hidden',
 			text: 'Restart chunk',
@@ -2086,7 +2205,17 @@ export class PracticeView extends ItemView {
 		this.wpmEl?.setText(snap.activeSeconds < MIN_LIVE_WPM_SECONDS ? '– wpm' : `${Math.round(snap.netWpm)} wpm`);
 		this.accEl?.setText(formatPercent(snap.accuracy));
 		this.progressEl?.setText(progressText(this.preset, snap));
-		this.restartChunkButton?.toggleClass('ttr-hidden', !isLineSession(session) || snap.phase === 'finished');
+		const correcting = this.correctionAnchorId !== null;
+		this.correctionControls?.toggleClass('ttr-hidden', !this.correctionReview);
+		if (this.correctionReview && this.nextErrorButton && isLineSession(session)) {
+			this.nextErrorButton.disabled = this.nextCorrectableSentence(session) === null;
+		}
+		this.correctionHint?.toggleClass('ttr-hidden', !correcting && !this.correctionReview);
+		const hint = correcting
+			? 'Type the highlighted character. Esc or Tab exits correction.'
+			: this.correctionReview ? 'Typing finished. Correct any errors or finish to save your results.' : '';
+		if (this.correctionHint && this.correctionHint.textContent !== hint) this.correctionHint.setText(hint);
+		this.restartChunkButton?.toggleClass('ttr-hidden', !isLineSession(session) || snap.phase === 'finished' || this.correctionReview);
 		this.stage?.syncIfStale();
 	}
 
@@ -2103,6 +2232,8 @@ export class PracticeView extends ItemView {
 			}
 		}
 		this.resultsShown = true;
+		this.correctionAnchorId = null;
+		this.correctionReview = false;
 		this.reviewOpen = false;
 		session.finish();
 		const snap = session.snapshot();

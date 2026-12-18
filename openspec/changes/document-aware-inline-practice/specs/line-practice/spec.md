@@ -530,7 +530,7 @@ incomplete resolved marker set SHALL NOT establish document completion.
 - **AND** document completion and chunk summary credit agree about required
   coverage
 
-### Requirement: Keep completed sentence markers disabled
+### Requirement: Separate completed coverage from correction availability
 
 Sentence completion SHALL require canonical accepted coverage of every
 required character, from typed input or explicit auto-consumption. A range-level
@@ -538,6 +538,29 @@ completed flag SHALL NOT cover characters lacking that evidence, and newer
 partial or reset progress SHALL invalidate stale completion. Markers, character
 feedback, navigation, and automatic progression SHALL use this same decision;
 stale activations SHALL be rejected.
+
+With Stop on error off, a fully entered sentence with accepted mistakes SHALL
+remain complete for sequential progression and Tab navigation, but its marker
+SHALL offer correction until those mistakes are fixed or the session is
+finalised. A completed sentence without mistakes SHALL remain disabled.
+
+#### Scenario: Correct a finished sentence without restarting it
+
+- **GIVEN** a finished sentence contains one or more genuine mistyped characters
+- **WHEN** the learner activates its marker
+- **THEN** the caret moves to the first mistake, leaving all other input intact
+- **AND** supplying the correct character updates its feedback and moves to the
+  next mistake, or returns to the previous typing position if there are none
+- **AND** Escape or Tab can leave correction without losing the previous position
+- **AND** the original incorrect keystrokes remain in accuracy statistics
+
+#### Scenario: Review errors before finalising an untimed session
+
+- **GIVEN** an untimed Inline Copy session reaches the end with correctable errors
+- **THEN** the learner can correct the errors or select Finish session to save
+  the result as-is
+- **AND** a supported checkpoint saves the current corrections until finalisation
+- **AND** the finalised result is read-only
 
 #### Scenario: Keep a partially typed sentence marker available after a jump
 

@@ -389,6 +389,10 @@
 	border-color: var(--interactive-accent);
 }
 
+.ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn.ttr-sentence-correctable {
+	color: var(--text-error);
+}
+
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:disabled,
 .ttr-ui.ttr-ui .ttr-inline-doc button.ttr-sentence-btn:disabled:hover {
 	color: var(--text-faint);

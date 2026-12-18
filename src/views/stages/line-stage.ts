@@ -208,7 +208,7 @@ export class LineStage implements Stage {
 		const anchors = new Set(this.rangesByLine.get(lineId)?.map(({ anchor }) => anchor));
 		for (const anchor of anchors) {
 			const button = this.markerButtons.get(anchor.id);
-			if (button) button.disabled = this.isSentenceComplete(anchor);
+			if (button) this.updateSentenceMarker(button, anchor);
 		}
 	}
 
@@ -549,7 +549,7 @@ export class LineStage implements Stage {
 		this.liveEdit = null;
 		this.updateInlineInput(this.line(), snap);
 		this.host.afterRender();
-		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
+		if (snap.phase !== 'paused' && !this.input.disabled && this.input.ownerDocument.activeElement !== this.input) this.input.focus({ preventScroll: true });
 		if (this.followInlineCaret) {
 			this.followInlineCaret = false;
 			this.scrollInlineCaret();
@@ -606,6 +606,33 @@ export class LineStage implements Stage {
 			return;
 		}
 		const input = this.input;
+		const correction = this.host.correctionCaret?.();
+		if (correction && this.sourceDoc?.status === 'ready' && this.sourceState) {
+			const seg = this.sourceDoc.segmentsByLineId.get(correction.lineId)?.find(({ charStart, charEnd }) =>
+				correction.charIndex >= charStart && correction.charIndex < charEnd);
+			const dom = seg ? this.sourceState.segments.get(seg.key) : undefined;
+			if (seg && dom) {
+				if (this.activeSegKey && this.activeSegKey !== seg.key) {
+					this.sourceState.segments.get(this.activeSegKey)?.row.removeClass('ttr-inline-active');
+				}
+				this.activeSegKey = seg.key;
+				dom.row.addClass('ttr-inline-active');
+				this.setInlineCaret(dom, correction.charIndex - seg.charStart);
+				this.updateActiveSentenceAt(correction.lineId, correction.charIndex);
+				this.liveEdit = null;
+				this.activePrefix = '';
+				input.value = '';
+				input.disabled = false;
+				return;
+			}
+		}
+		if (this.host.inCorrectionReview?.()) {
+			this.clearInlineCaret();
+			this.clearActiveSentenceDecoration();
+			input.value = '';
+			input.disabled = true;
+			return;
+		}
 		if (active && this.sourceDoc?.status === 'ready' && this.sourceState && this.projectionDoc?.status === 'ready') {
 			const typedChars = Array.from(active.typed);
 			const cursorCodePoints = active.cursor;
@@ -726,7 +753,12 @@ export class LineStage implements Stage {
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
 				input.setSelectionRange(input.value.length, input.value.length);
 			}
-		} else this.clearInlineCaret();
+		} else {
+			this.clearInlineCaret();
+			this.clearActiveSentenceDecoration();
+			input.value = '';
+			input.disabled = snap.phase === 'finished';
+		}
 	}
 
 	private clearInlineCaret(): void {
@@ -1334,13 +1366,23 @@ export class LineStage implements Stage {
 		dom.cursor = line.cursor;
 	}
 
+	private updateSentenceMarker(button: HTMLButtonElement, anchor: InlineDocumentAnchor): void {
+		const complete = this.isSentenceComplete(anchor);
+		const correctable = complete && (this.host.canCorrectSentence?.(anchor) ?? false);
+		button.disabled = complete && !correctable;
+		const label = correctable ? `Correct errors: ${anchor.text}` : sentenceButtonLabel(anchor.text);
+		button.setAttribute('aria-label', label);
+		button.setAttribute('title', label);
+		button.toggleClass('ttr-sentence-correctable', correctable);
+	}
+
 	private updateSentenceMarkerStates(dom: InlineSegDom): void {
 		dom.prompt.querySelectorAll<HTMLButtonElement>('.ttr-sentence-btn').forEach((button) => {
 			const id = button.dataset.sentenceAnchorId;
 			const anchor = id && this.sourceDoc?.status === 'ready'
 				? this.markersById.get(id)
 				: undefined;
-			button.disabled = Boolean(anchor && this.isSentenceComplete(anchor));
+			if (anchor) this.updateSentenceMarker(button, anchor);
 		});
 	}
 
