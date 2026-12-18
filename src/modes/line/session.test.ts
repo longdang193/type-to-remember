@@ -126,6 +126,24 @@ describe('line session', () => {
 		session.typed('hello worl');
 		expect(session.snapshot()).toMatchObject({ typed: 'hello, worl', inputValue: 'hello worl', autoConsumedOffsets: [5] });
 	});
+	it('keeps unicode character feedback and counters aligned when editing a long line', () => {
+		const prefix = 'a😀b'.repeat(120);
+		const { session } = setup([makeExactCodeChunk(prefix + 'xy')]);
+		session.typed(prefix + 'z');
+		let row = session.document()[0]?.lines[0];
+		expect(row?.cursor).toBe(361);
+		expect(row?.charStates[359]).toBe('correct');
+		expect(row?.charStates.slice(360)).toEqual(['wrong', 'pending']);
+		session.typed(prefix);
+		session.typed(prefix + 'x');
+		row = session.document()[0]?.lines[0];
+		expect(row?.charStates.slice(360)).toEqual(['correct', 'pending']);
+		expect(row?.typedRanges).toEqual([{ start: 0, end: 361, text: prefix + 'x' }]);
+		const cp = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown(prefix), config: cpConfig })!;
+		expect(cp.counters.correctCharacters).toBe(361);
+		expect(cp.position.characterOffset).toBe(prefix.length + 1);
+	});
+
 	it('keeps exact-code punctuation required regardless of lenient prose matching', () => {
 		const { session } = setup([makeExactCodeChunk('a,b')]);
 		typeChars(session, 'a');

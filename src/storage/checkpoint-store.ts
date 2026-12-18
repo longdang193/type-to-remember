@@ -65,18 +65,15 @@ export class CheckpointStore {
 					? { status: 'corrupt', checkpoint: null, recovered }
 					: { status: 'missing', checkpoint: null, recovered: false };
 			}
-			if (!isAttemptCheckpoint(value) || value.notePath !== notePath ||
-				value.markdownFingerprint !== fingerprintMarkdown(markdown) || value.configKey !== checkpointConfigKey(config)) {
+			if (!isAttemptCheckpoint(value)) return { status: 'incompatible', checkpoint: null, recovered };
+			if (value.notePath !== notePath || value.markdownFingerprint !== fingerprintMarkdown(markdown) ||
+				value.configKey !== checkpointConfigKey(config)) {
 				return {
 					status: 'incompatible',
 					checkpoint: null,
 					recovered,
-					...(isAttemptCheckpoint(value)
-						? {
-								attemptId: value.attemptId,
-								...(value.frozenSummary ? { frozenSummary: value.frozenSummary } : {}),
-						  }
-						: {}),
+					attemptId: value.attemptId,
+					...(value.frozenSummary ? { frozenSummary: value.frozenSummary } : {}),
 				};
 			}
 			return { status: 'compatible', checkpoint: value, recovered };
@@ -173,6 +170,8 @@ const windowTimerHost: CheckpointTimerHost = {
 export class CheckpointWriter {
 	private latest: AttemptCheckpoint | null = null;
 	private latestFactory: (() => AttemptCheckpoint | null) | null = null;
+	/** In-memory order; multiple snapshots can share the same persisted timestamp. */
+	private generation = 0;
 	private coalesceTimer: unknown = null;
 	private maxTimer: unknown = null;
 	private chain: Promise<unknown> = Promise.resolve();
@@ -194,6 +193,7 @@ export class CheckpointWriter {
 		if (this.closed) throw new Error('Checkpoint writer is closed');
 		this.latest = structuredClone(checkpoint);
 		this.latestFactory = null;
+		this.generation++;
 		this.schedule(boundary);
 	}
 
@@ -202,6 +202,7 @@ export class CheckpointWriter {
 		if (this.closed) throw new Error('Checkpoint writer is closed');
 		this.latest = null;
 		this.latestFactory = factory;
+		this.generation++;
 		this.schedule(boundary);
 	}
 
@@ -227,17 +228,23 @@ export class CheckpointWriter {
 		if (this.maxTimer !== null) this.timers.cancel(this.maxTimer);
 		this.coalesceTimer = null;
 		this.maxTimer = null;
-		const factory = this.latestFactory;
-		const pending = this.latest;
+		const generation = this.generation;
+		let snapshot = this.latest;
+		try {
+			if (this.latestFactory) {
+				const produced = this.latestFactory();
+				snapshot = produced ? structuredClone(produced) : null;
+			}
+		} catch (error: unknown) {
+			return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+		}
 		this.latest = null;
 		this.latestFactory = null;
-		const produced = factory ? factory() : pending;
-		const snapshot = produced ? structuredClone(produced) : null;
 		if (!snapshot) return this.chain.then(() => undefined);
 		const run = this.chain.then(() => this.store.save(snapshot)).catch((error: unknown) => {
 			// Keep the failed state dirty for the next explicit update or lifecycle flush.
-			// A newer update queued during the write always wins.
-			if (this.latest === null && this.latestFactory === null) this.latest = snapshot;
+			// A newer update wins even when its own flush already cleared the pending slot.
+			if (generation === this.generation) this.latest = snapshot;
 			throw error;
 		});
 		this.chain = run.catch(() => undefined);
@@ -248,6 +255,7 @@ export class CheckpointWriter {
 		this.closed = true;
 		if (flush) await this.flush();
 		else {
+			this.generation++;
 			if (this.coalesceTimer !== null) this.timers.cancel(this.coalesceTimer);
 			if (this.maxTimer !== null) this.timers.cancel(this.maxTimer);
 			this.coalesceTimer = null;

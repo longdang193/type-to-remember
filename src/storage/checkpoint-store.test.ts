@@ -266,6 +266,54 @@ describe('CheckpointStore', () => {
 		await writer.close();
 	});
 
+	it('does not requeue an older failed save after a newer same-second flush', async () => {
+		const store = new CheckpointStore(new MemoryAdapter(), BASE, 'laptop');
+		const originalSave = store.save.bind(store);
+		let rejectOld!: (reason: Error) => void;
+		let wroteOld!: () => void;
+		const oldWriteStarted = new Promise<void>((resolve) => { wroteOld = resolve; });
+		const oldWrite = new Promise<void>((_resolve, reject) => { rejectOld = reject; });
+		let writes = 0;
+		store.save = (snapshot) => {
+			writes++;
+			if (writes !== 1) return originalSave(snapshot);
+			wroteOld();
+			return oldWrite;
+		};
+		const writer = new CheckpointWriter(store, 1000, 100, new FakeTimerHost());
+		const older = checkpoint();
+		writer.update(older);
+		const failed = expect(writer.flush()).rejects.toThrow('first save failed');
+		await oldWriteStarted;
+		writer.update({
+			...older,
+			position: { ...older.position, characterOffset: 4 },
+			characters: [{ chunkId: 'chunk-a', text: 'abcd', typed: 'abcd', completed: true }],
+		});
+		const newer = writer.flush();
+		rejectOld(new Error('first save failed'));
+		await failed;
+		await newer;
+		await writer.close();
+		const saved = await store.load('Notes/n.md', MARKDOWN, config);
+		expect(saved.checkpoint?.characters[0]?.typed).toBe('abcd');
+		expect(writes).toBe(2);
+	});
+
+	it('keeps a failed deferred snapshot pending and reports it as a rejected flush', async () => {
+		const store = new CheckpointStore(new MemoryAdapter(), BASE, 'laptop');
+		const writer = new CheckpointWriter(store, 1000, 100, new FakeTimerHost());
+		let fail = true;
+		writer.updateFrom(() => {
+			if (fail) throw new Error('snapshot unavailable');
+			return checkpoint();
+		});
+		await expect(writer.flush()).rejects.toThrow('snapshot unavailable');
+		fail = false;
+		await writer.close();
+		expect((await store.load('Notes/n.md', MARKDOWN, config)).status).toBe('compatible');
+	});
+
 	it('retries one frozen summary into its original month with idempotent session identity', async () => {
 		const adapter = new MemoryAdapter();
 		const frozen = freezeCheckpointSummary(summary());
