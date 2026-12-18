@@ -314,7 +314,7 @@ function cloneBaseline(baseline: CheckpointRestartBaseline): CheckpointRestartBa
 	};
 }
 
-function collectWeakWords(runs: readonly ChunkRun[]): WeakWord[] {
+function collectWeakWords(runs: Iterable<ChunkRun>): WeakWord[] {
 	const mistakes = new Map<string, number>();
 	for (const r of runs) {
 		for (const [word, count] of r.mistakes) mistakes.set(word, (mistakes.get(word) ?? 0) + count);
@@ -333,19 +333,22 @@ function parseIsoOffsetMinutes(iso: string): number | null {
 }
 
 function typedWordsInLine(line: LineDocumentLine, requireComplete = true): number {
+	if (!line.typed && !line.typedRanges?.some((range) => range.text !== '')) return 0;
 	const characters = Array.from(line.text);
-	const ranges = line.typedRanges?.length ? line.typedRanges : line.typed !== '' ? [{ start: 0, text: line.typed }] : [];
+	const ranges = line.typedRanges?.length ? line.typedRanges : [{ start: 0, text: line.typed }];
 	const covered = new Set<number>();
 	for (const range of ranges) {
-		for (let index = 0; index < Array.from(range.text).length; index++) covered.add(range.start + index);
+		const length = Array.from(range.text).length;
+		for (let index = 0; index < length; index++) covered.add(range.start + index);
 	}
 	let words = 0;
 	for (let index = 0; index < characters.length;) {
 		if (/\s/u.test(characters[index] ?? '')) { index++; continue; }
 		const start = index;
 		while (index < characters.length && !/\s/u.test(characters[index] ?? '')) index++;
-		const actual = Array.from({ length: index - start }, (_value, offset) => covered.has(start + offset));
-		if (requireComplete ? actual.every(Boolean) : actual.some(Boolean)) words++;
+		let typed = 0;
+		for (let offset = start; offset < index; offset++) if (covered.has(offset)) typed++;
+		if (requireComplete ? typed === index - start : typed > 0) words++;
 	}
 	return words;
 }
@@ -526,7 +529,8 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
  */
 export function createLineSession(chunks: Chunk[], config: LineSessionConfig, deps: LineSessionDeps): LineSession {
 	const restore = config.restore;
-	const done: ChunkRun[] = [];
+	const done = new Set<ChunkRun>();
+	let firstUnfinished = 0;
 	let keys = createKeyRecorder(restore?.keyTallies ?? []);
 	let layout = config.layout;
 	const runs = chunks.map((chunk, index) => newRun(chunk, index, 0, layout, config.match));
@@ -557,6 +561,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		  };
 
 	if (restore) {
+		let lastDone: ChunkRun | undefined;
 		run = null;
 		for (let i = 0; i < runs.length; i++) {
 			const r = runs[i]!;
@@ -583,7 +588,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				if (offsets.length > 0) r.autoConsumedByOffset.set(`${lineIndex}:0`, offsets.slice());
 			}
 			if (entry.completed) {
-				done.push(r);
+				done.add(r);
+				lastDone = r;
 			} else if (!run) {
 				run = r;
 				r.activeAtStart = restore.restartBaseline.activeSeconds * 1000;
@@ -603,8 +609,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			}
 		}
 		const baseWeak = new Map(restore.restartBaseline.weakWords.map((w) => [w.word, w.errors]));
-		if (done.length > 0) {
-			const lastDone = done[done.length - 1]!;
+		if (lastDone) {
 			for (const [word, errors] of baseWeak) lastDone.mistakes.set(word, errors);
 		}
 		if (run) {
@@ -665,19 +670,27 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		.filter(([key]) => parseRangeKey(key).lineIndex === lineIndex)
 		.flatMap(([, offsets]) => offsets))].sort((a, b) => a - b);
 
-	const uncommittedCorrect = (r: ChunkRun): number => r.presentation.reduce((sum, line, lineIndex) => {
-		if (line.status === 'completed') return sum;
-		const expected = Array.from(line.text);
-		const actual = effectiveRanges(r, lineIndex);
-		const automatic = new Set(autoOffsetsForLine(r, lineIndex));
-		const start = r.starts[lineIndex] ?? 0;
-		let correct = 0;
-		for (const [index, character] of actual) {
-			const absoluteOffset = start + utf16OffsetForCodePoints(line.text, index);
-			if (expected[index] !== undefined && !automatic.has(absoluteOffset) && !syntheticMaskForText(r, start, line.text)[index] && charsMatch(expected[index], character, matchForRun(r, config.match))) correct++;
-		}
-		return sum + correct;
-	}, 0);
+	const uncommittedCorrect = (r: ChunkRun): number => {
+		if (r.typedByOffset.size === 0) return 0;
+		return r.presentation.reduce((sum, line, lineIndex) => {
+			if (line.status === 'completed') return sum;
+			const actual = effectiveRanges(r, lineIndex);
+			if (actual.size === 0) return sum;
+			const automatic = new Set(autoOffsetsForLine(r, lineIndex));
+			const start = r.starts[lineIndex] ?? 0;
+			const mask = syntheticMaskForText(r, start, line.text);
+			const effectiveMatch = matchForRun(r, config.match);
+			let offset = start;
+			let index = 0;
+			for (const expected of line.text) {
+				const character = actual.get(index);
+				if (character !== undefined && !automatic.has(offset) && !mask[index] && charsMatch(expected, character, effectiveMatch)) sum++;
+				offset += expected.length;
+				index++;
+			}
+			return sum;
+		}, 0);
+	};
 
 	const rangeKey = (lineIndex: number, start: number): string => `${lineIndex}:${start}`;
 	const parseRangeKey = (key: string): { lineIndex: number; start: number } => {
@@ -690,7 +703,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	const refreshActivePresentation = (r: ChunkRun): void => {
-		if (done.includes(r)) return;
+		if (done.has(r)) return;
 		const line = r.presentation[r.lineIndex];
 		if (!line) return;
 		for (const other of r.presentation) if (other.status === 'active') other.status = 'pending';
@@ -699,7 +712,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const ranges: Array<{ start: number; end?: number; text: string }> = [];
 		for (const [index, character] of [...characters].sort(([a], [b]) => a - b)) {
 			const last = ranges[ranges.length - 1];
-			if (last && last.start + Array.from(last.text).length === index) {
+			if (last?.end === index) {
 				last.text += character;
 				last.end = index + 1;
 			} else ranges.push({ start: index, end: index + 1, text: character });
@@ -720,10 +733,13 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const automatic = new Set(line.autoConsumedOffsets);
 		const lineStart = r.starts[r.lineIndex] ?? 0;
 		const mask = syntheticMaskForText(r, lineStart, line.text);
+		const effectiveMatch = matchForRun(r, config.match);
+		let offset = lineStart;
 		line.charStates = expected.map((want, index) => {
 			const actual = characters.get(index);
-			const absoluteOffset = lineStart + utf16OffsetForCodePoints(line.text, index);
-			return actual === undefined || automatic.has(absoluteOffset) || mask[index] ? 'pending' : charsMatch(want, actual, matchForRun(r, config.match)) ? 'correct' : 'wrong';
+			const state = actual === undefined || automatic.has(offset) || mask[index] ? 'pending' : charsMatch(want, actual, effectiveMatch) ? 'correct' : 'wrong';
+			offset += want.length;
+			return state;
 		});
 	};
 
@@ -927,14 +943,16 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			keystrokes += r.keystrokes;
 			correct += r.correct;
 			chars += r.keystrokes;
-			correctChars += r.lockedCorrect + (!done.includes(r) ? uncommittedCorrect(r) : 0);
+			correctChars += r.lockedCorrect + (!done.has(r) ? uncommittedCorrect(r) : 0);
 		}
 		return { chars, correctChars, keystrokes, correct };
 	};
 
 	const completeChunk = (r: ChunkRun): void => {
-		if (!done.includes(r)) done.push(r);
-		const next = runs.find((candidate) => !done.includes(candidate));
+		done.add(r);
+		// Completion only grows, including when a focused attempt finishes out of order.
+		while (firstUnfinished < runs.length && done.has(runs[firstUnfinished]!)) firstUnfinished++;
+		const next = runs[firstUnfinished];
 		if (next) {
 			next.activeAtStart = activeMs;
 			run = next;
@@ -948,7 +966,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					correctKeystrokes: t.correct,
 					incorrectKeystrokes: t.keystrokes - t.correct,
 					correctCharacters: t.correctChars,
-					completedChunks: done.length,
+					completedChunks: done.size,
 					completedWords: wordsDone(),
 				},
 				keyTallies: keys.snapshot(),
@@ -961,7 +979,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	const lockLine = (r: ChunkRun, line: string, correctChars: number, totalChars?: number): void => {
-		if (done.includes(r) || r.presentation.slice(0, r.lineIndex).some((previous) => previous.status !== 'completed')) return;
+		if (done.has(r) || r.presentation.slice(0, r.lineIndex).some((previous) => previous.status !== 'completed')) return;
 		const presented = r.presentation[r.lineIndex];
 		if (presented) {
 			presented.status = 'completed';
@@ -1120,7 +1138,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	const typed = (value: string): void => {
-		if (phase === 'finished' || phase === 'paused' || !run || done.includes(run)) return;
+		if (phase === 'finished' || phase === 'paused' || !run || done.has(run)) return;
 		startTyping();
 		syncTime();
 		checkLimits();
@@ -1237,7 +1255,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const lineCount = current?.lines.length ?? 0;
 		return {
 			phase,
-			chunkIndex: current?.chunkIndex ?? Math.min(done.length, Math.max(chunks.length - 1, 0)),
+			chunkIndex: current?.chunkIndex ?? Math.min(done.size, Math.max(chunks.length - 1, 0)),
 			chunkCount: chunks.length,
 			chunk: current?.chunk ?? null,
 			lines: current?.lines ?? [],
@@ -1250,7 +1268,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			rawWpm: rawWpm(t.chars, seconds),
 			accuracy: accuracy(t.correct, t.keystrokes),
 			chunkProgress: lineCount === 0 ? 1 : (current?.lineIndex ?? 0) / lineCount,
-			chunksDone: done.length,
+			chunksDone: done.size,
 			wordsDone: wordsDone(),
 		};
 	};
@@ -1267,7 +1285,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const chunkResults: ChunkResult[] = allRuns()
 			.filter((r) => r.metricsKnown && r.keystrokes > 0)
 			.map((r) => {
-				const completed = done.includes(r);
+				const completed = done.has(r);
 				const level = config.level ?? 1;
 				return {
 					chunkId: r.chunk.id,
@@ -1331,7 +1349,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		r.keystrokes++;
 		keys.record(want, correct, now);
 		// Restarting the current chunk must not discard corrections made to a locked earlier chunk.
-		if (run && r !== run && done.includes(r)) {
+		if (run && r !== run && done.has(r)) {
 			const baselineKeys = createKeyRecorder(restartBaseline.keyTallies);
 			baselineKeys.record(want, correct, now);
 			restartBaseline.keyTallies = baselineKeys.snapshot();
@@ -1411,7 +1429,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			resumedAt = deps.now();
 		},
 		restartChunk(): void {
-			if (!run || phase === 'finished' || done.includes(run)) return;
+			if (!run || phase === 'finished' || done.has(run)) return;
 			activeMs = run.activeAtStart;
 			keys = createKeyRecorder(restartBaseline.keyTallies);
 			const index = run.chunkIndex;
@@ -1431,7 +1449,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		enter(): boolean {
 			if (phase === 'finished' || phase === 'paused' || !run || !run.exactCode) return false;
 			const r = run;
-			if (done.includes(r) || r.presentation.slice(0, r.lineIndex).some((line) => line.status !== 'completed') || r.lines[r.lineIndex] !== '' || r.lineIndex + 1 >= r.lines.length) return false;
+			if (done.has(r) || r.presentation.slice(0, r.lineIndex).some((line) => line.status !== 'completed') || r.lines[r.lineIndex] !== '' || r.lineIndex + 1 >= r.lines.length) return false;
 			startTyping();
 			syncTime();
 			checkLimits();
@@ -1442,10 +1460,10 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		setLineLayout(next: LineLayout): void {
 			layout = next;
 			const r = run;
-			if (!r || phase === 'finished' || done.includes(r)) return;
+			if (!r || phase === 'finished' || done.has(r)) return;
 			documentLayoutVersion++;
 			for (const future of runs.slice(r.chunkIndex + 1)) {
-				if (future.exactCode || done.includes(future) || future.typedByOffset.size > 0 || future.presentation.some((line) => line.status === 'completed' || line.typedRanges?.length)) continue;
+				if (future.exactCode || done.has(future) || future.typedByOffset.size > 0 || future.presentation.some((line) => line.status === 'completed' || line.typedRanges?.length)) continue;
 				const laidFuture = layoutLines(future.chunk.text, next);
 				future.lines = laidFuture.map((line) => line.text);
 				future.starts = laidFuture.map((line) => line.start);
@@ -1503,7 +1521,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const reopenFinished = phase === 'finished';
 			if ((reopenFinished && (config.preset.kind !== 'none' || !run)) || !Number.isInteger(chunkIndex) || !Number.isInteger(characterOffset)) return false;
 			const target = runs[chunkIndex];
-			if (!target || done.includes(target) || characterOffset < 0 || characterOffset > target.chunk.text.length) return false;
+			if (!target || done.has(target) || characterOffset < 0 || characterOffset > target.chunk.text.length) return false;
 			const code = target.chunk.text.charCodeAt(characterOffset);
 			const previousCode = target.chunk.text.charCodeAt(characterOffset - 1);
 			if ((code >= 0xdc00 && code <= 0xdfff && previousCode >= 0xd800 && previousCode <= 0xdbff)
@@ -1588,7 +1606,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const t = totals();
 			let activeOffset = 0;
 			const characters: CheckpointCharacterState[] = runs.map((r) => {
-				const isDone = done.includes(r);
+				const isDone = done.has(r);
 				const isActive = r === run;
 				const { typed: typedStr, autoConsumedOffsets } = typedAndOffsetForRun(r, isDone, isActive);
 			if (isActive) {
@@ -1633,7 +1651,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 					correctKeystrokes: t.correct,
 					incorrectKeystrokes: Math.max(0, t.keystrokes - t.correct),
 					correctCharacters: t.correctChars,
-					completedChunks: done.length,
+					completedChunks: done.size,
 					completedWords: wordsDone(),
 				},
 				keyTallies: keys.snapshot(),
