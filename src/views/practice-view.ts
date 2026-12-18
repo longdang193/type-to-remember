@@ -159,6 +159,7 @@ export class PracticeView extends ItemView {
 	private preset: Preset = { kind: 'none' };
 	private paceWpm = 40;
 	private sourceByPath = new Map<string, string>();
+	private inlineDocuments = new WeakMap<LineSession, { layout: number; document: ReturnType<typeof buildInlineDocument> }>();
 	private inlineFallbackReason: string | null = null;
 	private inlineFallbackNotified = false;
 	private reviewComponent: Component | null = null;
@@ -424,6 +425,7 @@ export class PracticeView extends ItemView {
 		if (source !== undefined) {
 			this.sourceByPath.delete(from);
 			this.sourceByPath.set(to, source);
+			this.inlineDocuments = new WeakMap();
 		}
 		if (this.activeCheckpoint) {
 			const nextPath = renamedPath(this.activeCheckpoint.notePath, from, to);
@@ -664,6 +666,7 @@ export class PracticeView extends ItemView {
 		this.reviewComponent?.unload();
 		this.reviewComponent = null;
 		this.sourceByPath.clear();
+		this.inlineDocuments = new WeakMap();
 		this.inlineFallbackReason = null;
 		this.inlineFallbackNotified = false;
 		this.saved = false;
@@ -884,7 +887,7 @@ export class PracticeView extends ItemView {
 		if (!stage.relayout(true)) stage.render();
 		if (this.documentProgress && isLineSession(this.session)) {
 			const main = this.session;
-			const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+			const built = this.inlineDocument(main);
 			const position = restoredState?.position;
 			const positionalAnchor = built.status === 'ready' && position?.chunkId
 				? built.markers.find((anchor) => this.anchorBounds(main, anchor).some((bound) =>
@@ -892,7 +895,7 @@ export class PracticeView extends ItemView {
 					position.characterOffset >= bound.startOffset && position.characterOffset <= bound.endOffset))
 				: undefined;
 			const hintedAnchor = this.documentProgress.activeSentenceId
-				? this.findDocumentAnchor(this.documentProgress.activeSentenceId, main.document())
+				? this.findDocumentAnchor(this.documentProgress.activeSentenceId, main)
 				: null;
 			const positionIsPending = positionalAnchor !== undefined && !this.isAnchorComplete(main, positionalAnchor);
 			const hintedAnchorIsPending = hintedAnchor !== null && !this.isAnchorComplete(main, hintedAnchor);
@@ -1283,7 +1286,7 @@ export class PracticeView extends ItemView {
 		const baseIndex = content?.firstChunkIndex ?? 0;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
 		const main = this.focusedAttempt?.main ?? session;
-		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		const built = this.inlineDocument(main);
 		if (built.status !== 'ready') {
 			for (let index = 0; !this.focusedAttempt && index < checkpoint.characters.length; index++) {
 				const entry = checkpoint.characters[index];
@@ -1580,8 +1583,17 @@ export class PracticeView extends ItemView {
 		return restoreCheckpointState(projectionCheckpoint);
 	}
 
-	private findDocumentAnchor(id: string, document: ReturnType<LineSession['document']>): InlineDocumentAnchor | null {
-		const built = buildInlineDocument(document, new Map(this.sourceByPath));
+	private inlineDocument(session: LineSession): ReturnType<typeof buildInlineDocument> {
+		const layout = session.documentLayoutVersion();
+		const cached = this.inlineDocuments.get(session);
+		if (cached?.layout === layout) return cached.document;
+		const document = buildInlineDocument(session.document(), this.sourceByPath);
+		this.inlineDocuments.set(session, { layout, document });
+		return document;
+	}
+
+	private findDocumentAnchor(id: string, session: LineSession): InlineDocumentAnchor | null {
+		const built = this.inlineDocument(session);
 		return built.status === 'ready' ? built.markers.find((anchor) => anchor.id === id) ?? null : null;
 	}
 
@@ -1602,7 +1614,7 @@ export class PracticeView extends ItemView {
 	}
 
 	private firstPendingAnchor(main: LineSession, afterAnchorId = this.documentProgress?.activeSentenceId): InlineDocumentAnchor | null {
-		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		const built = this.inlineDocument(main);
 		if (built.status !== 'ready') return this.firstPendingCanonicalAnchor(main);
 		const anchors = [...built.markers].sort((a, b) => {
 			const ar = a.ranges[0];
@@ -1686,7 +1698,7 @@ export class PracticeView extends ItemView {
 		const current = this.session;
 		if (!isLineSession(current)) return;
 		const main = this.focusedAttempt?.main ?? current;
-		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		const built = this.inlineDocument(main);
 		let position = this.activeCanonicalPosition();
 		if (!position) {
 			const snap = current.snapshot();
@@ -1745,7 +1757,7 @@ export class PracticeView extends ItemView {
 		const main = this.focusedAttempt?.main;
 		const position = this.activeCanonicalPosition();
 		if (!main || !position) return false;
-		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		const built = this.inlineDocument(main);
 		if (built.status !== 'ready') return false;
 		const anchors = [...built.markers].map((anchor) => ({ anchor, bounds: this.anchorBounds(main, anchor) }))
 			.filter((item) => item.bounds.length > 0)
@@ -1777,7 +1789,7 @@ export class PracticeView extends ItemView {
 		const current = this.session;
 		if (!isLineSession(current)) return false;
 		const main = this.focusedAttempt?.main ?? current;
-		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
+		const built = this.inlineDocument(main);
 		if (built.status !== 'ready') return this.originalChunks.every((chunk) => this.isChunkProgressComplete(chunk));
 		return this.originalChunks.every((chunk, chunkIndex) => {
 				const requiredAnchors = built.markers.filter((anchor) =>
@@ -1825,7 +1837,7 @@ export class PracticeView extends ItemView {
 		const activeId = this.documentProgress?.activeSentenceId;
 		if (!activeId) return;
 		const main = this.focusedAttempt?.main ?? session;
-		const anchor = this.findDocumentAnchor(activeId, main.document());
+		const anchor = this.findDocumentAnchor(activeId, main);
 		if (!anchor) return;
 		for (const bound of this.anchorBounds(main, anchor)) {
 			const chunk = this.originalChunks[bound.chunkIndex];
@@ -1840,7 +1852,7 @@ export class PracticeView extends ItemView {
 		// A separator left after an automatic jump belongs between sentences, not to the new sentence.
 		if (this.focusedAttempt && isLineSession(session) && /^[\s.,!?;:]*$/u.test(value)) {
 			const activeId = this.documentProgress?.activeSentenceId;
-			const anchor = activeId ? this.findDocumentAnchor(activeId, this.focusedAttempt.main.document()) : null;
+			const anchor = activeId ? this.findDocumentAnchor(activeId, this.focusedAttempt.main) : null;
 			const first = anchor ? this.anchorBounds(this.focusedAttempt.main, anchor)[0] : undefined;
 			const position = this.activeCanonicalPosition();
 			if (first && position?.chunkIndex === first.chunkIndex && position.offset === first.startOffset) {

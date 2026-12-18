@@ -106,6 +106,8 @@ export interface LineDocumentChunk {
 export interface LineSession extends TypingSession<LineSnapshot> {
 	/** Cached ordered presentation state for every selected chunk occurrence. */
 	document(): readonly LineDocumentChunk[];
+	/** Changes when the logical lines are recut, not when progress changes. */
+	documentLayoutVersion(): number;
 	/**
 	 * Re-cut the lines for a new width. The line being typed on keeps its words once any have been
 	 * typed; every line after it, and an untouched active line, is laid out again.
@@ -503,6 +505,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	let keys = createKeyRecorder(restore?.keyTallies ?? []);
 	let layout = config.layout;
 	const runs = chunks.map((chunk, index) => newRun(chunk, index, 0, layout, config.match));
+	let documentLayoutVersion = 0;
 	const document: LineDocumentChunk[] = runs.map((r) => ({ chunk: r.chunk, chunkIndex: r.chunkIndex, lines: r.presentation }));
 	let fixedAttemptId: string | null = restore?.attemptId ?? null;
 	const ensureAttemptId = (): string => {
@@ -1278,6 +1281,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	return {
 		style: 'lines',
 		document: () => document,
+		documentLayoutVersion: () => documentLayoutVersion,
 		snapshot,
 		typed,
 		pause(): void {
@@ -1324,6 +1328,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			layout = next;
 			const r = run;
 			if (!r || phase === 'finished' || done.includes(r)) return;
+			documentLayoutVersion++;
 			for (const future of runs.slice(r.chunkIndex + 1)) {
 				if (future.exactCode || done.includes(future) || future.typedByOffset.size > 0 || future.presentation.some((line) => line.status === 'completed' || line.typedRanges?.length)) continue;
 				const laidFuture = layoutLines(future.chunk.text, next);
