@@ -195,6 +195,60 @@ describe('inline document controls', () => {
 		expect(checked.mock.calls.length).toBeLessThanOrEqual(300);
 	});
 
+	it('renders long Unicode feedback without slicing the active prefix for every character', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+		const prefix = 'a😀b'.repeat(150);
+		const md = prefix + 'xy.';
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const session = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note', level: 1,
+		}, makeDeps());
+		const root = new TestElement('div', doc);
+		const stage = new LineStage({
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => session, level: () => 1, matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null, renderChunkOrigin: () => {}, pace: () => 40, afterRender: () => {},
+			sourceMarkdown: () => md, isSentenceComplete: () => false,
+			activeCanonicalPosition: (snapshot) => {
+				const snap = snapshot ?? session.snapshot();
+				const line = session.document()[snap.chunkIndex]?.lines[snap.lineIndex];
+				return line ? { chunkIndex: snap.chunkIndex, offset: utf16OffsetForCodePoints(line.text, line.cursor) } : null;
+			},
+		});
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+		stage.typed(prefix);
+		const chars = root.querySelectorAll('.ttr-char');
+		const marker = root.querySelectorAll('.ttr-sentence-btn')[0]!;
+		const markerWrites = vi.spyOn(marker, 'setAttribute');
+		const originalSlice = Object.getOwnPropertyDescriptor(String.prototype, 'slice')?.value as typeof String.prototype.slice;
+		let prefixSlices = 0;
+		const slice = vi.spyOn(String.prototype, 'slice').mockImplementation(function (this: string, start, end) {
+			if (start === 0 && this.valueOf() === md) prefixSlices++;
+			return originalSlice.call(this, start, end);
+		});
+		try {
+			const started = performance.now();
+			for (let index = 0; index < 30; index++) stage.typed(index % 2 === 0 ? prefix + 'z' : prefix);
+			if (process.env.TTR_MEASURE) {
+				process.stdout.write('long Unicode inline edits: ' + prefixSlices + ' slices, ' +
+					(performance.now() - started).toFixed(2) + ' ms\n');
+			}
+			stage.typed(prefix + 'z');
+			expect(chars[448]?.hasClass('ttr-correct')).toBe(true);
+			expect(chars[450]?.hasClass('ttr-wrong')).toBe(true);
+			expect(chars[451]?.hasClass('ttr-pending')).toBe(true);
+			stage.typed(prefix);
+			expect(chars[450]?.hasClass('ttr-pending')).toBe(true);
+		} finally {
+			slice.mockRestore();
+		}
+		expect(prefixSlices).toBeLessThan(160);
+		expect(markerWrites).not.toHaveBeenCalled();
+	});
+
 	it('refreshes reused sentence markers when completion changes without changing character spans', () => {
 		const doc = { activeElement: null as TestElement | null };
 		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });

@@ -28,7 +28,7 @@ import type { PluginSettings, TypingStyle } from '../core/settings';
 import type { Chunk, MatchOptions, Preset, SessionSummary } from '../core/types';
 import { createTypingSession } from '../modes/factory';
 import { clockSeconds, formatPercent, formatTime, progressText } from '../modes/line/display';
-import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSessionDeps } from '../modes/line/session';
+import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSessionDeps, LineSnapshot } from '../modes/line/session';
 import { lineStartOffsets, utf16OffsetForCodePoints } from '../modes/line/focused-attempt';
 import type { TypingSession, TypingSnapshot } from '../modes/types';
 import type { NoteChunks } from '../obsidian/note-chunks';
@@ -211,7 +211,7 @@ export class PracticeView extends ItemView {
 		renderChunkOrigin: (host, chunk) => this.renderChunkOrigin(host, chunk),
 		sourceMarkdown: (notePath) => this.sourceByPath.get(notePath),
 		documentSurface: () => this.documentSurface(),
-		activeCanonicalPosition: () => this.activeCanonicalPosition(),
+		activeCanonicalPosition: (snapshot) => this.activeCanonicalPosition(snapshot),
 		renderMarkdown: (markdown, el, sourcePath, component) => MarkdownRenderer.render(this.app, markdown, el, sourcePath, component),
 		onInlineFallback: (reason) => {
 			this.inlineFallbackReason = reason;
@@ -1224,10 +1224,10 @@ export class PracticeView extends ItemView {
 		return charsMatch(expected, actual, match) ? 'correct' : 'wrong';
 	}
 
-	private activeCanonicalPosition(): { chunkIndex: number; offset: number } | null {
+	private activeCanonicalPosition(position?: Pick<LineSnapshot, 'chunkIndex' | 'lineIndex'>): { chunkIndex: number; offset: number } | null {
 		const current = this.session;
 		if (!isLineSession(current)) return null;
-		const snapshot = current.snapshot();
+		const snapshot = position ?? current.snapshot();
 		const item = current.document()[snapshot.chunkIndex];
 		const line = item?.lines[snapshot.lineIndex];
 		if (!item || !line) return null;
