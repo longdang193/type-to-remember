@@ -3,9 +3,11 @@ import { chunkSections } from '../../core/chunk/chunk';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
 import { extractSections } from '../../core/extract/extract';
 import { DEFAULT_SETTINGS } from '../../core/settings';
+import { focusedAttemptContent, lineStartOffsets, utf16OffsetForCodePoints } from '../../modes/line/focused-attempt';
 import { createLineSession } from '../../modes/line/session';
 import type { LineSessionDeps } from '../../modes/line/session';
 import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
+import { buildInlineDocument } from './inline-document';
 import type { InlineDocumentBlock, InlineInputSegment } from './inline-document';
 import { LineStage } from './line-stage';
 import type { StageHost } from './stage';
@@ -291,5 +293,276 @@ describe('inline document controls', () => {
 		expect(listItems[1]?.querySelectorAll('.ttr-char').map((el) => el.textContent).join('')).toBe('Typeable bullet');
 
 		expect(renderedGaps.every((call) => call.sourcePath === 'folder/note.md')).toBe(true);
+	});
+
+	it('preserves retained correct and wrong feedback outside the active edit interval while clearing backspaced characters', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+
+		const md = 'First sentence. Second sentence.';
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const main = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const surfaceChunks = main.document().map((item) => ({
+			...item,
+			lines: item.lines.map((line) => ({
+				...line,
+				charStates: Array.from(line.text, (_ch, idx) => (idx === 17 ? 'wrong' : idx >= 16 ? 'correct' : 'pending')),
+			})),
+		}));
+
+		const host: StageHost = {
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => main,
+			level: () => 1,
+			matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null,
+			renderChunkOrigin: () => {},
+			pace: () => 40,
+			afterRender: () => {},
+			sourceMarkdown: (path) => (path === 'note.md' ? md : undefined),
+			documentSurface: () => surfaceChunks,
+			activeCanonicalPosition: () => {
+				const snap = main.snapshot();
+				const item = main.document()[snap.chunkIndex];
+				const line = item?.lines[snap.lineIndex];
+				const starts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
+				const lineStart = starts?.[snap.lineIndex];
+				if (!line || lineStart === undefined) return null;
+				const cursorCp = Array.from(line.typed.slice(0, line.cursor)).length;
+				return { chunkIndex: snap.chunkIndex, offset: lineStart + utf16OffsetForCodePoints(line.text, cursorCp) };
+			},
+		};
+
+		const root = new TestElement('div', doc);
+		const stage = new LineStage(host);
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+
+		const charClassAt = (idx: number): { correct: boolean; wrong: boolean; pending: boolean } => {
+			const span = root.querySelectorAll('.ttr-char')[idx]!;
+			return {
+				correct: span.hasClass('ttr-correct'),
+				wrong: span.hasClass('ttr-wrong'),
+				pending: span.hasClass('ttr-pending'),
+			};
+		};
+
+		expect(charClassAt(0)).toEqual({ correct: false, wrong: false, pending: true });
+		expect(charClassAt(16)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(17)).toEqual({ correct: false, wrong: true, pending: false });
+
+		stage.typed('Fx');
+		expect(charClassAt(0)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(1)).toEqual({ correct: false, wrong: true, pending: false });
+		expect(charClassAt(2)).toEqual({ correct: false, wrong: false, pending: true });
+		expect(charClassAt(16)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(17)).toEqual({ correct: false, wrong: true, pending: false });
+
+		stage.typed('F');
+		expect(charClassAt(0)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(1)).toEqual({ correct: false, wrong: false, pending: true });
+		expect(charClassAt(16)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(17)).toEqual({ correct: false, wrong: true, pending: false });
+
+		stage.typed('');
+		expect(charClassAt(0)).toEqual({ correct: false, wrong: false, pending: true });
+		expect(charClassAt(16)).toEqual({ correct: true, wrong: false, pending: false });
+		expect(charClassAt(17)).toEqual({ correct: false, wrong: true, pending: false });
+	});
+
+	it('clears backspaced characters across surface line boundaries without overwriting prior or later retained feedback', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+
+		const md = 'One two three four five. Six seven eight. Nine ten eleven twelve.';
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const main = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const built = buildInlineDocument(main.document(), new Map([['note.md', md]]));
+		if (built.status !== 'ready') throw new Error('Expected ready inline document');
+		const secondMarker = built.markers[1]!;
+		const focusedContent = focusedAttemptContent(chunks, main.document(), secondMarker);
+		if (!focusedContent) throw new Error('Expected focused attempt content at second sentence');
+		const focused = createLineSession(
+			focusedContent.chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		const firstSentenceOffset = focusedContent.startOffset;
+		const thirdSentenceOffset = md.indexOf('Nine ten eleven twelve.');
+		const surfaceChunks = main.document().map((item) => {
+			const starts = lineStartOffsets(item.chunk.text, item.lines)!;
+			return {
+				...item,
+				lines: item.lines.map((line, lineIdx) => {
+					const lineStart = starts[lineIdx]!;
+					return {
+						...line,
+						charStates: Array.from(line.text, (_ch, idx) => {
+							const offset = lineStart + idx;
+							if (offset < firstSentenceOffset) return 'correct';
+							if (offset >= thirdSentenceOffset) return offset === thirdSentenceOffset + 1 ? 'wrong' : 'correct';
+							return 'pending';
+						}),
+					};
+				}),
+			};
+		});
+		expect(surfaceChunks[0]!.lines.length).toBeGreaterThan(1);
+
+		const host: StageHost = {
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => focused,
+			level: () => 1,
+			matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null,
+			renderChunkOrigin: () => {},
+			pace: () => 40,
+			afterRender: () => {},
+			sourceMarkdown: (path) => (path === 'note.md' ? md : undefined),
+			documentSurface: () => surfaceChunks,
+			activeCanonicalPosition: () => {
+				const snap = focused.snapshot();
+				const item = focused.document()[snap.chunkIndex];
+				const line = item?.lines[snap.lineIndex];
+				const starts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
+				const lineStart = starts?.[snap.lineIndex];
+				if (!line || lineStart === undefined) return null;
+				const cursorCp = Array.from(line.typed.slice(0, line.cursor)).length;
+				return {
+					chunkIndex: focusedContent.firstChunkIndex + snap.chunkIndex,
+					offset: (snap.chunkIndex === 0 ? focusedContent.startOffset : 0) + lineStart + utf16OffsetForCodePoints(line.text, cursorCp),
+				};
+			},
+		};
+
+		const root = new TestElement('div', doc);
+		const stage = new LineStage(host);
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+
+		const charSpan = (offset: number): TestElement => root.querySelectorAll('.ttr-char')[offset]!;
+
+		stage.typed('Six seven eight. ');
+		expect(charSpan(0).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(firstSentenceOffset).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(thirdSentenceOffset - 1).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(thirdSentenceOffset).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(thirdSentenceOffset + 1).hasClass('ttr-wrong')).toBe(true);
+
+		stage.typed('Six seven eight.');
+		expect(charSpan(thirdSentenceOffset - 1).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(thirdSentenceOffset).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(thirdSentenceOffset + 1).hasClass('ttr-wrong')).toBe(true);
+
+		stage.typed('');
+		expect(charSpan(0).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(firstSentenceOffset).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(thirdSentenceOffset).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(thirdSentenceOffset + 1).hasClass('ttr-wrong')).toBe(true);
+	});
+
+	it('clears a pre-existing restored partial on backspace without touching retained feedback after it', () => {
+		const doc = { activeElement: null as TestElement | null };
+		vi.stubGlobal('window', { getComputedStyle: () => ({ paddingLeft: '0', paddingRight: '0' }) });
+
+		const md = 'Congestion control. Next sentence.';
+		const chunks = chunkSections(extractSections(md, DEFAULT_EXTRACT_OPTIONS), 'note.md');
+		const main = createLineSession(
+			chunks,
+			{
+				preset: { kind: 'none' },
+				layout: { kind: 'words' },
+				match: DEFAULT_MATCH_OPTIONS,
+				thresholds: DEFAULT_THRESHOLDS,
+				dayStartsAt: DEFAULT_DAY_STARTS_AT,
+				source: 'note',
+				level: 1,
+			},
+			makeDeps(),
+		);
+		main.typed('Congestion');
+		const nextOffset = md.indexOf('Next sentence.');
+		const surfaceChunks = main.document().map((item) => ({
+			...item,
+			lines: item.lines.map((line) => ({
+				...line,
+				charStates: Array.from(line.text, (_ch, idx) => (idx < 10 || idx >= nextOffset ? 'correct' : 'pending')),
+			})),
+		}));
+
+		const host: StageHost = {
+			settings: () => ({ ...DEFAULT_SETTINGS, inputPosition: 'inline', lineLayout: 'words', level: 1 }),
+			session: () => main,
+			level: () => 1,
+			matchOptions: () => DEFAULT_MATCH_OPTIONS,
+			column: () => null,
+			renderChunkOrigin: () => {},
+			pace: () => 40,
+			afterRender: () => {},
+			sourceMarkdown: (path) => (path === 'note.md' ? md : undefined),
+			documentSurface: () => surfaceChunks,
+			activeCanonicalPosition: () => {
+				const snap = main.snapshot();
+				const item = main.document()[snap.chunkIndex];
+				const line = item?.lines[snap.lineIndex];
+				const starts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
+				const lineStart = starts?.[snap.lineIndex];
+				if (!line || lineStart === undefined) return null;
+				const cursorCp = Array.from(line.typed.slice(0, line.cursor)).length;
+				return { chunkIndex: snap.chunkIndex, offset: lineStart + utf16OffsetForCodePoints(line.text, cursorCp) };
+			},
+		};
+
+		const root = new TestElement('div', doc);
+		const stage = new LineStage(host);
+		stage.mount(root as unknown as HTMLElement);
+		stage.render();
+
+		const charSpan = (idx: number): TestElement => root.querySelectorAll('.ttr-char')[idx]!;
+		expect(charSpan(9).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(10).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(nextOffset).hasClass('ttr-correct')).toBe(true);
+
+		stage.typed('Congestio');
+		expect(charSpan(8).hasClass('ttr-correct')).toBe(true);
+		expect(charSpan(9).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(nextOffset).hasClass('ttr-correct')).toBe(true);
+
+		stage.typed('');
+		expect(charSpan(0).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(9).hasClass('ttr-pending')).toBe(true);
+		expect(charSpan(nextOffset).hasClass('ttr-correct')).toBe(true);
 	});
 });

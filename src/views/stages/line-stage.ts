@@ -113,6 +113,7 @@ export class LineStage implements Stage {
 	private sourceState: SourceRenderState | null = null;
 	private activeSegKey: string | null = null;
 	private activePrefix = '';
+	private liveEdit: { chunkIndex: number; lineId: string; startOffset: number; typedEndOffset: number } | null = null;
 	private inlineCaretSpan: HTMLElement | null = null;
 	private inlineCaretPrompt: HTMLElement | null = null;
 	private activeSentenceId: string | null = null;
@@ -128,6 +129,7 @@ export class LineStage implements Stage {
 
 	destroy(): void {
 		this.relayoutPending = true;
+		this.liveEdit = null;
 		this.sourceState?.component.unload();
 		this.sourceState = null;
 	}
@@ -149,7 +151,7 @@ export class LineStage implements Stage {
 		if (snap.phase === 'finished' || snap.phase === 'paused') return false;
 		const match = this.host.matchOptions();
 		if (!match.backspace && !match.stopOnError) return false;
-		const active = session.document()[snap.chunksDone]?.lines[snap.lineIndex];
+		const active = session.document()[snap.chunkIndex]?.lines[snap.lineIndex];
 		if (!active) return false;
 		const chars = Array.from(active.inputValue ?? '');
 		if (chars.length === 0) return false;
@@ -163,6 +165,7 @@ export class LineStage implements Stage {
 		} else {
 			this.updateInlineInput(session, nextSnap);
 		}
+		this.refreshSentenceMarkers();
 		return true;
 	}
 
@@ -195,7 +198,7 @@ export class LineStage implements Stage {
 
 	/** Identifies which line is active, so a change means the line rows must be rebuilt. */
 	private snapshotKey(snap: LineSnapshot): string {
-		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunksDone}:${snap.lineIndex}`;
+		return `${snap.phase}:${snap.chunk?.id ?? ''}:${snap.chunkIndex}:${snap.lineIndex}`;
 	}
 
 	tick(): void {
@@ -353,6 +356,7 @@ export class LineStage implements Stage {
 		// The source-aware renderer exposes answer text. Fade and Hint therefore use
 		// the established masked Inline surface, which keeps the real input in place.
 		if (this.host.level() !== 1) {
+			this.liveEdit = null;
 			this.sourceDoc = null;
 			this.projectionDoc = null;
 			this.sourceSurfaceChunks = [];
@@ -365,6 +369,7 @@ export class LineStage implements Stage {
 		const built = this.resolveSourceDocument(surfaceChunks);
 		if (built?.status === 'fallback') {
 			this.triggerInlineFallback(built.reason, false);
+			this.liveEdit = null;
 			this.sourceDoc = null;
 			this.projectionDoc = null;
 			this.sourceSurfaceChunks = [];
@@ -382,6 +387,7 @@ export class LineStage implements Stage {
 			return;
 		}
 
+		this.liveEdit = null;
 		this.sourceDoc = null;
 		this.projectionDoc = null;
 		this.sourceSurfaceChunks = [];
@@ -400,6 +406,7 @@ export class LineStage implements Stage {
 		this.sourceState = null;
 		this.activeSegKey = null;
 		this.activePrefix = '';
+		this.liveEdit = null;
 		this.clearInlineCaret();
 		this.activeSentenceId = null;
 		this.linesEl?.removeClass('ttr-inline-doc');
@@ -516,6 +523,7 @@ export class LineStage implements Stage {
 			labelWithHiddenText(this.input, 'Type the active line');
 		}
 		if (this.input.parentElement !== host) host.appendChild(this.input);
+		this.liveEdit = null;
 		this.updateInlineInput(this.line(), snap);
 		this.host.afterRender();
 		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
@@ -553,6 +561,7 @@ export class LineStage implements Stage {
 			labelWithHiddenText(this.input, 'Type the active line');
 		}
 		if (this.input.parentElement !== host) host.appendChild(this.input);
+		this.liveEdit = null;
 		this.updateInlineInput(this.line(), snap);
 		this.host.afterRender();
 		if (snap.phase !== 'paused' && this.input?.ownerDocument.activeElement !== this.input) this.input?.focus({ preventScroll: true });
@@ -568,7 +577,7 @@ export class LineStage implements Stage {
 
 	/** Update the active line and caret without walking or reconciling the rest of the document. */
 	private updateInlineInput(session: LineSession | null, snap: LineSnapshot): void {
-		const active = session?.document()[snap.chunksDone]?.lines[snap.lineIndex] ?? null;
+		const active = session?.document()[snap.chunkIndex]?.lines[snap.lineIndex] ?? null;
 
 		if (!this.input) {
 			return;
@@ -576,21 +585,24 @@ export class LineStage implements Stage {
 		const input = this.input;
 		if (active && this.sourceDoc?.status === 'ready' && this.sourceState && this.projectionDoc?.status === 'ready') {
 			const typedChars = Array.from(active.typed);
-			const item = session?.document()[snap.chunksDone];
+			const cursorCodePoints = active.cursor;
+			const typedStart = Math.max(0, cursorCodePoints - typedChars.length);
+			const item = session?.document()[snap.chunkIndex];
 			const projectionStarts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
 			const lineStart = projectionStarts?.[snap.lineIndex] ?? 0;
 			const auto = new Set(active.autoConsumedOffsets ?? []);
 			const synthetic = item ? syntheticStructuralJoinOffsets(item.chunk) : new Set<number>();
 			const typedPrefix = (end: number): string => {
 				let result = '';
-				for (let index = 0; index < Math.min(end, typedChars.length); index++) {
-					const offset = lineStart + Array.from(active.text).slice(0, index).join('').length;
+				for (let index = 0; index < Math.min(Math.max(0, end - typedStart), typedChars.length); index++) {
+					const lineCharIndex = typedStart + index;
+					const offset = lineStart + utf16OffsetForCodePoints(active.text, lineCharIndex);
 					if (!auto.has(offset) && !synthetic.has(offset)) result += typedChars[index] ?? '';
 				}
 				return result;
 			};
 			const projectionSegments = this.projectionDoc.segmentsByLineId.get(active.id) ?? [];
-			const projectionSeg = this.activeSegmentFor(projectionSegments, typedChars.length);
+			const projectionSeg = this.activeSegmentFor(projectionSegments, cursorCodePoints);
 			if (!projectionSeg) {
 				if (input.value !== (active.inputValue ?? '')) input.value = active.inputValue ?? '';
 				input.disabled = snap.phase === 'paused';
@@ -598,18 +610,19 @@ export class LineStage implements Stage {
 				return;
 			}
 			const rawValue = Array.from(active.inputValue ?? '');
-			const rawPrefix = typedPrefix(projectionSeg.charStart);
-			const segTyped = rawValue.slice(Array.from(rawPrefix).length).join('');
-			this.activePrefix = rawPrefix;
+			const typedBeforeSegment = typedPrefix(projectionSeg.charStart);
+			const expectedPrefix = Array.from(active.text).slice(0, typedStart).join('');
+			const segTyped = rawValue.slice(Array.from(typedBeforeSegment).length).join('');
+			this.activePrefix = expectedPrefix + typedBeforeSegment;
 			const canonical = this.host.activeCanonicalPosition?.() ?? null;
 			if (!canonical) {
+				this.liveEdit = null;
 				this.activeSegKey = projectionSeg.key;
 				for (const seg of projectionSegments) {
 					const dom = this.sourceState.segments.get(seg.key);
 					if (dom) this.updateSourceSegmentProgress(dom, active, seg, seg.key === projectionSeg.key);
 				}
 				const segDom = this.sourceState.segments.get(projectionSeg.key);
-				const cursorCodePoints = Array.from(active.typed.slice(0, active.cursor)).length;
 				if (segDom) this.setInlineCaret(segDom, Math.max(0, cursorCodePoints - projectionSeg.charStart));
 				else this.clearInlineCaret();
 				this.updateActiveSentenceAt(active.id, cursorCodePoints);
@@ -638,12 +651,27 @@ export class LineStage implements Stage {
 			const surfaceSeg = surfaceSegments.find((seg, index) =>
 				lineCharOffset >= seg.charStart && (lineCharOffset < seg.charEnd || index === surfaceSegments.length - 1 && lineCharOffset === seg.charEnd));
 			const segDom = surfaceSeg ? this.sourceState.segments.get(surfaceSeg.key) : undefined;
-			if (surfaceLine && surfaceLineStart !== undefined && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
+			if (surfaceChunk && starts && surfaceLine && surfaceLineStart !== undefined && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
 				const localOffset = Math.min(segDom.spans.length, lineCharOffset - surfaceSeg.charStart);
 				this.setInlineCaret(segDom, localOffset);
-				const activeCursorCodePoints = Array.from(active.typed.slice(0, active.cursor)).length;
-				const activeStartOffset = canonical.offset - utf16OffsetForCodePoints(active.text, activeCursorCodePoints);
-				this.updateCanonicalCharacterFeedback(active, activeStartOffset, surfaceLine, surfaceLineStart, surfaceSegments, surfaceSeg.key);
+				const activeTypedStartUtf16 = utf16OffsetForCodePoints(active.text, typedStart);
+				const activeTypedEndUtf16 = utf16OffsetForCodePoints(active.text, cursorCodePoints);
+				const activeStartOffset = canonical.offset - (activeTypedEndUtf16 - activeTypedStartUtf16);
+				const activeTypedEndOffset = canonical.offset;
+				const prev = this.liveEdit;
+				const prevTypedEndOffset = prev &&
+					prev.chunkIndex === canonical.chunkIndex &&
+					prev.lineId === active.id &&
+					prev.startOffset === activeStartOffset
+					? prev.typedEndOffset
+					: activeTypedEndOffset;
+				this.updateCanonicalCharacterFeedback(active, activeStartOffset, activeTypedStartUtf16, activeTypedEndOffset, prevTypedEndOffset, surfaceChunk, starts);
+				this.liveEdit = {
+					chunkIndex: canonical.chunkIndex,
+					lineId: active.id,
+					startOffset: activeStartOffset,
+					typedEndOffset: activeTypedEndOffset,
+				};
 				this.updateActiveSentenceAt(surfaceLine.id, lineCharOffset);
 				if (this.activeSegKey && this.activeSegKey !== surfaceSeg.key) {
 					this.sourceState.segments.get(this.activeSegKey)?.row.removeClass('ttr-inline-active');
@@ -651,6 +679,7 @@ export class LineStage implements Stage {
 				this.activeSegKey = surfaceSeg.key;
 				for (const seg of surfaceSegments) this.sourceState.segments.get(seg.key)?.row.toggleClass('ttr-inline-active', seg.key === surfaceSeg.key);
 			} else {
+				this.liveEdit = null;
 				this.clearInlineCaret();
 				this.updateActiveSentenceAt('', -1);
 			}
@@ -667,7 +696,7 @@ export class LineStage implements Stage {
 			this.activePrefix = '';
 			const rendered = this.inlineLines.get(active.id);
 			if (rendered) this.updateInlineProgress(rendered, active);
-			if (rendered) this.setInlineCaret(rendered, Array.from(active.typed.slice(0, active.cursor)).length);
+			if (rendered) this.setInlineCaret(rendered, active.cursor);
 			if (input.value !== (active.inputValue ?? '')) input.value = active.inputValue ?? '';
 			input.disabled = snap.phase === 'paused';
 			if (input.ownerDocument.activeElement === input && !input.classList.contains('ttr-composing')) {
@@ -734,32 +763,47 @@ export class LineStage implements Stage {
 	private updateCanonicalCharacterFeedback(
 		active: LineDocumentLine,
 		activeStartOffset: number,
-		surfaceLine: LineDocumentLine,
-		surfaceLineStart: number,
-		segments: readonly InlineInputSegment[],
-		activeSegmentKey: string,
+		activeTypedStartUtf16: number,
+		activeTypedEndOffset: number,
+		prevTypedEndOffset: number,
+		surfaceChunk: LineDocumentChunk,
+		surfaceStarts: readonly number[],
 	): void {
-		const activeEndOffset = activeStartOffset + active.text.length;
+		const sourceDoc = this.sourceDoc;
+		const updateEndOffset = Math.max(activeTypedEndOffset, prevTypedEndOffset);
+		if (updateEndOffset <= activeStartOffset || sourceDoc?.status !== 'ready') return;
 		const activeChars = Array.from(active.text);
-		const sourceOffsets: number[] = [];
-		let sourceOffset = surfaceLineStart;
-		for (const character of surfaceLine.text) {
-			sourceOffsets.push(sourceOffset);
-			sourceOffset += character.length;
-		}
-		const surfaceChars = Array.from(surfaceLine.text);
-		for (const segment of segments) {
-			const dom = this.sourceState?.segments.get(segment.key);
-			if (!dom) continue;
-			for (let local = 0; local < dom.spans.length; local++) {
-				const surfaceCharIndex = segment.charStart + local;
-				const charOffset = sourceOffsets[surfaceCharIndex];
-				if (charOffset === undefined || charOffset < activeStartOffset || charOffset >= activeEndOffset) continue;
-				const activeCharIndex = Array.from(active.text.slice(0, charOffset - activeStartOffset)).length;
-				if (surfaceChars[surfaceCharIndex] !== activeChars[activeCharIndex]) continue;
-				this.setSourceCharacterState(dom, local, active.charStates[activeCharIndex] ?? 'pending');
+		for (let lineIdx = 0; lineIdx < surfaceChunk.lines.length; lineIdx++) {
+			const line = surfaceChunk.lines[lineIdx];
+			const lineStart = surfaceStarts[lineIdx];
+			if (!line || lineStart === undefined) continue;
+			const lineEnd = lineStart + line.text.length;
+			if (lineEnd <= activeStartOffset || lineStart >= updateEndOffset) continue;
+			const segments = sourceDoc.segmentsByLineId.get(line.id) ?? [];
+			if (segments.length === 0) continue;
+			const sourceOffsets: number[] = [];
+			let sourceOffset = lineStart;
+			for (const character of line.text) {
+				sourceOffsets.push(sourceOffset);
+				sourceOffset += character.length;
 			}
-			dom.row.toggleClass('ttr-inline-active', segment.key === activeSegmentKey);
+			const surfaceChars = Array.from(line.text);
+			for (const segment of segments) {
+				const dom = this.sourceState?.segments.get(segment.key);
+				if (!dom) continue;
+				for (let local = 0; local < dom.spans.length; local++) {
+					const surfaceCharIndex = segment.charStart + local;
+					const charOffset = sourceOffsets[surfaceCharIndex];
+					if (charOffset === undefined || charOffset < activeStartOffset || charOffset >= updateEndOffset) continue;
+					if (charOffset >= activeTypedEndOffset) {
+						this.setSourceCharacterState(dom, local, 'pending');
+						continue;
+					}
+					const activeCharIndex = Array.from(active.text.slice(0, activeTypedStartUtf16 + (charOffset - activeStartOffset))).length;
+					if (surfaceChars[surfaceCharIndex] !== activeChars[activeCharIndex]) continue;
+					this.setSourceCharacterState(dom, local, active.charStates[activeCharIndex] ?? 'pending');
+				}
+			}
 		}
 	}
 

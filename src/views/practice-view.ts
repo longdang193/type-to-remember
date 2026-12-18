@@ -139,8 +139,9 @@ export class PracticeView extends ItemView {
 	private drill: string[] | null = null;
 	private session: TypingSession | null = null;
 	private originalChunks: Chunk[] = [];
-	private focusedAttempt: { main: LineSession; content: FocusedAttemptContent; excludedFrom: number } | null = null;
+	private focusedAttempt: { main: LineSession; content: FocusedAttemptContent } | null = null;
 	private documentProgress: CheckpointDocumentProgress | null = null;
+	private readonly restoredUneditedRanges = new Set<string>();
 	private readonly documentMetrics = new Map<string, CheckpointChunkMetrics | undefined>();
 	private mainClockExcludedMs = 0;
 	private mainClockFrozenAt: number | null = null;
@@ -644,6 +645,7 @@ export class PracticeView extends ItemView {
 		this.originalChunks = [];
 		this.focusedAttempt = null;
 		this.documentProgress = null;
+		this.restoredUneditedRanges.clear();
 		this.documentMetrics.clear();
 		this.mainClockExcludedMs = 0;
 		this.mainClockFrozenAt = null;
@@ -856,6 +858,8 @@ export class PracticeView extends ItemView {
 			this.activeCheckpoint = { store, notePath: wholeNote, markdownFingerprint, config, writer };
 		}
 		this.documentProgress = restoredState?.documentProgress ?? null;
+		this.restoredUneditedRanges.clear();
+		for (const range of this.documentProgress?.ranges ?? []) this.restoredUneditedRanges.add(range.rangeId);
 		for (const entry of restoredState?.characters ?? []) this.documentMetrics.set(entry.chunkId, entry.metrics);
 
 		this.session = createTypingSession(
@@ -922,7 +926,10 @@ export class PracticeView extends ItemView {
 			if (!explicit) return;
 			session.finish();
 			const cpMeta = this.activeCheckpoint;
-			const summary = session.toSummary();
+				const rawSummary = session.toSummary();
+				const summary = rawSummary && this.focusedAttempt
+					? this.projectDocumentSummary(rawSummary)
+					: rawSummary;
 			if (!summary) {
 				await cpMeta.writer?.close(false);
 				cpMeta.writer = null;
@@ -1007,8 +1014,7 @@ export class PracticeView extends ItemView {
 	private mainClockNow(): number {
 		if (this.mainClockFrozenAt !== null) return this.mainClockFrozenAt;
 		const now = this.services.deps.now();
-		const excluded = this.focusedAttempt ? now - this.focusedAttempt.excludedFrom : 0;
-		this.mainClockLastValue = now - this.mainClockExcludedMs - excluded;
+		this.mainClockLastValue = now - this.mainClockExcludedMs;
 		return this.mainClockLastValue;
 	}
 
@@ -1025,29 +1031,18 @@ export class PracticeView extends ItemView {
 		if (!main || this.resultsShown) return;
 		if (isLineSession(current) && !restoringCheckpointChoice) this.captureDocumentProgress(current);
 		if (this.isAnchorComplete(main, anchor)) return;
-		const content = focusedAttemptContent(this.originalChunks, main.document(), anchor);
-		if (!content) return;
+		const target = focusedAttemptContent(this.originalChunks, main.document(), anchor);
+		if (!target || !main.activatePosition(target.firstChunkIndex, target.startOffset)) return;
 		this.documentProgress ??= { activeSentenceId: null, ranges: [] };
-		const currentCheckpoint = isLineSession(current) ? this.checkpointForSession(current) : null;
 		this.documentProgress.activeSentenceId = anchor.id;
-
-		const settings = this.services.settings.get();
-		const restore = currentCheckpoint
-			? this.restoreProjection(currentCheckpoint, content, true)
-			: undefined;
-		const attempt = createTypingSession('lines', content.chunks, {
-			preset: this.preset,
-			match: this.matchOptions,
-			thresholds: toThresholds(settings),
-			dayStartsAt: dayStartMinutes(settings),
-			source: this.selection?.source === 'random' ? 'random' : (this.selection?.entries.length ?? 0) > 1 ? 'multi' : 'note',
-			level: this.level,
-			restore,
-		}, this.services.deps);
-		if (restore && !this.pendingResumeChoice) attempt.resume();
-		const excludedFrom = this.focusedAttempt?.excludedFrom ?? this.services.deps.now();
-		this.focusedAttempt = { main, content, excludedFrom };
-		this.session = attempt;
+		const content: FocusedAttemptContent = {
+			chunks: this.originalChunks,
+			firstChunkIndex: 0,
+			firstChunkIsPartial: false,
+			startOffset: 0,
+		};
+		this.focusedAttempt = { main, content };
+		this.session = main;
 		this.saved = false;
 		this.resultsShown = false;
 		if (this.stage instanceof LineStage) {
@@ -1072,20 +1067,17 @@ export class PracticeView extends ItemView {
 			const chunk = canonical[chunkIndex]?.chunk;
 			if (chunk) statesByChunk.set(chunkIndex, Array.from(chunk.text, () => 'pending'));
 		}
-		for (const range of this.documentProgress?.ranges ?? []) {
-			const chunkIndex = this.originalChunks.findIndex((chunk) => chunk.id === range.chunkId);
+		for (let chunkIndex = 0; chunkIndex < this.originalChunks.length; chunkIndex++) {
 			const chunk = this.originalChunks[chunkIndex];
 			const states = statesByChunk.get(chunkIndex);
 			if (!chunk || !states) continue;
-			const autoConsumed = new Set(range.autoConsumedOffsets ?? []);
-			let offset = range.startOffset;
-			for (const typed of Array.from(range.typed)) {
-				const expected = Array.from(chunk.text.slice(offset))[0];
-				const charIndex = Array.from(chunk.text.slice(0, offset)).length;
-				if (expected !== undefined && charIndex < states.length && !autoConsumed.has(offset)) {
-					states[charIndex] = charsMatch(expected, typed, this.matchOptions) ? 'correct' : 'wrong';
-				}
-				offset += expected?.length ?? typed.length;
+			let offset = 0;
+			let charIndex = 0;
+			for (const expected of chunk.text) {
+				const state = this.documentCharacterState(chunk, offset, expected);
+				if (state !== null) states[charIndex] = state;
+				offset += expected.length;
+				charIndex++;
 			}
 		}
 		const current = this.session;
@@ -1101,14 +1093,24 @@ export class PracticeView extends ItemView {
 					const line = item.lines[lineIndex];
 					const lineStart = starts[lineIndex];
 					if (!line || lineStart === undefined) continue;
-					let offset: number = baseOffset + lineStart;
-					let codePointIndex = 0;
-					for (const character of line.text) {
-						const state = line.charStates[codePointIndex];
-						const originalIndex = Array.from(sourceChunk.text.slice(0, offset)).length;
-						if (state && state !== 'pending' && originalIndex < states.length) states[originalIndex] = state;
-						offset += character.length;
-						codePointIndex++;
+					const expected = Array.from(line.text);
+					const typedRanges = line.typedRanges?.length
+						? line.typedRanges
+						: line.typed !== '' ? [{ start: 0, text: line.typed }] : [];
+					const match = isExactCodeChunk(sourceChunk)
+						? { ...this.matchOptions, punctuationStrict: true }
+						: this.matchOptions;
+					for (const range of typedRanges) {
+						const actualCharacters = Array.from(range.text);
+						const rangeEnd = Math.max(range.start + actualCharacters.length, range.end ?? 0);
+						for (let lineCharIndex = range.start; lineCharIndex < rangeEnd; lineCharIndex++) {
+							const canonicalOffset = baseOffset + lineStart + utf16OffsetForCodePoints(line.text, lineCharIndex);
+							const actual = actualCharacters[lineCharIndex - range.start];
+						const originalIndex = Array.from(sourceChunk.text.slice(0, canonicalOffset)).length;
+							if (originalIndex >= states.length) continue;
+							if ((line.autoConsumedOffsets ?? []).includes(canonicalOffset) || actual === undefined) states[originalIndex] = 'pending';
+							else states[originalIndex] = charsMatch(expected[lineCharIndex] ?? '', actual, match) ? 'correct' : 'wrong';
+						}
 					}
 				}
 			}
@@ -1130,20 +1132,42 @@ export class PracticeView extends ItemView {
 		});
 	}
 
+	private documentCharacterState(
+		chunk: Chunk,
+		offset: number,
+		expected: string,
+	): LineDocumentLine['charStates'][number] | null {
+		const ranges = this.documentProgress?.ranges ?? [];
+		let range = undefined as (typeof ranges)[number] | undefined;
+		for (let index = ranges.length - 1; index >= 0; index--) {
+			const candidate = ranges[index];
+			if (candidate?.chunkId === chunk.id && offset >= candidate.startOffset && offset < candidate.endOffset) {
+				range = candidate;
+				break;
+			}
+		}
+		if (!range) return null;
+		if ((range.autoConsumedOffsets ?? []).includes(offset)) return 'pending';
+		const rangeIndex = Array.from(chunk.text.slice(range.startOffset, offset)).length;
+		const actual = Array.from(range.typed)[rangeIndex];
+		if (actual === undefined) return 'pending';
+		const match = isExactCodeChunk(chunk) ? { ...this.matchOptions, punctuationStrict: true } : this.matchOptions;
+		return charsMatch(expected, actual, match) ? 'correct' : 'wrong';
+	}
+
 	private activeCanonicalPosition(): { chunkIndex: number; offset: number } | null {
 		const current = this.session;
-		if (!this.focusedAttempt || !isLineSession(current)) return null;
+		if (!isLineSession(current)) return null;
 		const snapshot = current.snapshot();
-		const item = current.document()[snapshot.chunksDone];
+		const item = current.document()[snapshot.chunkIndex];
 		const line = item?.lines[snapshot.lineIndex];
 		if (!item || !line) return null;
 		const starts = lineStartOffsets(item.chunk.text, item.lines);
 		const lineStart = starts?.[snapshot.lineIndex];
 		if (lineStart === undefined) return null;
-		const cursorCodePoints = Array.from(line.typed.slice(0, line.cursor)).length;
 		return {
-			chunkIndex: this.focusedAttempt.content.firstChunkIndex + item.chunkIndex,
-			offset: (item.chunkIndex === 0 ? this.focusedAttempt.content.startOffset : 0) + lineStart + utf16OffsetForCodePoints(line.text, cursorCodePoints),
+			chunkIndex: item.chunkIndex,
+			offset: lineStart + utf16OffsetForCodePoints(line.text, line.cursor),
 		};
 	}
 
@@ -1279,34 +1303,49 @@ export class PracticeView extends ItemView {
 			return;
 		}
 		for (const anchor of built.markers) {
-			for (const bounds of this.anchorBounds(main, anchor)) {
-				const projectionIndex = this.focusedAttempt ? bounds.chunkIndex - baseIndex : bounds.chunkIndex;
-				const entry = checkpoint.characters[projectionIndex];
+			const boundsList = this.anchorBounds(main, anchor);
+			const isActiveAnchor = this.focusedAttempt !== null && this.documentProgress.activeSentenceId === anchor.id;
+			for (const [rangeIndex, bounds] of boundsList.entries()) {
 				const sourceChunk = this.originalChunks[bounds.chunkIndex];
-				if (!entry || !sourceChunk || projectionIndex < 0) continue;
-				const projectionStart = this.focusedAttempt && projectionIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
-				const projectionStartCp = Array.from(sourceChunk.text.slice(0, projectionStart)).length;
-				const startCp = Array.from(sourceChunk.text.slice(0, bounds.startOffset)).length;
-				const endCp = Array.from(sourceChunk.text.slice(0, bounds.endOffset)).length;
-				const typed = Array.from(entry.typed);
-				if (startCp < projectionStartCp || endCp <= projectionStartCp) continue;
-				const rangeTyped = typed.slice(startCp - projectionStartCp, endCp - projectionStartCp).join('');
+				if (!sourceChunk) continue;
+				const lineRange = anchor.ranges[rangeIndex];
+				const item = main.document()[bounds.chunkIndex];
+				const line = lineRange ? item?.lines[lineRange.lineIndex] : undefined;
+				const lineStart = item && lineRange ? lineStartOffsets(item.chunk.text, item.lines)?.[lineRange.lineIndex] : undefined;
+				if (!line || lineStart === undefined) continue;
+				const startCp = Array.from(sourceChunk.text.slice(lineStart, bounds.startOffset)).length;
+				const endCp = Array.from(sourceChunk.text.slice(lineStart, bounds.endOffset)).length;
+				const typedRanges = line.typedRanges?.length
+					? line.typedRanges
+					: line.typed !== '' ? [{ start: 0, text: line.typed, end: Array.from(line.typed).length }] : [];
+				const liveRange = typedRanges.find((range) =>
+					range.start <= startCp && Math.max(range.start + Array.from(range.text).length, range.end ?? 0) > startCp);
+				const rangeTyped = liveRange
+					? Array.from(liveRange.text).slice(startCp - liveRange.start, endCp - liveRange.start).join('')
+					: '';
 				const rangeId = `${sourceChunk.id}:${bounds.startOffset}:${bounds.endOffset}`;
+				if (liveRange !== undefined) this.restoredUneditedRanges.delete(rangeId);
 				const priorRange = [...this.documentProgress.ranges].reverse().find((range) => range.rangeId === rangeId);
-				const autoConsumedOffsets = (entry.autoConsumedOffsets ?? [])
-					.map((offset) => offset + projectionStart)
+				const autoConsumedOffsets = (line.autoConsumedOffsets ?? [])
 					.filter((offset) => offset >= bounds.startOffset && offset < bounds.endOffset);
-				const isActiveRange = this.focusedAttempt !== null && this.documentProgress.activeSentenceId === anchor.id;
-				const hasInput = isActiveRange || rangeTyped !== '' && (!priorRange || priorRange.typed !== rangeTyped) ||
-					!priorRange && (autoConsumedOffsets.length > 0 || entry.completed);
+				const rangeEdited = liveRange !== undefined;
+				const preserveUneditedRestore = !rangeEdited && this.restoredUneditedRanges.has(rangeId);
+				const clearedPrior = !preserveUneditedRestore && priorRange !== undefined && priorRange.typed !== '' && rangeTyped === '';
+				const isActiveRange = isActiveAnchor && !preserveUneditedRestore;
+				const hasInput = isActiveRange || rangeEdited || clearedPrior ||
+					rangeTyped !== '' && (!priorRange || priorRange.typed !== rangeTyped) ||
+					!priorRange && (autoConsumedOffsets.length > 0 || line.status === 'completed');
 				if (!hasInput) continue;
 				const expected = Array.from(sourceChunk.text.slice(bounds.startOffset, bounds.endOffset));
 				const typedChars = Array.from(rangeTyped);
 				const autoConsumed = new Set(autoConsumedOffsets);
+				const match = isExactCodeChunk(sourceChunk)
+					? { ...this.matchOptions, punctuationStrict: true }
+					: this.matchOptions;
 				const completed = typedChars.length === expected.length && expected.every((character, index) => {
 					const offset = bounds.startOffset + expected.slice(0, index).join('').length;
 					return autoConsumed.has(offset) || !this.matchOptions.stopOnError ||
-						charsMatch(character, typedChars[index] ?? '', this.matchOptions);
+						charsMatch(character, typedChars[index] ?? '', match);
 				});
 				this.upsertDocumentRange({
 					rangeId,
@@ -1318,6 +1357,23 @@ export class PracticeView extends ItemView {
 					completed,
 				});
 			}
+		}
+		for (let chunkIndex = 0; chunkIndex < this.originalChunks.length; chunkIndex++) {
+			if (built.markers.some((anchor) => anchor.ranges.some((range) => range.chunkIndex === chunkIndex))) continue;
+			const projectionIndex = this.focusedAttempt ? chunkIndex - baseIndex : chunkIndex;
+			const entry = checkpoint.characters[projectionIndex];
+			const sourceChunk = this.originalChunks[chunkIndex];
+			if (!entry || !sourceChunk || projectionIndex < 0 || (!entry.completed && entry.typed === '')) continue;
+			const startOffset = this.focusedAttempt && projectionIndex === 0 ? this.focusedAttempt.content.startOffset : 0;
+			this.upsertDocumentRange({
+				rangeId: `${sourceChunk.id}:${startOffset}:${sourceChunk.text.length}`,
+				chunkId: sourceChunk.id,
+				startOffset,
+				endOffset: sourceChunk.text.length,
+				typed: entry.typed,
+				autoConsumedOffsets: (entry.autoConsumedOffsets ?? []).map((offset) => offset + startOffset),
+				completed: entry.completed,
+			});
 		}
 	}
 
@@ -1378,25 +1434,18 @@ export class PracticeView extends ItemView {
 			const docChunk = document[range.chunkIndex];
 			const chunk = this.originalChunks[range.chunkIndex];
 			const line = docChunk?.lines[range.lineIndex];
-			if (!docChunk || !chunk || !line || line.id !== range.lineId) continue;
-			let cursor = 0;
-			let lineStart = -1;
-			for (const candidate of docChunk.lines) {
-				const start = chunk.text.indexOf(candidate.text, cursor);
-				if (start < 0) break;
-				if (candidate.id === range.lineId) { lineStart = start; break; }
-				cursor = start + candidate.text.length;
-			}
-			if (lineStart < 0) continue;
+			if (!docChunk || !chunk || !line || line.id !== range.lineId) return [];
+			const lineStart = lineStartOffsets(chunk.text, docChunk.lines)?.[range.lineIndex];
+			if (lineStart === undefined) return [];
 			let startChar = range.lineCharStart;
 			const lineChars = Array.from(line.text);
 			while (!isExactCodeChunk(chunk) && startChar < range.lineCharEnd && /^\s$/u.test(lineChars[startChar] ?? '')) startChar++;
 			const startOffset = lineStart + lineChars.slice(0, startChar).join('').length;
 			const endOffset = lineStart + Array.from(line.text).slice(0, range.lineCharEnd).join('').length;
-			if (endOffset <= startOffset) continue;
+			if (endOffset <= startOffset) return [];
 			bounds.push({ chunkIndex: range.chunkIndex, startOffset, endOffset });
 		}
-		return bounds;
+		return bounds.length === anchor.ranges.length ? bounds : [];
 	}
 
 	private isAnchorComplete(main: LineSession, anchor: InlineDocumentAnchor): boolean {
@@ -1405,10 +1454,6 @@ export class PracticeView extends ItemView {
 		const current = this.session;
 		const currentIsRelevant = isLineSession(current) && (this.focusedAttempt?.main === main || current === main);
 		const currentDocument = currentIsRelevant && isLineSession(current) ? current.document() : [];
-		const projectionBase = this.focusedAttempt?.main === main ? this.focusedAttempt.content.firstChunkIndex : 0;
-		const projectionStart = (chunkIndex: number): number =>
-			this.focusedAttempt?.main === main && chunkIndex === projectionBase ? this.focusedAttempt.content.startOffset : 0;
-
 		return bounds.every(({ chunkIndex, startOffset, endOffset }) => {
 			const chunk = this.originalChunks[chunkIndex];
 			if (!chunk) return false;
@@ -1417,37 +1462,55 @@ export class PracticeView extends ItemView {
 			for (let index = 0; index < sourceChars.length; index++) {
 				const sourceOffset = startOffset + utf16OffsetForCodePoints(sourceSlice, index);
 				const expected = sourceChars[index];
-				const coveringRanges = (this.documentProgress?.ranges ?? []).filter((range) =>
-					range.chunkId === chunk.id && sourceOffset >= range.startOffset && sourceOffset < range.endOffset);
-				const persistedRange = coveringRanges.at(-1);
-				const hasLiveActiveEdit = this.focusedAttempt?.main === main && this.documentProgress?.activeSentenceId === anchor.id;
-				if (persistedRange && !hasLiveActiveEdit) {
-					const rangeIndex = Array.from(chunk.text.slice(persistedRange.startOffset, sourceOffset)).length;
-					if (rangeIndex >= Array.from(persistedRange.typed).length) return false;
-					if ((persistedRange.autoConsumedOffsets ?? []).includes(sourceOffset) || !this.matchOptions.stopOnError ||
-						charsMatch(expected ?? '', Array.from(persistedRange.typed)[rangeIndex] ?? '', this.matchOptions)) continue;
-					return false;
-				}
-				if (!currentIsRelevant || !isLineSession(current)) return false;
-				const projectedIndex = chunkIndex - projectionBase;
-				const item = currentDocument[projectedIndex];
-				const localStart = projectionStart(chunkIndex);
-				const localOffset = sourceOffset - localStart;
-				if (!item || localOffset < 0) return false;
-				const starts = lineStartOffsets(item.chunk.text, item.lines);
+				const item = currentDocument[chunkIndex];
+				const localOffset = sourceOffset;
+				const starts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
 				const lineIndex = starts?.findIndex((lineStart, candidateIndex) => {
-					const line = item.lines[candidateIndex];
+					const line = item?.lines[candidateIndex];
 					return line !== undefined && lineStart !== undefined &&
 						localOffset >= lineStart && localOffset < lineStart + line.text.length;
 				}) ?? -1;
-				const line = item.lines[lineIndex];
+				const line = item?.lines[lineIndex];
 				const lineStart = starts?.[lineIndex];
-				if (!line || lineStart === undefined) return false;
-				const lineCharIndex = Array.from(line.text.slice(0, localOffset - lineStart)).length;
-				if (lineCharIndex >= Array.from(line.typed).length) return false;
-				const charOffset = lineStart + utf16OffsetForCodePoints(line.text, lineCharIndex);
-				const autoConsumed = (line.autoConsumedOffsets ?? []).includes(charOffset);
-				if (autoConsumed || !this.matchOptions.stopOnError || line.charStates[lineCharIndex] === 'correct') continue;
+				const lineCharIndex = line && lineStart !== undefined
+					? Array.from(line.text.slice(0, localOffset - lineStart)).length
+					: -1;
+				const charOffset = lineStart !== undefined && line
+					? lineStart + utf16OffsetForCodePoints(line.text, lineCharIndex)
+					: -1;
+				const autoConsumed = charOffset >= 0 && (line?.autoConsumedOffsets ?? []).includes(charOffset);
+				const typedRanges = line?.typedRanges?.length
+					? line.typedRanges
+						: line?.typed ? [{ start: 0, end: Array.from(line.typed).length, text: line.typed }] : [];
+					const editedRange = typedRanges.find((range) =>
+						lineCharIndex >= range.start && lineCharIndex < Math.max(range.start + Array.from(range.text).length, range.end ?? 0));
+					const liveActual = editedRange
+						? Array.from(editedRange.text)[lineCharIndex - editedRange.start]
+					: undefined;
+					if (currentIsRelevant && line !== undefined && (line.status === 'completed' || editedRange !== undefined)) {
+					if (!autoConsumed && editedRange !== undefined && liveActual === undefined) return false;
+					const match = isExactCodeChunk(chunk)
+						? { ...this.matchOptions, punctuationStrict: true }
+						: this.matchOptions;
+					if (autoConsumed || !this.matchOptions.stopOnError ||
+						(editedRange !== undefined
+							? charsMatch(expected ?? '', liveActual ?? '', match)
+							: line.charStates[lineCharIndex] === 'correct')) continue;
+					return false;
+				}
+				const coveringRanges = (this.documentProgress?.ranges ?? []).filter((range) =>
+					range.chunkId === chunk.id && sourceOffset >= range.startOffset && sourceOffset < range.endOffset);
+				const persistedRange = coveringRanges.at(-1);
+				if (persistedRange) {
+					const rangeIndex = Array.from(chunk.text.slice(persistedRange.startOffset, sourceOffset)).length;
+					if (rangeIndex >= Array.from(persistedRange.typed).length) return false;
+						const match = isExactCodeChunk(chunk)
+							? { ...this.matchOptions, punctuationStrict: true }
+							: this.matchOptions;
+						if ((persistedRange.autoConsumedOffsets ?? []).includes(sourceOffset) || !this.matchOptions.stopOnError ||
+							charsMatch(expected ?? '', Array.from(persistedRange.typed)[rangeIndex] ?? '', match)) continue;
+					return false;
+				}
 				return false;
 			}
 			return true;
@@ -1582,7 +1645,7 @@ export class PracticeView extends ItemView {
 			if (!starts) continue;
 			let lineIndex = starts.findIndex((start, index) => {
 				const line = item.lines[index];
-				return line !== undefined && start !== undefined && utf16Offset <= start + line.text.length;
+					return line !== undefined && start !== undefined && utf16Offset < start + line.text.length;
 			});
 			if (lineIndex < 0) lineIndex = item.lines.findIndex((line, index) => (starts[index] ?? -1) >= utf16Offset);
 			const line = item.lines[lineIndex];
@@ -1628,13 +1691,13 @@ export class PracticeView extends ItemView {
 		let position = this.activeCanonicalPosition();
 		if (!position) {
 			const snap = current.snapshot();
-			const item = current.document()[snap.chunksDone];
+			const item = current.document()[snap.chunkIndex];
 			const line = item?.lines[snap.lineIndex];
 			const start = item ? lineStartOffsets(item.chunk.text, item.lines)?.[snap.lineIndex] : undefined;
 			if (item && line && start !== undefined) {
 				position = {
-					chunkIndex: snap.chunksDone,
-					offset: start + utf16OffsetForCodePoints(line.text, Array.from(line.typed.slice(0, line.cursor)).length),
+					chunkIndex: snap.chunkIndex,
+					offset: start + utf16OffsetForCodePoints(line.text, line.cursor),
 				};
 			}
 		}
@@ -1718,8 +1781,9 @@ export class PracticeView extends ItemView {
 		const built = buildInlineDocument(main.document(), new Map(this.sourceByPath));
 		if (built.status !== 'ready') return this.originalChunks.every((chunk) => this.isChunkProgressComplete(chunk));
 		return this.originalChunks.every((chunk, chunkIndex) => {
-			const requiredAnchors = built.markers.filter((anchor) =>
-				this.anchorBounds(main, anchor).some((bound) => bound.chunkIndex === chunkIndex));
+				const requiredAnchors = built.markers.filter((anchor) =>
+					anchor.ranges.some((range) => range.chunkIndex === chunkIndex));
+				if (requiredAnchors.length === 0) return this.isChunkProgressComplete(chunk);
 			return requiredAnchors.every((anchor) => this.isAnchorComplete(main, anchor));
 		});
 	}
@@ -1758,11 +1822,35 @@ export class PracticeView extends ItemView {
 		this.acceptInput(target, target.value);
 	}
 
+	private markActiveSentenceEdited(session: LineSession): void {
+		const activeId = this.documentProgress?.activeSentenceId;
+		if (!activeId) return;
+		const main = this.focusedAttempt?.main ?? session;
+		const anchor = this.findDocumentAnchor(activeId, main.document());
+		if (!anchor) return;
+		for (const bound of this.anchorBounds(main, anchor)) {
+			const chunk = this.originalChunks[bound.chunkIndex];
+			if (chunk) this.restoredUneditedRanges.delete(`${chunk.id}:${bound.startOffset}:${bound.endOffset}`);
+		}
+	}
+
 	private acceptInput(target: HTMLInputElement, value: string): void {
 		const session = this.session;
 		const stage = this.stage;
 		if (!session || !stage || !stage.ownsInput(target) || this.composing || this.pendingResumeChoice || session.snapshot().phase === 'paused') return;
-		if (!this.focusedAttempt) this.resumeMainClock();
+		// A separator left after an automatic jump belongs between sentences, not to the new sentence.
+		if (this.focusedAttempt && isLineSession(session) && /^[\s.,!?;:]*$/u.test(value)) {
+			const activeId = this.documentProgress?.activeSentenceId;
+			const anchor = activeId ? this.findDocumentAnchor(activeId, this.focusedAttempt.main.document()) : null;
+			const first = anchor ? this.anchorBounds(this.focusedAttempt.main, anchor)[0] : undefined;
+			const position = this.activeCanonicalPosition();
+			if (first && position?.chunkIndex === first.chunkIndex && position.offset === first.startOffset) {
+				target.value = '';
+				return;
+			}
+		}
+		this.resumeMainClock();
+		if (isLineSession(session)) this.markActiveSentenceEdited(session);
 		const before = session.snapshot();
 		stage.typed(value);
 		const snap = session.snapshot();
@@ -1771,7 +1859,7 @@ export class PracticeView extends ItemView {
 			this.updateStats();
 			return;
 		}
-		if (snap.phase === 'finished') {
+		if (snap.phase === 'finished' || (this.preset.kind === 'none' && isLineSession(session) && this.focusedAttempt && this.documentIsFullyPractised())) {
 			this.handleFinishedSession(session);
 			return;
 		}
@@ -1837,6 +1925,7 @@ export class PracticeView extends ItemView {
 		} else if (ev.key === 'Backspace' && this.stage?.ownsInput(ev.target) && this.stage.handleBackspaceAtStart?.()) {
 			ev.preventDefault();
 			ev.stopPropagation();
+			if (isLineSession(session)) this.markActiveSentenceEdited(session);
 			this.scheduleCheckpointSave(true);
 			this.updateStats();
 		}
@@ -1845,7 +1934,7 @@ export class PracticeView extends ItemView {
 	private onTick(): void {
 		const session = this.session;
 		if (!session) return;
-		if (!this.focusedAttempt) this.resumeMainClock();
+			this.resumeMainClock();
 		// The timer only counts time you can see: a hidden tab or window pauses a running session.
 		if (session.snapshot().phase === 'typing' && (document.hidden || !this.contentEl.isShown())) {
 			session.pause();
@@ -2060,7 +2149,7 @@ export class PracticeView extends ItemView {
 			this.pendingResumeChoice = false;
 			this.confirmStartOver = false;
 			this.session?.finish();
-			this.showResults();
+			this.showResults(true);
 		});
 	}
 
@@ -2111,13 +2200,13 @@ export class PracticeView extends ItemView {
 		this.stage?.syncIfStale();
 	}
 
-	private showResults(): void {
+	private showResults(force = false): void {
 		const session = this.session;
 		const body = this.body;
 		if (!session || !body || this.resultsShown) return;
 		if (isLineSession(session) && this.focusedAttempt) {
 			this.captureDocumentProgress(session);
-			if (this.preset.kind === 'none' && !this.documentIsFullyPractised()) {
+			if (!force && this.preset.kind === 'none' && !this.documentIsFullyPractised()) {
 				const pending = this.firstPendingAnchor(this.focusedAttempt?.main ?? session);
 				if (pending) this.startFocusedAttempt(pending);
 				return;

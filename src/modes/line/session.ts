@@ -4,6 +4,7 @@ import type {
 	CheckpointCharacterState,
 	CheckpointConfig,
 	CheckpointCounters,
+	CheckpointDocumentRange,
 	CheckpointRestartBaseline,
 	RestoredCheckpointState,
 } from '../../core/checkpoint';
@@ -72,7 +73,7 @@ export type { Phase };
 export interface LineSnapshot extends TypingSnapshot {
 	lines: string[];
 	lineIndex: number;
-	/** Text typed on the active line. */
+	/** Text typed at the active offset on the active line. */
 	typed: string;
 	/** Raw characters in the active input, excluding automatically consumed source punctuation. */
 	inputValue: string;
@@ -89,6 +90,9 @@ export interface LineDocumentLine {
 	typed: string;
 	inputValue?: string;
 	autoConsumedOffsets?: number[];
+	/** Actual typed ranges, indexed by code point within this logical line. */
+	typedRanges?: Array<{ start: number; end?: number; text: string }>;
+	/** Absolute insertion caret in code points within this logical line. */
 	cursor: number;
 	charStates: CharState[];
 }
@@ -107,6 +111,8 @@ export interface LineSession extends TypingSession<LineSnapshot> {
 	 * typed; every line after it, and an untouched active line, is laid out again.
 	 */
 	setLineLayout(layout: LineLayout): void;
+	/** Activate an existing chunk run at the logical line containing its canonical text offset. */
+	activatePosition(chunkIndex: number, characterOffset: number): boolean;
 	/** Advance one active empty logical line in an exact-code chunk. */
 	enter(): boolean;
 	tick(): void;
@@ -129,6 +135,12 @@ interface ChunkRun {
 	lineIndex: number;
 	typed: string[];
 	inputValue: string;
+	activeCharacterOffset: number;
+	activeOffsetsByLine: Map<number, number>;
+	inputsByOffset: Map<string, string>;
+	typedByOffset: Map<string, string>;
+	autoConsumedByOffset: Map<string, number[]>;
+	emptyRangeEndsByOffset: Map<string, number>;
 	autoConsumedOffsets: number[];
 	lockedChars: number;
 	lockedCorrect: number;
@@ -158,6 +170,10 @@ function syntheticMaskForText(r: ChunkRun, lineStart: number | undefined, lineTe
 		utf16 += ch.length;
 	}
 	return mask;
+}
+
+function utf16OffsetForCodePoints(text: string, offset: number): number {
+	return Array.from(text).slice(0, offset).join('').length;
 }
 
 function countSegmentProgress(
@@ -206,6 +222,12 @@ function newRun(chunk: Chunk, chunkIndex: number, activeAtStart: number, layout:
 		lineIndex: 0,
 		typed: [],
 		inputValue: '',
+		activeCharacterOffset: 0,
+		activeOffsetsByLine: new Map(),
+		inputsByOffset: new Map(),
+		typedByOffset: new Map(),
+		autoConsumedByOffset: new Map(),
+		emptyRangeEndsByOffset: new Map(),
 		autoConsumedOffsets: [],
 		lockedChars: 0,
 		lockedCorrect: 0,
@@ -285,22 +307,66 @@ function parseIsoOffsetMinutes(iso: string): number | null {
 	return sign * (Number(match[2]) * 60 + Number(match[3]));
 }
 
+function typedWordsInLine(line: LineDocumentLine, requireComplete = true): number {
+	const characters = Array.from(line.text);
+	const ranges = line.typedRanges?.length ? line.typedRanges : line.typed !== '' ? [{ start: 0, text: line.typed }] : [];
+	const covered = new Set<number>();
+	for (const range of ranges) {
+		for (let index = 0; index < Array.from(range.text).length; index++) covered.add(range.start + index);
+	}
+	let words = 0;
+	for (let index = 0; index < characters.length;) {
+		if (/\s/u.test(characters[index] ?? '')) { index++; continue; }
+		const start = index;
+		while (index < characters.length && !/\s/u.test(characters[index] ?? '')) index++;
+		const actual = Array.from({ length: index - start }, (_value, offset) => covered.has(start + offset));
+		if (requireComplete ? actual.every(Boolean) : actual.some(Boolean)) words++;
+	}
+	return words;
+}
+
 function typedAndOffsetForRun(r: ChunkRun, isDone: boolean, isActive: boolean): { typed: string; offset: number; autoConsumedOffsets: number[] } {
-	if (!isDone && !isActive) return { typed: '', offset: 0, autoConsumedOffsets: [] };
-	const limit = isDone ? r.lines.length - 1 : r.lineIndex;
+	const hasProgress = r.lineIndex > 0 || r.typed.length > 0 || r.inputValue !== '' || r.presentation.some((line) => line.status === 'completed' || line.typed !== '');
+	if (!isDone && !isActive && !hasProgress) return { typed: '', offset: 0, autoConsumedOffsets: [] };
+	const lastProgressLine = r.presentation.reduce((last, line, index) => line.status === 'completed' || line.typed !== '' ? index : last, r.lineIndex);
+	const limit = isDone ? r.lines.length - 1 : Math.max(r.lineIndex, lastProgressLine);
 	let out = '';
 	let posInChunk = 0;
-		const autoConsumedOffsets: number[] = [];
+	let previousLineCovered = true;
+	const autoConsumedOffsets: number[] = [];
 	for (let i = 0; i <= limit; i++) {
 		const lineText = r.lines[i];
 		const lineStart = r.starts[i];
 		if (lineText === undefined || lineStart === undefined) break;
-		if (lineStart > posInChunk) out += r.chunk.text.slice(posInChunk, lineStart);
-		const lineTyped = i < r.lineIndex || isDone ? (r.presentation[i]?.typed ?? '') : r.typed.join('');
-		autoConsumedOffsets.push(...(r.presentation[i]?.autoConsumedOffsets ?? []));
-		const typedCpLen = Array.from(lineTyped).length;
-		out += lineTyped;
-		posInChunk = lineStart + Array.from(lineText).slice(0, typedCpLen).join('').length;
+		const presented = r.presentation[i];
+		const typedAt = new Map<number, string>();
+		const ranges = presented?.typedRanges?.length
+			? presented.typedRanges
+			: presented?.typed !== '' ? [{ start: 0, text: presented?.typed ?? '' }] : [];
+		for (const range of ranges) {
+			for (const [index, character] of Array.from(range.text).entries()) typedAt.set(range.start + index, character);
+		}
+		if (i === r.lineIndex && !isDone) {
+			const activeText = r.typedByOffset.get(`${i}:0`) ?? (r.activeCharacterOffset === 0 ? r.typed.join('') : '');
+			for (const [index, character] of Array.from(activeText).entries()) typedAt.set(index, character);
+		}
+		const expected = Array.from(lineText);
+		const prefix: string[] = [];
+		while (typedAt.has(prefix.length)) prefix.push(typedAt.get(prefix.length) ?? '');
+		const fullLineCovered = expected.length === 0 ? presented?.status === 'completed' : prefix.length === expected.length;
+		if (lineStart > posInChunk) {
+			if (i > 0 && !previousLineCovered) break;
+			out += r.chunk.text.slice(posInChunk, lineStart);
+			posInChunk = lineStart;
+		}
+		out += prefix.join('');
+		posInChunk = lineStart + expected.slice(0, prefix.length).join('').length;
+		const availableAutoOffsets = isDone || presented?.status === 'completed'
+			? presented?.autoConsumedOffsets ?? []
+			: r.autoConsumedByOffset.get(`${i}:0`) ?? [];
+		autoConsumedOffsets.push(...availableAutoOffsets.filter((offset) => offset >= lineStart && offset < posInChunk));
+		previousLineCovered = fullLineCovered;
+		if (!fullLineCovered) break;
 	}
 	if (out.length > r.chunk.text.length) out = out.slice(0, r.chunk.text.length);
 	return { typed: out, offset: Math.min(posInChunk, r.chunk.text.length), autoConsumedOffsets };
@@ -342,7 +408,7 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 			if (row) {
 				row.status = 'completed';
 				row.typed = sliceStr;
-				row.cursor = sliceStr.length;
+				row.cursor = Array.from(sliceStr).length;
 				row.charStates = states;
 			}
 			r.lockedChars += nonSyntheticCount;
@@ -365,7 +431,7 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 				row.typed = sliceStr;
 				row.inputValue = rawInput.join('');
 				row.autoConsumedOffsets = autoForLine;
-				row.cursor = sliceStr.length;
+					row.cursor = Array.from(sliceStr).length;
 				row.charStates = states;
 			}
 			r.lockedChars += nonSyntheticCount;
@@ -414,6 +480,10 @@ function applyRestoredEntry(r: ChunkRun, typedText: string, completed: boolean, 
 		r.typed = sliceCp;
 			r.inputValue = rawInput.join('');
 			r.autoConsumedOffsets = autoForLine;
+				r.activeOffsetsByLine.set(i, 0);
+				r.inputsByOffset.set(`${i}:0`, r.inputValue);
+				r.typedByOffset.set(`${i}:0`, sliceStr);
+				r.autoConsumedByOffset.set(`${i}:0`, autoForLine.slice());
 			const activeRow = r.presentation[i];
 			if (activeRow) {
 				activeRow.inputValue = r.inputValue;
@@ -466,10 +536,23 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				if (!run) run = r;
 				continue;
 			}
-			const activeLineIndex = r.exactCode && restore.position.chunkIndex === i
+			const activeLineIndex = restore.position.chunkIndex === i
 				? r.starts.reduce((found, start, lineIndex) => start <= restore.position.characterOffset ? lineIndex : found, 0)
 				: undefined;
 			applyRestoredEntry(r, entry.typed, entry.completed, config.match, activeLineIndex, entry.autoConsumedOffsets);
+			if (!entry.completed && activeLineIndex !== undefined && restore.position.characterOffset > entry.typed.length) {
+				r.lineIndex = Math.min(activeLineIndex, Math.max(r.lines.length - 1, 0));
+				const lineStart = r.starts[r.lineIndex] ?? 0;
+				r.activeCharacterOffset = Array.from(r.chunk.text.slice(lineStart, restore.position.characterOffset)).length;
+				r.activeOffsetsByLine.set(r.lineIndex, r.activeCharacterOffset);
+				r.typed = [];
+				r.inputValue = '';
+				r.autoConsumedOffsets = [];
+			}
+			for (let lineIndex = 0; lineIndex < r.presentation.length; lineIndex++) {
+				const offsets = r.presentation[lineIndex]?.autoConsumedOffsets ?? [];
+				if (offsets.length > 0) r.autoConsumedByOffset.set(`${lineIndex}:0`, offsets.slice());
+			}
 			if (entry.completed) {
 				done.push(r);
 			} else if (!run) {
@@ -523,19 +606,12 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		resumedAt = null;
 	};
 
-	/** Words finished so far: completed lines, plus words on the active line whose last letter has been typed. */
+	/** Words finished so far, counting only words whose characters have actually been typed. */
 	const wordsDone = (): number => {
-		let words = done.reduce((sum, r) => sum + r.lockedWords, 0);
-		if (run) {
-			words += run.lockedWords;
-			const line = run.lines[run.lineIndex];
-			if (line !== undefined) {
-				const expected = Array.from(line);
-				for (let i = 0; i < expected.length; i++) {
-					const endsWord = expected[i] !== ' ' && (i + 1 === expected.length || expected[i + 1] === ' ');
-					if (endsWord && run.typed.length >= i + 1) words += 1;
-				}
-			}
+		let words = 0;
+		for (const r of runs) {
+			words += r.lockedWords;
+			words += r.presentation.reduce((sum, line) => sum + (line.status === 'completed' ? 0 : typedWordsInLine(line)), 0);
 		}
 		return words;
 	};
@@ -546,25 +622,272 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		else if (config.preset.kind === 'words' && wordsDone() >= config.preset.count) finishNow();
 	};
 
-	const partialCorrect = (r: ChunkRun): number => {
-		const line = r.lines[r.lineIndex];
-		if (line === undefined) return 0;
-		return countSegmentProgress(r, r.starts[r.lineIndex], line, r.typed.join(''), config.match).nonSyntheticCorrect;
+	const effectiveRanges = (r: ChunkRun, lineIndex: number): Map<number, string> => {
+		const characters = new Map<number, string>();
+		for (const [key, text] of r.typedByOffset) {
+			const range = parseRangeKey(key);
+			if (range.lineIndex !== lineIndex) continue;
+			for (const [index, character] of Array.from(text).entries()) characters.set(range.start + index, character);
+		}
+		return characters;
+	};
+
+	const autoOffsetsForLine = (r: ChunkRun, lineIndex: number): number[] => [...new Set([...r.autoConsumedByOffset.entries()]
+		.filter(([key]) => parseRangeKey(key).lineIndex === lineIndex)
+		.flatMap(([, offsets]) => offsets))].sort((a, b) => a - b);
+
+	const uncommittedCorrect = (r: ChunkRun): number => r.presentation.reduce((sum, line, lineIndex) => {
+		if (line.status === 'completed') return sum;
+		const expected = Array.from(line.text);
+		const actual = effectiveRanges(r, lineIndex);
+		const automatic = new Set(autoOffsetsForLine(r, lineIndex));
+		const start = r.starts[lineIndex] ?? 0;
+		let correct = 0;
+		for (const [index, character] of actual) {
+			const absoluteOffset = start + utf16OffsetForCodePoints(line.text, index);
+			if (expected[index] !== undefined && !automatic.has(absoluteOffset) && !syntheticMaskForText(r, start, line.text)[index] && charsMatch(expected[index], character, matchForRun(r, config.match))) correct++;
+		}
+		return sum + correct;
+	}, 0);
+
+	const rangeKey = (lineIndex: number, start: number): string => `${lineIndex}:${start}`;
+	const parseRangeKey = (key: string): { lineIndex: number; start: number } => {
+		const separator = key.indexOf(':');
+		return { lineIndex: Number(key.slice(0, separator)), start: Number(key.slice(separator + 1)) };
+	};
+	const setOffsetValue = <T>(map: Map<string, T>, key: string, value: T): void => {
+		map.delete(key);
+		map.set(key, value);
 	};
 
 	const refreshActivePresentation = (r: ChunkRun): void => {
+		if (done.includes(r)) return;
 		const line = r.presentation[r.lineIndex];
 		if (!line) return;
+		for (const other of r.presentation) if (other.status === 'active') other.status = 'pending';
 		line.status = 'active';
+		const characters = effectiveRanges(r, r.lineIndex);
+		const ranges: Array<{ start: number; end?: number; text: string }> = [];
+		for (const [index, character] of [...characters].sort(([a], [b]) => a - b)) {
+			const last = ranges[ranges.length - 1];
+			if (last && last.start + Array.from(last.text).length === index) {
+				last.text += character;
+				last.end = index + 1;
+			} else ranges.push({ start: index, end: index + 1, text: character });
+		}
+		for (const [key, end] of r.emptyRangeEndsByOffset) {
+			const range = parseRangeKey(key);
+			if (range.lineIndex === r.lineIndex && end > range.start && !ranges.some((item) => item.start === range.start)) {
+				ranges.push({ start: range.start, end, text: '' });
+			}
+		}
+		ranges.sort((a, b) => a.start - b.start);
+		line.typedRanges = ranges;
 		line.typed = r.typed.join('');
 		line.inputValue = r.inputValue;
-		line.autoConsumedOffsets = r.autoConsumedOffsets.slice();
-		line.cursor = line.typed.length;
-		line.charStates = evaluateLine(line.text, line.inputValue ?? '', matchForRun(r, config.match));
+		line.autoConsumedOffsets = autoOffsetsForLine(r, r.lineIndex).sort((a, b) => a - b);
+		line.cursor = r.activeCharacterOffset + r.typed.length;
+		const expected = Array.from(line.text);
+		const automatic = new Set(line.autoConsumedOffsets);
+		const lineStart = r.starts[r.lineIndex] ?? 0;
+		const mask = syntheticMaskForText(r, lineStart, line.text);
+		line.charStates = expected.map((want, index) => {
+			const actual = characters.get(index);
+			const absoluteOffset = lineStart + utf16OffsetForCodePoints(line.text, index);
+			return actual === undefined || automatic.has(absoluteOffset) || mask[index] ? 'pending' : charsMatch(want, actual, matchForRun(r, config.match)) ? 'correct' : 'wrong';
+		});
 	};
+
+	const lineIsFullyTyped = (r: ChunkRun, lineIndex: number): boolean => {
+		const text = r.lines[lineIndex];
+		if (text === undefined) return false;
+		const covered = effectiveRanges(r, lineIndex);
+		return Array.from(text).every((_character, index) => covered.has(index));
+	};
+
+	const typedLineFromRanges = (r: ChunkRun, lineIndex: number): string => {
+		const expected = Array.from(r.lines[lineIndex] ?? '');
+		const typed = expected.map(() => '');
+		for (const [key, value] of r.typedByOffset) {
+			const { lineIndex: rangeLine, start } = parseRangeKey(key);
+			if (rangeLine !== lineIndex) continue;
+			for (const [index, character] of Array.from(value).entries()) {
+				if (start + index < typed.length) typed[start + index] = character;
+			}
+		}
+		return typed.join('');
+	};
+
+	const restoreDocumentProgress = (r: ChunkRun): void => {
+		const ranges = restore?.documentProgress?.ranges.filter((range) => range.chunkId === r.chunk.id) ?? [];
+		if (ranges.length === 0) return;
+
+		const sourceChars = Array.from(r.chunk.text);
+		const sourceOffsets: number[] = [];
+		let sourceUtf16 = 0;
+		for (const character of sourceChars) {
+			sourceOffsets.push(sourceUtf16);
+			sourceUtf16 += character.length;
+		}
+		const typedAt = new Map<number, string>();
+		const autoAt = new Set<number>();
+		for (const [key, value] of r.typedByOffset) {
+			const { lineIndex, start } = parseRangeKey(key);
+			const lineStart = r.starts[lineIndex];
+			const lineText = r.lines[lineIndex];
+			if (lineStart === undefined || lineText === undefined) continue;
+			const chunkStartCp = Array.from(r.chunk.text.slice(0, lineStart)).length;
+			for (const [index, character] of Array.from(value).entries()) typedAt.set(chunkStartCp + start + index, character);
+		}
+		for (const offsets of r.autoConsumedByOffset.values()) {
+			for (const offset of offsets) autoAt.add(Array.from(r.chunk.text.slice(0, offset)).length);
+		}
+
+		const usableRanges = ranges.filter((range) => Number.isInteger(range.startOffset) && Number.isInteger(range.endOffset) &&
+			range.startOffset >= 0 && range.endOffset > range.startOffset && range.endOffset <= r.chunk.text.length &&
+			!(r.chunk.text.charCodeAt(range.startOffset) >= 0xdc00 && r.chunk.text.charCodeAt(range.startOffset) <= 0xdfff &&
+				r.chunk.text.charCodeAt(range.startOffset - 1) >= 0xd800 && r.chunk.text.charCodeAt(range.startOffset - 1) <= 0xdbff) &&
+			!(r.chunk.text.charCodeAt(range.endOffset) >= 0xdc00 && r.chunk.text.charCodeAt(range.endOffset) <= 0xdfff &&
+				r.chunk.text.charCodeAt(range.endOffset - 1) >= 0xd800 && r.chunk.text.charCodeAt(range.endOffset - 1) <= 0xdbff));
+		const rangeChars = new Map<CheckpointDocumentRange, string[]>();
+		for (const range of usableRanges) rangeChars.set(range, Array.from(range.typed.normalize('NFC')));
+		const winnerByCp = new Map<number, CheckpointDocumentRange>();
+		for (let index = 0; index < sourceChars.length; index++) {
+			const offset = sourceOffsets[index] ?? 0;
+			const covering = usableRanges.filter((range) => offset >= range.startOffset && offset < range.endOffset);
+			const winner = [...covering].reverse().find((range) => range.completed) ?? covering.at(-1);
+			if (!winner) continue;
+			winnerByCp.set(index, winner);
+			const startCp = Array.from(r.chunk.text.slice(0, winner.startOffset)).length;
+			const actual = rangeChars.get(winner)?.[index - startCp];
+			if (actual === undefined) typedAt.delete(index);
+			else typedAt.set(index, actual);
+			if (actual !== undefined && (winner.autoConsumedOffsets ?? []).includes(offset)) autoAt.add(index);
+			else autoAt.delete(index);
+		}
+
+		for (const map of [r.typedByOffset, r.inputsByOffset, r.autoConsumedByOffset, r.emptyRangeEndsByOffset]) map.clear();
+		const linePositions = r.lines.map(() => new Map<number, string>());
+		for (const [chunkCp, character] of typedAt) {
+			for (let lineIndex = 0; lineIndex < r.lines.length; lineIndex++) {
+				const lineStart = r.starts[lineIndex];
+				const lineText = r.lines[lineIndex];
+				if (lineStart === undefined || lineText === undefined) continue;
+				const startCp = Array.from(r.chunk.text.slice(0, lineStart)).length;
+				const localCp = chunkCp - startCp;
+				if (localCp >= 0 && localCp < Array.from(lineText).length) {
+					linePositions[lineIndex]?.set(localCp, character);
+					break;
+				}
+			}
+		}
+		for (const range of usableRanges) {
+			if (range.typed !== '') continue;
+			const rangeStartCp = Array.from(r.chunk.text.slice(0, range.startOffset)).length;
+			const rangeEndCp = Array.from(r.chunk.text.slice(0, range.endOffset)).length;
+			for (let lineIndex = 0; lineIndex < r.lines.length; lineIndex++) {
+				const lineStart = r.starts[lineIndex] ?? 0;
+				const lineStartCp = Array.from(r.chunk.text.slice(0, lineStart)).length;
+				const lineLength = Array.from(r.lines[lineIndex] ?? '').length;
+				const start = Math.max(0, rangeStartCp - lineStartCp);
+				const end = Math.min(lineLength, rangeEndCp - lineStartCp);
+				if (end <= start) continue;
+				const key = `${lineIndex}:${start}`;
+				r.typedByOffset.set(key, '');
+				r.inputsByOffset.set(key, '');
+				r.autoConsumedByOffset.set(key, []);
+				r.emptyRangeEndsByOffset.set(key, end);
+			}
+		}
+
+		for (let lineIndex = 0; lineIndex < r.lines.length; lineIndex++) {
+			const lineText = r.lines[lineIndex] ?? '';
+			const lineStart = r.starts[lineIndex] ?? 0;
+			const positions = linePositions[lineIndex] ?? new Map<number, string>();
+			const sorted = [...positions.entries()].sort(([a], [b]) => a - b);
+			const expected = Array.from(lineText);
+			const mask = syntheticMaskForText(r, lineStart, lineText);
+			for (let index = 0; index < sorted.length;) {
+				const first = sorted[index];
+				if (!first) break;
+				const start = first[0];
+				let text = first[1];
+				let end = start + 1;
+				index++;
+				while (index < sorted.length && sorted[index]?.[0] === end) {
+					text += sorted[index]?.[1] ?? '';
+					end++;
+					index++;
+				}
+				const key = `${lineIndex}:${start}`;
+				const auto = [...autoAt]
+					.filter((chunkCp) => chunkCp >= Array.from(r.chunk.text.slice(0, lineStart)).length + start && chunkCp < Array.from(r.chunk.text.slice(0, lineStart)).length + end)
+					.map((chunkCp) => sourceOffsets[chunkCp] ?? 0);
+				let rawInput = '';
+				for (let offset = start; offset < end; offset++) {
+					const character = positions.get(offset);
+					const absoluteOffset = lineStart + utf16OffsetForCodePoints(lineText, offset);
+					if (character !== undefined && !auto.includes(absoluteOffset) && !mask[offset]) rawInput += character;
+				}
+				r.typedByOffset.set(key, text);
+				r.inputsByOffset.set(key, rawInput);
+				r.autoConsumedByOffset.set(key, auto);
+			}
+			const row = r.presentation[lineIndex];
+			if (!row) continue;
+			const typedRanges: Array<{ start: number; end: number; text: string }> = [];
+			for (const [index, character] of sorted) {
+				const last = typedRanges.at(-1);
+				if (last && last.end === index) {
+					last.text += character;
+					last.end = index + 1;
+				} else typedRanges.push({ start: index, end: index + 1, text: character });
+			}
+			for (const [key, end] of r.emptyRangeEndsByOffset) {
+				const emptyRange = parseRangeKey(key);
+				if (emptyRange.lineIndex === lineIndex && end > emptyRange.start && !typedRanges.some((range) => range.start === emptyRange.start)) {
+					typedRanges.push({ start: emptyRange.start, end, text: '' });
+				}
+			}
+			typedRanges.sort((a, b) => a.start - b.start);
+			row.typedRanges = typedRanges;
+			row.typed = typedRanges.find((range) => range.start === 0)?.text ?? '';
+			row.autoConsumedOffsets = autoOffsetsForLine(r, lineIndex);
+			const automatic = new Set(row.autoConsumedOffsets);
+			row.charStates = expected.map((want, index) => {
+				const actual = positions.get(index);
+				const absoluteOffset = lineStart + utf16OffsetForCodePoints(lineText, index);
+				return actual === undefined || automatic.has(absoluteOffset) || mask[index] ? 'pending' : charsMatch(want, actual, matchForRun(r, config.match)) ? 'correct' : 'wrong';
+			});
+		}
+
+		if (r === run && restore?.position.chunkIndex === r.chunkIndex) {
+			const position = restore.position.characterOffset;
+			const activeRange = [...usableRanges].reverse().find((range) => {
+				if (range.completed || position < range.startOffset) return false;
+				const text = rangeChars.get(range) ?? [];
+				const startCp = Array.from(r.chunk.text.slice(0, range.startOffset)).length;
+				if (winnerByCp.get(startCp) !== range) return false;
+				const lineEnd = Math.min(range.endOffset, range.startOffset + utf16OffsetForCodePoints(r.chunk.text.slice(range.startOffset, range.endOffset), text.length));
+				return position <= lineEnd;
+			});
+			if (activeRange) {
+				const lineIndex = r.starts.reduce((found, start, index) => start <= activeRange.startOffset ? index : found, 0);
+				const lineStart = r.starts[lineIndex] ?? 0;
+				r.lineIndex = lineIndex;
+				r.activeCharacterOffset = Array.from(r.chunk.text.slice(lineStart, activeRange.startOffset)).length;
+				r.activeOffsetsByLine.set(lineIndex, r.activeCharacterOffset);
+				const key = `${lineIndex}:${r.activeCharacterOffset}`;
+				r.typed = Array.from(r.typedByOffset.get(key) ?? '');
+				r.inputValue = r.inputsByOffset.get(key) ?? r.typed.join('');
+				r.autoConsumedOffsets = r.autoConsumedByOffset.get(key)?.slice() ?? [];
+			}
+		}
+	};
+	if (restore?.documentProgress) for (const r of runs) restoreDocumentProgress(r);
 	if (run) refreshActivePresentation(run);
 
-	const allRuns = (): ChunkRun[] => (run ? [...done, run] : done);
+	const allRuns = (): ChunkRun[] => runs;
 
 	const totals = (): { chars: number; correctChars: number; keystrokes: number; correct: number } => {
 		let chars = 0;
@@ -575,14 +898,14 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			keystrokes += r.keystrokes;
 			correct += r.correct;
 			chars += r.keystrokes;
-			correctChars += r.lockedCorrect + (r === run ? partialCorrect(r) : 0);
+			correctChars += r.lockedCorrect + (!done.includes(r) ? uncommittedCorrect(r) : 0);
 		}
 		return { chars, correctChars, keystrokes, correct };
 	};
 
 	const completeChunk = (r: ChunkRun): void => {
-		done.push(r);
-		const next = runs[done.length];
+		if (!done.includes(r)) done.push(r);
+		const next = runs.find((candidate) => !done.includes(candidate));
 		if (next) {
 			next.activeAtStart = activeMs;
 			run = next;
@@ -609,25 +932,47 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	const lockLine = (r: ChunkRun, line: string, correctChars: number, totalChars?: number): void => {
+		if (done.includes(r) || r.presentation.slice(0, r.lineIndex).some((previous) => previous.status !== 'completed')) return;
 		const presented = r.presentation[r.lineIndex];
 		if (presented) {
 			presented.status = 'completed';
 			presented.typed = r.typed.join('');
 			presented.inputValue = r.inputValue;
 			presented.autoConsumedOffsets = r.autoConsumedOffsets.slice();
-			presented.cursor = presented.typed.length;
+			presented.cursor = Array.from(presented.typed).length;
 			presented.charStates = evaluateLine(line, presented.inputValue ?? '', matchForRun(r, config.match));
 		}
 		r.lockedChars += totalChars ?? countSegmentProgress(r, r.starts[r.lineIndex], line, presented?.typed ?? r.typed.join(''), config.match).nonSyntheticCount;
 		r.lockedCorrect += correctChars;
 		r.lockedWords += countWords(line);
 		r.lineIndex += 1;
-		r.typed = [];
-		r.autoConsumedOffsets = [];
-		r.inputValue = '';
+		r.activeCharacterOffset = r.activeOffsetsByLine.get(r.lineIndex) ?? 0;
+		r.typed = Array.from(r.typedByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset)) ?? '');
+		r.autoConsumedOffsets = r.autoConsumedByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset))?.slice() ?? [];
+		r.inputValue = r.inputsByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset)) ?? r.typed.join('');
 		refreshActivePresentation(r);
+		const nextLine = r.lines[r.lineIndex];
+		if (nextLine !== undefined && nextLine !== '' && lineIsFullyTyped(r, r.lineIndex)) {
+			const completeTyped = typedLineFromRanges(r, r.lineIndex);
+			const progress = countSegmentProgress(r, r.starts[r.lineIndex], nextLine, completeTyped, config.match);
+			if (!config.match.stopOnError || progress.nonSyntheticCorrect === progress.nonSyntheticCount) lockLine(r, nextLine, progress.nonSyntheticCorrect, progress.nonSyntheticCount);
+		}
 		if (r.lineIndex < r.lines.length) return;
 		completeChunk(r);
+	};
+
+	const advanceSparseLine = (r: ChunkRun): void => {
+		r.lineIndex += 1;
+		// Reuse existing progress on the next line, but never its stale caret from an earlier jump.
+		const nextLine = r.lines[r.lineIndex] ?? '';
+		const covered = effectiveRanges(r, r.lineIndex);
+		r.activeCharacterOffset = Array.from(nextLine).findIndex((_character, index) => !covered.has(index));
+		if (r.activeCharacterOffset < 0) r.activeCharacterOffset = Array.from(nextLine).length;
+		r.activeOffsetsByLine.set(r.lineIndex, r.activeCharacterOffset);
+		r.typed = Array.from(r.typedByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset)) ?? '');
+		r.autoConsumedOffsets = r.autoConsumedByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset))?.slice() ?? [];
+		r.inputValue = r.inputsByOffset.get(rangeKey(r.lineIndex, r.activeCharacterOffset)) ?? r.typed.join('');
+		refreshActivePresentation(r);
 	};
 
 	/**
@@ -691,17 +1036,43 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				typed: value,
 				inputValue: raw.inputValue,
 				autoConsumedOffsets: raw.autoConsumedOffsets,
-				cursor: value.length,
+				cursor: Array.from(value).length,
 				charStates: evaluateLine(line.text, value, config.match),
 			};
 		});
 		r.presentation.splice(completedCount, r.presentation.length - completedCount, ...replacement);
 		r.lineIndex += locks.length;
+		r.activeCharacterOffset = 0;
 		r.typed = typedChars;
 		const activeLine = rest[locks.length];
 		const activeRaw = activeLine ? rawForLine(activeLine.text, activeLine.start, typedChars.join('')) : null;
 		r.inputValue = activeRaw?.inputValue ?? '';
 		r.autoConsumedOffsets = activeRaw?.autoConsumedOffsets ?? [];
+		for (const map of [r.typedByOffset, r.inputsByOffset, r.autoConsumedByOffset]) {
+			for (const key of [...map.keys()]) if (parseRangeKey(key).lineIndex >= completedCount) map.delete(key);
+		}
+		for (const key of [...r.emptyRangeEndsByOffset.keys()]) if (parseRangeKey(key).lineIndex >= completedCount) r.emptyRangeEndsByOffset.delete(key);
+		for (const lineIndex of [...r.activeOffsetsByLine.keys()]) if (lineIndex >= completedCount) r.activeOffsetsByLine.delete(lineIndex);
+		for (let index = 0; index < locks.length; index++) {
+			const line = rest[index];
+			const locked = locks[index];
+			if (!line || !locked) continue;
+			const lineIndex = completedCount + index;
+			const raw = rawForLine(line.text, line.start, locked.typed);
+			r.typedByOffset.set(rangeKey(lineIndex, 0), locked.typed);
+			r.inputsByOffset.set(rangeKey(lineIndex, 0), raw.inputValue);
+			r.autoConsumedByOffset.set(rangeKey(lineIndex, 0), raw.autoConsumedOffsets);
+			r.emptyRangeEndsByOffset.delete(rangeKey(lineIndex, 0));
+			r.activeOffsetsByLine.set(lineIndex, 0);
+		}
+		if (activeLine) {
+			const activeIndex = completedCount + locks.length;
+			r.typedByOffset.set(rangeKey(activeIndex, 0), typedChars.join(''));
+			r.inputsByOffset.set(rangeKey(activeIndex, 0), r.inputValue);
+			r.autoConsumedByOffset.set(rangeKey(activeIndex, 0), r.autoConsumedOffsets.slice());
+			r.emptyRangeEndsByOffset.delete(rangeKey(activeIndex, 0));
+			r.activeOffsetsByLine.set(activeIndex, 0);
+		}
 		refreshActivePresentation(r);
 		if (r.lineIndex >= r.lines.length) completeChunk(r);
 		return true;
@@ -719,7 +1090,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 	};
 
 	const typed = (value: string): void => {
-		if (phase === 'finished' || phase === 'paused' || !run) return;
+		if (phase === 'finished' || phase === 'paused' || !run || done.includes(run)) return;
 		startTyping();
 		syncTime();
 		checkLimits();
@@ -728,9 +1099,21 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const r = run;
 		const line = r.lines[r.lineIndex];
 		if (line === undefined) return;
-		const expected = Array.from(line);
-		const mask = syntheticMaskForText(r, r.starts[r.lineIndex], line);
-		const nextInput = Array.from(value.normalize('NFC')).join('');
+		const activeOffset = r.activeCharacterOffset;
+		const activeRangeKey = rangeKey(r.lineIndex, activeOffset);
+		r.activeOffsetsByLine.set(r.lineIndex, activeOffset);
+		const expected = Array.from(line).slice(activeOffset);
+		const expectedPrefix = Array.from(line).slice(0, activeOffset).join('');
+		const incoming = value.startsWith(expectedPrefix) ? value.slice(expectedPrefix.length) : value;
+		const lineStart = r.starts[r.lineIndex] ?? 0;
+		const activeUtf16Offset = utf16OffsetForCodePoints(line, activeOffset);
+		const mask = syntheticMaskForText(r, lineStart + activeUtf16Offset, expected.join(''));
+		const nextInput = Array.from(incoming.normalize('NFC')).join('');
+		const overflowChars = Array.from(nextInput);
+		const overflow = overflowChars.length > expected.length && overflowChars.slice(0, expected.length).join('') === expected.join('')
+			? overflowChars.slice(expected.length).join('')
+			: '';
+		const typedLineIndex = r.lineIndex;
 		const prevInput = r.inputValue;
 		let sourceUtf16 = 0;
 		const syntheticOffsets: number[] = [];
@@ -740,7 +1123,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		}
 		const aligned = r.exactCode
 			? { typed: Array.from(nextInput).slice(0, expected.length).join(''), autoConsumedOffsets: [], matchedInput: Array.from(nextInput).slice(0, expected.length), syntheticInputOffsets: [] }
-			: alignOptionalPunctuation(line, nextInput, config.match, syntheticOffsets);
+			: alignOptionalPunctuation(expected.join(''), nextInput, config.match, syntheticOffsets);
 		const next = Array.from(aligned.typed).slice(0, expected.length);
 		const consumedSyntheticInput = new Set(aligned.syntheticInputOffsets);
 		const storedInput = Array.from(nextInput).filter((_character, index) => !consumedSyntheticInput.has(index)).join('');
@@ -749,9 +1132,16 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const isTruncation = storedInput.length < prevInput.length && storedInput === prevInput.slice(0, storedInput.length);
 		if (isTruncation) {
 			if (config.match.backspace || config.match.stopOnError) {
+				const previousTyped = r.typedByOffset.get(rangeKey(r.lineIndex, activeOffset)) ?? r.typed.join('');
 				r.typed = next;
 				r.inputValue = storedInput;
-				r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => (r.starts[r.lineIndex] ?? 0) + offset);
+				r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => lineStart + activeUtf16Offset + offset);
+				setOffsetValue(r.inputsByOffset, rangeKey(r.lineIndex, activeOffset), storedInput);
+				setOffsetValue(r.typedByOffset, rangeKey(r.lineIndex, activeOffset), r.typed.join(''));
+				setOffsetValue(r.autoConsumedByOffset, rangeKey(r.lineIndex, activeOffset), r.autoConsumedOffsets.slice());
+				if (storedInput === '' && previousTyped !== '') r.emptyRangeEndsByOffset.set(activeRangeKey, activeOffset + Array.from(previousTyped).length);
+				else r.emptyRangeEndsByOffset.delete(activeRangeKey);
+				r.autoConsumedOffsets = autoOffsetsForLine(r, r.lineIndex);
 				refreshActivePresentation(r);
 			}
 			return;
@@ -761,7 +1151,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const resultTyped = next;
 		const previousAlignedCount = r.exactCode
 			? Array.from(prevInput).length
-			: alignOptionalPunctuation(line, prevInput, config.match, syntheticOffsets).matchedInput.filter((ch) => ch !== '').length;
+			: alignOptionalPunctuation(expected.join(''), prevInput, config.match, syntheticOffsets).matchedInput.filter((ch) => ch !== '').length;
 		const newMatches = aligned.matchedInput.map((ch, index) => ({ ch, index }))
 			.filter(({ ch }) => ch !== '').slice(previousAlignedCount);
 		for (const { ch: got, index: linePos } of newMatches) {
@@ -774,22 +1164,34 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 				r.correct += 1;
 			} else {
 				r.errors += 1;
-				const word = wordAt(expected, linePos);
+				const word = wordAt(Array.from(line), activeOffset + linePos);
 				if (word !== '') r.mistakes.set(word, (r.mistakes.get(word) ?? 0) + 1);
 			}
 		}
 		r.typed = resultTyped;
 		r.inputValue = storedInput;
-		r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => (r.starts[r.lineIndex] ?? 0) + offset);
+		setOffsetValue(r.inputsByOffset, rangeKey(r.lineIndex, activeOffset), storedInput);
+		setOffsetValue(r.typedByOffset, rangeKey(r.lineIndex, activeOffset), resultTyped.join(''));
+		r.autoConsumedOffsets = aligned.autoConsumedOffsets.map((offset) => lineStart + activeUtf16Offset + offset);
+		setOffsetValue(r.autoConsumedByOffset, rangeKey(r.lineIndex, activeOffset), r.autoConsumedOffsets.slice());
+		r.emptyRangeEndsByOffset.delete(rangeKey(r.lineIndex, activeOffset));
+		r.autoConsumedOffsets = autoOffsetsForLine(r, r.lineIndex);
 		refreshActivePresentation(r);
 
-		if (r.typed.length === expected.length) {
-			const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, r.starts[r.lineIndex], line, r.typed.join(''), config.match);
+		if (lineIsFullyTyped(r, r.lineIndex)) {
+			const fullTyped = typedLineFromRanges(r, r.lineIndex);
+			r.typed = Array.from(fullTyped);
+			const { nonSyntheticCount, nonSyntheticCorrect } = countSegmentProgress(r, r.starts[r.lineIndex], line, fullTyped, config.match);
 			if (!config.match.stopOnError || nonSyntheticCorrect === nonSyntheticCount) {
 				lockLine(r, line, nonSyntheticCorrect, nonSyntheticCount);
 			}
+		} else if (activeOffset > 0 && resultTyped.length >= expected.length && r.lineIndex + 1 < r.lines.length) {
+			// expected is already sliced at activeOffset; the typed length is measured against that suffix.
+			const progress = countSegmentProgress(r, lineStart + activeUtf16Offset, expected.join(''), resultTyped.join(''), config.match);
+			if (!config.match.stopOnError || progress.nonSyntheticCorrect === progress.nonSyntheticCount) advanceSparseLine(r);
 		}
 		checkLimits();
+		if (activeOffset > 0 && overflow !== '' && phase === 'typing' && run === r && r.lineIndex > typedLineIndex) typed(overflow);
 	};
 
 	const snapshot = (): LineSnapshot => {
@@ -800,7 +1202,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const lineCount = current?.lines.length ?? 0;
 		return {
 			phase,
-			chunkIndex: Math.min(done.length, Math.max(chunks.length - 1, 0)),
+			chunkIndex: current?.chunkIndex ?? Math.min(done.length, Math.max(chunks.length - 1, 0)),
 			chunkCount: chunks.length,
 			chunk: current?.chunk ?? null,
 			lines: current?.lines ?? [],
@@ -830,14 +1232,13 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		const chunkResults: ChunkResult[] = allRuns()
 			.filter((r) => r.metricsKnown && r.keystrokes > 0)
 			.map((r) => {
-				const partial = r === run ? r.typed.join('') : '';
 				const completed = done.includes(r);
 				const level = config.level ?? 1;
 				return {
 					chunkId: r.chunk.id,
 					notePath: r.chunk.notePath,
 					contentHash: r.chunk.contentHash,
-					wordsTyped: r.lockedWords + countWords(partial),
+					wordsTyped: r.lockedWords + (completed ? 0 : r.presentation.reduce((sum, line) => sum + (line.status === 'completed' ? 0 : typedWordsInLine(line, false)), 0)),
 					accuracy: accuracy(r.correct, r.keystrokes),
 					errors: r.errors,
 					// With the prompt hidden or cut down (level 3), how much of the chunk came out right in the end.
@@ -891,7 +1292,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			resumedAt = deps.now();
 		},
 		restartChunk(): void {
-			if (!run || phase === 'finished') return;
+			if (!run || phase === 'finished' || done.includes(run)) return;
 			activeMs = run.activeAtStart;
 			keys = createKeyRecorder(restartBaseline.keyTallies);
 			const index = run.chunkIndex;
@@ -911,7 +1312,7 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		enter(): boolean {
 			if (phase === 'finished' || phase === 'paused' || !run || !run.exactCode) return false;
 			const r = run;
-			if (r.lines[r.lineIndex] !== '' || r.lineIndex + 1 >= r.lines.length) return false;
+			if (done.includes(r) || r.presentation.slice(0, r.lineIndex).some((line) => line.status !== 'completed') || r.lines[r.lineIndex] !== '' || r.lineIndex + 1 >= r.lines.length) return false;
 			startTyping();
 			syncTime();
 			checkLimits();
@@ -922,9 +1323,9 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 		setLineLayout(next: LineLayout): void {
 			layout = next;
 			const r = run;
-			if (!r || phase === 'finished') return;
+			if (!r || phase === 'finished' || done.includes(r)) return;
 			for (const future of runs.slice(r.chunkIndex + 1)) {
-				if (future.exactCode) continue;
+				if (future.exactCode || done.includes(future) || future.typedByOffset.size > 0 || future.presentation.some((line) => line.status === 'completed' || line.typedRanges?.length)) continue;
 				const laidFuture = layoutLines(future.chunk.text, next);
 				future.lines = laidFuture.map((line) => line.text);
 				future.starts = laidFuture.map((line) => line.start);
@@ -945,14 +1346,18 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			if (r.exactCode) return;
 			// A line that no longer fits is cut again too, carrying what has been typed onto the new lines.
 			const active = r.lines[r.lineIndex];
-			if (r.typed.length > 0 && next.kind === 'width' && active !== undefined && lineCells(active.trimEnd(), next.spaceCells ?? 1) > next.maxCells) {
+			const activeRanges = [...r.typedByOffset.entries()].filter(([key, text]) => parseRangeKey(key).lineIndex === r.lineIndex && text !== '');
+			const hasSparseActiveProgress = activeRanges.length > 1 || activeRanges.some(([key]) => parseRangeKey(key).start !== 0);
+			if (!hasSparseActiveProgress && r.activeCharacterOffset === 0 && r.typed.length > 0 && next.kind === 'width' && active !== undefined && lineCells(active.trimEnd(), next.spaceCells ?? 1) > next.maxCells) {
 				if (reflowActiveLine(r, next)) {
 					checkLimits();
 					return;
 				}
 			}
 			// Otherwise keep every line up to and including the active one once it has been typed on.
-			const keep = r.typed.length === 0 ? r.lineIndex : r.lineIndex + 1;
+			const activeHasProgress = r.activeCharacterOffset > 0 || [...r.typedByOffset.entries()].some(([key, text]) => parseRangeKey(key).lineIndex === r.lineIndex && text !== '') ||
+				[...r.emptyRangeEndsByOffset.keys()].some((key) => parseRangeKey(key).lineIndex === r.lineIndex);
+			const keep = activeHasProgress ? r.lineIndex + 1 : r.lineIndex;
 			const from = r.starts[keep];
 			const head = r.lines.slice(0, keep);
 			const headStarts = r.starts.slice(0, keep);
@@ -974,6 +1379,82 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			r.presentation.splice(keep, r.presentation.length - keep, ...replacement);
 			refreshActivePresentation(r);
 		},
+		activatePosition(chunkIndex: number, characterOffset: number): boolean {
+			const reopenFinished = phase === 'finished';
+			if ((reopenFinished && (config.preset.kind !== 'none' || !run)) || !Number.isInteger(chunkIndex) || !Number.isInteger(characterOffset)) return false;
+			const target = runs[chunkIndex];
+			if (!target || done.includes(target) || characterOffset < 0 || characterOffset > target.chunk.text.length) return false;
+			const code = target.chunk.text.charCodeAt(characterOffset);
+			const previousCode = target.chunk.text.charCodeAt(characterOffset - 1);
+			if ((code >= 0xdc00 && code <= 0xdfff && previousCode >= 0xd800 && previousCode <= 0xdbff)
+				|| code === 0x0a || code === 0x0d) return false;
+			const lineIndex = target.starts.reduce((found, start, index) => start <= characterOffset ? index : found, 0);
+			const boundedLineIndex = Math.min(lineIndex, Math.max(target.lines.length - 1, 0));
+			if (target.presentation[boundedLineIndex]?.status === 'completed') return false;
+			const lineStart = target.starts[boundedLineIndex] ?? 0;
+			const activeCharacterOffset = Array.from(target.chunk.text.slice(lineStart, characterOffset)).length;
+			if (activeCharacterOffset > Array.from(target.lines[boundedLineIndex] ?? '').length) return false;
+			syncTime();
+			if (run && run !== target) {
+				const oldActive = run.presentation[run.lineIndex];
+				if (oldActive?.status === 'active') oldActive.status = 'pending';
+			}
+			if (target === run) target.activeOffsetsByLine.set(target.lineIndex, target.activeCharacterOffset);
+			target.lineIndex = boundedLineIndex;
+			target.activeCharacterOffset = activeCharacterOffset;
+			target.activeOffsetsByLine.set(target.lineIndex, target.activeCharacterOffset);
+			const activeLine = target.presentation[target.lineIndex];
+			const activeRangeKey = rangeKey(target.lineIndex, target.activeCharacterOffset);
+			let savedTyped = target.typedByOffset.get(activeRangeKey);
+			if (savedTyped === undefined) {
+				for (const [key, text] of target.typedByOffset) {
+					const range = parseRangeKey(key);
+					const chars = Array.from(text);
+					const splitAt = target.activeCharacterOffset - range.start;
+					if (range.lineIndex !== target.lineIndex || splitAt <= 0 || splitAt >= chars.length) continue;
+					const lineStart = target.starts[target.lineIndex] ?? 0;
+					const lineText = target.lines[target.lineIndex] ?? '';
+					const splitOffset = lineStart + utf16OffsetForCodePoints(lineText, target.activeCharacterOffset);
+					const oldAuto = target.autoConsumedByOffset.get(key) ?? [];
+					const right = chars.slice(splitAt).join('');
+					setOffsetValue(target.typedByOffset, key, chars.slice(0, splitAt).join(''));
+					setOffsetValue(target.typedByOffset, activeRangeKey, right);
+					const leftAuto = oldAuto.filter((offset) => offset < splitOffset);
+					const rightAuto = oldAuto.filter((offset) => offset >= splitOffset);
+					setOffsetValue(target.autoConsumedByOffset, key, leftAuto);
+					setOffsetValue(target.autoConsumedByOffset, activeRangeKey, rightAuto);
+					const automatic = new Set(rightAuto);
+					const synthetic = syntheticMaskForText(target, lineStart, lineText);
+					const toRawInput = (start: number, values: string[], auto: Set<number>): string => values.filter((_character, index) => {
+						const cp = start + index;
+						const offset = lineStart + utf16OffsetForCodePoints(lineText, cp);
+						return !auto.has(offset) && !synthetic[cp];
+					}).join('');
+					setOffsetValue(target.inputsByOffset, key, toRawInput(range.start, chars.slice(0, splitAt), new Set(leftAuto)));
+					const rawRight = toRawInput(target.activeCharacterOffset, chars.slice(splitAt), automatic);
+					setOffsetValue(target.inputsByOffset, activeRangeKey, rawRight);
+					savedTyped = right;
+					break;
+				}
+			}
+			if (savedTyped === undefined) {
+				savedTyped = activeLine?.typedRanges?.find((range) => range.start === target.activeCharacterOffset)?.text;
+			}
+			savedTyped ??= '';
+			target.typed = Array.from(savedTyped);
+			target.inputValue = target.inputsByOffset.get(rangeKey(target.lineIndex, target.activeCharacterOffset))
+				?? (target.activeCharacterOffset === 0 ? savedTyped : undefined)
+				?? target.typed.join('');
+			target.autoConsumedOffsets = autoOffsetsForLine(target, target.lineIndex);
+			run = target;
+			refreshActivePresentation(target);
+			if (reopenFinished) {
+				phase = 'typing';
+				endedAt = null;
+				resumedAt = deps.now();
+			} else if (phase === 'typing') resumedAt = deps.now();
+			return true;
+		},
 		tick(): void {
 			syncTime();
 			checkLimits();
@@ -989,8 +1470,11 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 			const characters: CheckpointCharacterState[] = runs.map((r) => {
 				const isDone = done.includes(r);
 				const isActive = r === run;
-				const { typed: typedStr, offset, autoConsumedOffsets } = typedAndOffsetForRun(r, isDone, isActive);
-				if (isActive) activeOffset = offset;
+				const { typed: typedStr, autoConsumedOffsets } = typedAndOffsetForRun(r, isDone, isActive);
+			if (isActive) {
+				const lineStart = r.starts[r.lineIndex] ?? 0;
+				activeOffset = lineStart + utf16OffsetForCodePoints(r.lines[r.lineIndex] ?? '', r.activeCharacterOffset + r.typed.length);
+			}
 				return {
 					chunkId: r.chunk.id,
 					text: r.chunk.text,
@@ -1001,8 +1485,8 @@ export function createLineSession(chunks: Chunk[], config: LineSessionConfig, de
 						keystrokes: r.keystrokes,
 						correctKeystrokes: r.correct,
 						incorrectKeystrokes: r.errors,
-						correctCharacters: r.lockedCorrect + (isActive ? partialCorrect(r) : 0),
-						completedWords: r.lockedWords + (isActive ? countWords(r.typed.join('')) : 0),
+						correctCharacters: r.lockedCorrect + (!isDone ? uncommittedCorrect(r) : 0),
+					completedWords: r.lockedWords + (!isDone ? r.presentation.reduce((sum, line) => sum + (line.status === 'completed' ? 0 : typedWordsInLine(line, false)), 0) : 0),
 					},
 				};
 			});

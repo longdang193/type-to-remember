@@ -421,6 +421,13 @@ function typeChars(session: LineSession, text: string): void {
 	}
 }
 
+function typeInView(input: FakeElement, text: string): void {
+	for (const ch of text) {
+		input.value += ch;
+		input.dispatch('input');
+	}
+}
+
 function makeDeps(): LineSessionDeps {
 	let nowMs = Date.UTC(2026, 9, 22, 10, 0, 0);
 	let ids = 0;
@@ -512,6 +519,10 @@ function getActiveSession(view: PracticeView): LineSession {
 	const session = (view as unknown as { session: LineSession | null }).session;
 	if (!session) throw new Error('Expected active session');
 	return session;
+}
+
+function getActiveCanonicalPosition(view: PracticeView): { chunkIndex: number; offset: number } | null {
+	return (view as unknown as { activeCanonicalPosition(): { chunkIndex: number; offset: number } | null }).activeCanonicalPosition();
 }
 
 function findButton(root: FakeElement, text: string): FakeElement | undefined {
@@ -1448,7 +1459,7 @@ describe('Source-aware Inline sentence practice markers', () => {
 
 		const focused = (view as unknown as { focusedAttempt: { content: { startOffset: number } } }).focusedAttempt;
 		const position = (view as unknown as { activeCanonicalPosition(): { chunkIndex: number; offset: number } | null }).activeCanonicalPosition();
-		expect(focused.content.startOffset).toBe(expectedOffset);
+		expect(focused.content.startOffset).toBe(0);
 		expect(position?.offset).toBe(expectedOffset);
 		const activeSentenceChars = root.querySelectorAll('.ttr-char').filter((char) => char.classList.contains('ttr-inline-sentence-active'));
 		expect(activeSentenceChars.map((char) => char.textContent).join('')).toBe(targetSentence);
@@ -1543,7 +1554,7 @@ describe('Source-aware Inline sentence practice markers', () => {
 		expect(buttons[1]?.classList.contains('ttr-sentence-btn-gutter')).toBe(true);
 	});
 
-	it('activates the selected sentence, replaces the active projection, and focuses its input', async () => {
+	it('activates the selected sentence in the full document and focuses its input', async () => {
 		const markdown = [
 			'Erster Satz bleibt oben. Zweiter Satz folgt direkt danach.',
 			'',
@@ -1556,6 +1567,7 @@ describe('Source-aware Inline sentence practice markers', () => {
 		});
 
 		const session = getActiveSession(view);
+		const sourceChunkTexts = session.document().map((item) => item.chunk.text);
 		const input = root.querySelector('input')!;
 		input.value = 'Erst';
 		input.dispatch('input');
@@ -1564,8 +1576,10 @@ describe('Source-aware Inline sentence practice markers', () => {
 		expect(buttons).toHaveLength(3);
 		buttons[2]!.click();
 		const focused = getActiveSession(view);
-		expect(focused).not.toBe(session);
-		expect(focused.snapshot().chunk?.text).toBe('Dritter Satz ist weiter unten im Dokument.');
+		expect(focused).toBe(session);
+		expect(focused.document().map((item) => item.chunk.text)).toEqual(sourceChunkTexts);
+		expect((view as unknown as { documentProgress: { activeSentenceId: string | null } }).documentProgress.activeSentenceId)
+			.toBe(buttons[2]?.dataset.sentenceAnchorId);
 		expect(doc.activeElement).toBe(root.querySelector('input'));
 		expect(root.querySelectorAll('.ttr-sentence-practise')).toHaveLength(0);
 	});
@@ -1583,7 +1597,8 @@ describe('Source-aware Inline sentence practice markers', () => {
 		expect(buttons[1]?.dataset.pieceId).toBeTruthy();
 		expect(buttons[1]?.dataset.sourceStart).toBeUndefined();
 		buttons[1]!.click();
-		expect(getActiveSession(view).snapshot().chunk?.text).toBe('Second sentence.');
+		expect(getActiveSession(view).snapshot().chunk?.text).toBe(text);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(text.indexOf('Second sentence.'));
 		expect(doc.activeElement).toBe(root.querySelector('input'));
 	});
 
@@ -1765,8 +1780,11 @@ describe('Source-aware Inline sentence practice markers', () => {
 		const item2Btn = wideItems[1]?.querySelector('.ttr-sentence-btn');
 		expect(item2Btn).not.toBeNull();
 		item2Btn!.click();
-		expect(getActiveSession(view).snapshot().chunk?.text).toBe(
+		expect(getActiveSession(view).snapshot().chunk?.text).toContain(
 			'Ordered delivery through sequence numbers continues under the second bullet',
+		);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(
+			getActiveSession(view).snapshot().chunk?.text.indexOf('Ordered delivery through sequence numbers'),
 		);
 		expect(doc.activeElement).toBe(root.querySelector('input'));
 	});
@@ -1904,9 +1922,10 @@ describe('focused sentence attempts', () => {
 		action?.click();
 
 		const focused = getActiveSession(view);
-		expect(focused).not.toBe(main);
-		expect(focused.snapshot().chunk?.text).toBe('Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.');
-		expect(focused.document()[0]?.lines[0]?.charStates.every((state) => state === 'pending')).toBe(true);
+		expect(focused).toBe(main);
+		expect(focused.snapshot().chunk?.text).toBe('Erster Satz bleibt oben. Zweiter Satz folgt direkt danach. Dritter Satz beendet den Absatz.');
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(markdown.indexOf('Zweiter Satz'));
+		expect(focused.document()[0]?.lines[0]?.charStates.slice(0, 4)).toEqual(['correct', 'correct', 'correct', 'correct']);
 		expect(root.querySelector('input')).toBe(mountedInput);
 		expect(doc.activeElement).toBe(mountedInput);
 		expect(mockState.renderMarkdownCalls).toHaveLength(renderedReadOnlyBlockCount);
@@ -1927,14 +1946,14 @@ describe('focused sentence attempts', () => {
 		input.value = 'Fir';
 		input.dispatch('input');
 		input.dispatch('keydown', { key: 'Tab' });
-		expect(getActiveSession(view)).not.toBe(initial);
-		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('Second sentence.')).toBe(true);
+		expect(getActiveSession(view)).toBe(initial);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. '.length);
 		expect(root.querySelector('input')).toBe(input);
 
 		input.value = 'Sec';
 		input.dispatch('input');
 		input.dispatch('keydown', { key: 'Tab', shiftKey: true });
-		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('First sentence.')).toBe(true);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('Fir'.length);
 		expect(input.value).toBe('Fir');
 		expect(root.querySelector('input')).toBe(input);
 
@@ -1957,10 +1976,9 @@ describe('focused sentence attempts', () => {
 		input.value = 'Sentence four.';
 		input.dispatch('input');
 		markers[1]!.click();
-		input.value = 'Sentence two. Sentence three. ';
-		input.dispatch('input');
-
-		expect(getActiveSession(view).snapshot().chunk?.text.startsWith('Sentence five.')).toBe(true);
+		input.value = '';
+		typeInView(input, 'Sentence two. Sentence three. ');
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('Sentence one. Sentence two. Sentence three. Sentence four. '.length);
 		expect(root.querySelector('input')).toBe(input);
 		expect((view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } })
 			.documentProgress.ranges).toContainEqual(expect.objectContaining({ typed: 'Sentence four.', completed: true }));
@@ -1980,14 +1998,14 @@ describe('focused sentence attempts', () => {
 		input.value = 'F';
 		input.dispatch('input');
 
-		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe(1);
 		expect(root.querySelector('.ttr-results')).toBeNull();
 		expect(state.documentProgress.ranges).not.toContainEqual(expect.objectContaining({ typed: 'F', completed: true }));
 
 		input.value = 'First sentence.';
 		input.dispatch('input');
 		expect(root.querySelector('input')).toBe(input);
-		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Third sentence\./);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. Second sentence. '.length);
 	});
 
 	it('does not complete or skip a focused sentence after one character', async () => {
@@ -2000,7 +2018,7 @@ describe('focused sentence attempts', () => {
 		input.value = 'S';
 		input.dispatch('input');
 
-		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Second sentence\./);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. '.length + 1);
 		expect(root.querySelector('.ttr-results')).toBeNull();
 		root.querySelectorAll('.ttr-sentence-btn')[2]?.click();
 		const ranges = (view as unknown as { documentProgress: { ranges: Array<{ typed: string; completed: boolean }> } }).documentProgress.ranges;
@@ -2163,7 +2181,7 @@ describe('focused sentence attempts', () => {
 		expect(root.querySelectorAll('.ttr-doc-paragraph')).toHaveLength(1);
 		afterForwardJump[1]!.click();
 
-		expect(getActiveSession(view).snapshot().chunk?.text).toMatch(/^Second sentence\./);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. '.length);
 		expect(root.querySelectorAll('.ttr-sentence-btn')).toHaveLength(5);
 		expect(root.querySelectorAll('.ttr-doc-paragraph')).toHaveLength(1);
 	});
@@ -2216,8 +2234,8 @@ describe('focused sentence attempts', () => {
 		const second = getActiveSession(view);
 		second.finish();
 		timers[0]?.();
-		expect(getActiveSession(view)).not.toBe(second);
-		expect(getActiveSession(view).snapshot().chunk?.text).toBe('Third sentence.');
+		expect(getActiveSession(view)).toBe(second);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. Second sentence. '.length);
 		expect(root.querySelector('.ttr-results')).toBeNull();
 
 		const input = root.querySelector('input')!;
@@ -2244,7 +2262,8 @@ describe('focused sentence attempts', () => {
 		markers[0]?.click();
 		expect(getActiveSession(view)).toBe(main);
 		markers[1]?.click();
-		expect(getActiveSession(view)).not.toBe(main);
+		expect(getActiveSession(view)).toBe(main);
+		expect(getActiveCanonicalPosition(view)?.offset).toBe('First sentence. '.length);
 	});
 
 	it.each([
@@ -2272,8 +2291,8 @@ describe('focused sentence attempts', () => {
 		const input = inputRun.root.querySelector('input')!;
 		input.value = 'Third sentence.';
 		input.dispatch('input');
-		expect(getActiveSession(inputRun.view)).not.toBe(third);
-		expect(getActiveSession(inputRun.view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(getActiveSession(inputRun.view)).toBe(third);
+		expect(getActiveCanonicalPosition(inputRun.view)?.offset).toBe(0);
 		expect(inputRun.root.querySelector('.ttr-results')).toBeNull();
 
 		const timerRun = await setupView({
@@ -2284,9 +2303,29 @@ describe('focused sentence attempts', () => {
 		const timed = getActiveSession(timerRun.view);
 		timed.finish();
 		timerRun.timers[0]?.();
-		expect(getActiveSession(timerRun.view)).not.toBe(timed);
-		expect(getActiveSession(timerRun.view).snapshot().chunk?.text).toMatch(/^First sentence\./);
+		expect(getActiveSession(timerRun.view)).toBe(timed);
+		expect(getActiveCanonicalPosition(timerRun.view)?.offset).toBe(0);
 		expect(timerRun.root.querySelector('.ttr-results')).toBeNull();
+	});
+
+	it('honors explicit Finish session after sentence navigation', async () => {
+		const { view, root } = await setupView({
+			markdown: 'First sentence. Second sentence. Third sentence.',
+			settings: { inputPosition: 'inline', lineLayout: 'words', level: 1 },
+		});
+		root.querySelectorAll('.ttr-sentence-btn')[1]?.click();
+		const session = getActiveSession(view);
+		const input = root.querySelector('input')!;
+		input.value = 'Sec';
+		input.dispatch('input');
+		session.pause();
+		(view as unknown as { renderOverlay(snap: ReturnType<LineSession['snapshot']>): void }).renderOverlay(session.snapshot());
+
+		findButton(root, 'Finish session')!.click();
+
+		expect(getActiveSession(view)).toBe(session);
+		expect(root.querySelector('.ttr-results')).not.toBeNull();
+		expect(root.querySelector('input')).toBeNull();
 	});
 
 	it('resolves pending sentences from partial overlapping progress ranges across source chunks', async () => {
@@ -2351,7 +2390,7 @@ describe('focused sentence attempts', () => {
 		expect(saved.documentProgress?.ranges.some((range) => range.typed === 'Satz' && !range.completed)).toBe(true);
 
 		const reopened = await h.openView({ path: 'a.md' });
-		expect(getActiveSession(reopened.view).snapshot().chunk?.text).toBe('Satz sechs.');
+		expect(getActiveSession(reopened.view).snapshot().chunk?.text).toContain('Satz sechs.');
 		expect(reopened.root.querySelector('input')?.value).toBe('Satz');
 		expect(reopened.root.querySelector('.ttr-checkpoint-limit')).toBeNull();
 		await reopened.view.onClose();
@@ -2524,7 +2563,11 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		const reopened = await h.openView();
 		const session = getActiveSession(reopened.view);
 		expect(session.snapshot().phase).toBe('paused');
-		expect(session.snapshot().chunk?.text).toMatch(/^Charlie delta echo/);
+		expect(session.snapshot().chunk?.text).toBe('Alpha bravo. Charlie delta echo.');
+		expect(getActiveCanonicalPosition(reopened.view)).toMatchObject({
+			chunkIndex: saved.position.chunkIndex,
+			offset: saved.position.characterOffset,
+		});
 		expect(findButton(reopened.root, 'Resume')).toBeDefined();
 		await reopened.view.onClose();
 	});
@@ -2546,7 +2589,12 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		const reopened = await h.openView();
 		const session = getActiveSession(reopened.view);
 		expect(session.snapshot().phase).toBe('paused');
-		expect(session.snapshot().chunk?.text).toMatch(/^Charlie delta echo/);
+		expect(session.snapshot().chunk?.text).toBe('Alpha bravo. Charlie delta echo.');
+		expect(getActiveCanonicalPosition(reopened.view)?.chunkIndex).toBe(saved.position.chunkIndex);
+		const activePosition = getActiveCanonicalPosition(reopened.view);
+		expect(activePosition?.offset).toBe(
+			(session.document()[activePosition?.chunkIndex ?? -1]?.chunk.text.indexOf('Charlie delta echo.') ?? -1) + 'Cha'.length,
+		);
 		expect(reopened.root.querySelector('input')?.value).toBe('Cha');
 		await reopened.view.onClose();
 	});
@@ -2747,7 +2795,8 @@ describe('PracticeView durable whole-note Inline Copy checkpoints', () => {
 		const targetId = target?.dataset.sentenceAnchorId;
 		target?.click();
 		const focused = getActiveSession(h.view);
-		expect(focused.snapshot().chunk?.text).toBe('Charlie delta.');
+		expect(focused.snapshot().chunk?.text).toBe('Alpha bravo. Charlie delta.');
+		expect(getActiveCanonicalPosition(h.view)?.offset).toBe('Alpha bravo. '.length);
 
 		h.cpTimers.advance(1000);
 		await flushMicrotasks();

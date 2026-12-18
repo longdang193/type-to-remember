@@ -29,7 +29,7 @@ describe('clockSeconds', () => {
 });
 
 describe('progressText', () => {
-	const snap = { chunksDone: 1, chunkCount: 4, wordsDone: 30 };
+	const snap = { chunkIndex: 1, chunksDone: 1, chunkCount: 4, wordsDone: 30 };
 	it('shows the chunk position', () => {
 		expect(progressText({ kind: 'none' }, snap)).toBe('Chunk 2 of 4');
 		expect(progressText({ kind: 'time', seconds: 30 }, snap)).toBe('Chunk 2 of 4');
@@ -39,6 +39,14 @@ describe('progressText', () => {
 		expect(progressText({ kind: 'words', count: 25 }, snap)).toBe('Chunk 2 of 4 · 25 of 25 words');
 	});
 	it('does not run past the last chunk', () => {
-		expect(progressText({ kind: 'none' }, { chunksDone: 4, chunkCount: 4, wordsDone: 0 })).toBe('Chunk 4 of 4');
+		expect(progressText({ kind: 'none' }, { chunkIndex: 3, chunksDone: 4, chunkCount: 4, wordsDone: 0 })).toBe('Chunk 4 of 4');
+	});
+	it('uses the active chunk index when completion order differs from document order', () => {
+		expect(progressText({ kind: 'none' }, { chunkIndex: 0, chunksDone: 2, chunkCount: 4, wordsDone: 0 })).toBe('Chunk 1 of 4');
+		expect(progressText({ kind: 'none' }, { chunkIndex: 3, chunksDone: 1, chunkCount: 4, wordsDone: 0 })).toBe('Chunk 4 of 4');
+	});
+	it('keeps empty and finished positions within the available chunk range', () => {
+		expect(progressText({ kind: 'none' }, { chunkIndex: 0, chunksDone: 0, chunkCount: 0, wordsDone: 0 })).toBe('Chunk 0 of 0');
+		expect(progressText({ kind: 'none' }, { chunkIndex: 99, chunksDone: 4, chunkCount: 4, wordsDone: 0 })).toBe('Chunk 4 of 4');
 	});
 });

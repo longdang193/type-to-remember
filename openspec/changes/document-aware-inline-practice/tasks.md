@@ -448,6 +448,11 @@ review did not execute automated tests or reproduce the complete Congestion
 list-item sequence in Obsidian; the exact combined runtime trigger remains
 unconfirmed.
 
+Follow-up regression coverage also found that sequential typing from a sentence
+selected mid-line reused a stale caret offset when continuing onto the next
+visual line. The transition now starts at the first untyped character on that
+line while retaining earlier gaps as pending.
+
 ### P0 — Correct the session's active position and progress authority
 
 - [ ] Report the active run's original `chunkIndex` independently from
@@ -479,6 +484,9 @@ unconfirmed.
 
 ### Regression proof
 
+- [x] Test sequential typing from a mid-line sentence selection across a visual
+  line wrap, preserve the skipped prefix as pending, and skip an already
+  completed next sentence without moving the caret into the following one.
 - [ ] Reuse the existing Markdown list fixture to test `Congestion` as an
   actual list item: type the prefix, navigate away, inspect marker and per-
   character feedback, return, and verify input and caret restoration. Cover
@@ -499,6 +507,11 @@ unconfirmed.
 - [ ] In Obsidian, verify the full list-item navigation scenario and the
   out-of-order restored-chunk scenario. Automated tests alone do not establish
   native caret placement, marker paint, or retained feedback visibility.
+
+The scratch Obsidian probe verified direct selection of the existing
+`Congestion` list item, partial-word feedback and caret, preservation after
+navigating away and back, and sentence completion/marker disabling. Stop-on-error
+variants, sequential arrival, and the restored-chunk scenario remain open.
 
 Do not add another progress database, renderer-owned progress cache, revision
 history, transaction framework, or broad navigation engine. Fix the active

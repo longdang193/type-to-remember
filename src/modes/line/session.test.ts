@@ -5,7 +5,7 @@ import {
 	parseAttemptCheckpoint,
 	restoreCheckpointState,
 } from '../../core/checkpoint';
-import type { CheckpointConfig } from '../../core/checkpoint';
+import type { AttemptCheckpoint, CheckpointConfig } from '../../core/checkpoint';
 import { chunkSections } from '../../core/chunk/chunk';
 import { DEFAULT_DAY_STARTS_AT, DEFAULT_EXTRACT_OPTIONS, DEFAULT_MATCH_OPTIONS, DEFAULT_THRESHOLDS } from '../../core/defaults';
 import { extractSections } from '../../core/extract/extract';
@@ -65,6 +65,20 @@ function setup(
 		level: over.level,
 	};
 	return { session: createLineSession(chunks, config, makeDeps(clock)), clock };
+}
+
+function restoreSession(chunks: Chunk[], checkpoint: AttemptCheckpoint): LineSession {
+	const parsed = parseAttemptCheckpoint(JSON.stringify(checkpoint));
+	if (!parsed) throw new Error('Expected a valid line checkpoint');
+	return createLineSession(chunks, {
+		preset: { kind: 'none' },
+		layout: { kind: 'words' },
+		match: DEFAULT_MATCH_OPTIONS,
+		thresholds: DEFAULT_THRESHOLDS,
+		dayStartsAt: DEFAULT_DAY_STARTS_AT,
+		source: 'note',
+		restore: restoreCheckpointState(parsed),
+	}, makeDeps(new FakeClock()));
 }
 
 /** Type a string one character at a time, as a real input would. */
@@ -283,13 +297,13 @@ describe('line session', () => {
 		expect(session.toSummary()).toBeNull();
 	});
 
-	it('uses a UTF-16 DOM caret offset after an astral character', () => {
-		const { session } = setup([makeChunk('😀 alpha bravo')]);
-		session.typed('😀');
+	it('uses an absolute code-point cursor after an astral character', () => {
+		const { session } = setup([makeChunk('A🌍B.')]);
+		session.typed('A🌍');
 
 		const activeLine = session.document()[0]?.lines[0];
-		expect(activeLine).toMatchObject({ typed: '😀', cursor: 2 });
-		expect(activeLine?.charStates[0]).toBe('correct');
+		expect(activeLine).toMatchObject({ typed: 'A🌍', cursor: 2 });
+		expect(activeLine?.charStates.slice(0, 2)).toEqual(['correct', 'correct']);
 	});
 
 	it('counts emoji as one character when replacing one ASCII prompt character', () => {
@@ -353,6 +367,351 @@ describe('line session', () => {
 		expect(snap.chunksDone).toBe(1);
 		expect(snap.chunk?.id).toBe('hash1:0');
 		expect(snap.phase).toBe('typing');
+	});
+
+	it('keeps the active chunk index and advances to the first unfinished run after an out-of-order restore', () => {
+		const chunks = [makeChunk(TEN, 0), makeChunk(TEN, 1), makeChunk(TEN, 2)];
+		const { session: initial } = setup(chunks);
+		initial.typed('a');
+		const checkpoint = initial.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		checkpoint.characters[2]!.typed = TEN;
+		checkpoint.characters[2]!.completed = true;
+
+		const restored = createLineSession(chunks, {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note',
+			restore: restoreCheckpointState(checkpoint),
+		}, makeDeps(new FakeClock()));
+		const active = restored.snapshot();
+		expect(active).toMatchObject({ chunkIndex: 0, chunksDone: 1, chunk: { id: 'hash0:0' } });
+		// The document row used by caret and checkpoint positioning follows the actual active run.
+		expect(restored.document()[active.chunkIndex]?.chunk.id).toBe(active.chunk?.id);
+
+		restored.resume();
+		typeChars(restored, TEN);
+		expect(restored.snapshot()).toMatchObject({ chunkIndex: 1, chunksDone: 2, chunk: { id: 'hash1:0' }, phase: 'typing' });
+		typeChars(restored, TEN);
+		expect(restored.snapshot()).toMatchObject({ chunkIndex: 2, chunksDone: 3, chunk: null, phase: 'finished' });
+	});
+
+	it('activates existing runs at canonical mid-line offsets and preserves each input range', () => {
+		const { session, clock } = setup([makeChunk(TEN, 0), makeChunk(TEN, 1)]);
+		typeChars(session, 'alpha bravo charlie delta echo foxt');
+		const attemptId = session.attemptId();
+		const activeSeconds = session.snapshot().activeSeconds;
+		expect(session.activatePosition(1, 35)).toBe(true);
+		expect(session.snapshot()).toMatchObject({ chunkIndex: 1, chunksDone: 0, lineIndex: 1, typed: '' });
+		typeChars(session, 'rot');
+		expect(session.snapshot()).toMatchObject({ chunkIndex: 1, chunksDone: 0, typed: 'rot' });
+		expect(session.activatePosition(0, 31)).toBe(true);
+		expect(session.snapshot()).toMatchObject({ chunkIndex: 0, chunksDone: 0, lineIndex: 1, typed: 'foxt' });
+		expect(session.activatePosition(1, 35)).toBe(true);
+		expect(session.snapshot()).toMatchObject({ chunkIndex: 1, chunksDone: 0, typed: 'rot' });
+		expect(session.attemptId()).toBe(attemptId);
+		clock.advance(2);
+		expect(session.snapshot().activeSeconds).toBeGreaterThanOrEqual(activeSeconds + 2);
+	});
+
+	it('preserves line ranges while jumping forward and backward within one chunk', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'ha');
+		expect(session.activatePosition(0, 31)).toBe(true);
+		typeChars(session, 'foxt');
+		expect(session.activatePosition(0, 3)).toBe(true);
+		expect(session.snapshot().typed).toBe('ha');
+		expect(session.activatePosition(0, 31)).toBe(true);
+		expect(session.snapshot().typed).toBe('foxt');
+		expect(session.document()[0]?.lines.filter((line) => line.status === 'active')).toHaveLength(1);
+	});
+
+	it('keeps chunk UTF-16 offsets separate from mid-line code-point offsets around astral text', () => {
+		const { session } = setup([makeChunk('a😀—b')]);
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'b');
+		const line = session.document()[0]?.lines[0];
+		expect(line).toMatchObject({ typedRanges: [{ start: 2, text: '—b' }], autoConsumedOffsets: [3], cursor: 4 });
+		expect(line?.charStates).toEqual(['pending', 'pending', 'pending', 'correct']);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.position.characterOffset).toBe(5);
+	});
+
+	it('aligns optional punctuation against the active mid-line suffix', () => {
+		const { session } = setup([makeChunk('alpha, bravo! charlie')]);
+		expect(session.activatePosition(0, 7)).toBe(true);
+		typeChars(session, 'bravo charlie');
+		expect(session.document()[0]?.lines[0]).toMatchObject({
+			autoConsumedOffsets: [12],
+			typedRanges: [{ start: 7, text: 'bravo! charlie' }],
+		});
+		expect(session.snapshot().accuracy).toBe(1);
+	});
+
+	it('reactivates the suffix of overlapping progress and counts each canonical character once', () => {
+		const { session } = setup([makeChunk('alpha bravo')]);
+		expect(session.activatePosition(0, 1)).toBe(true);
+		typeChars(session, 'lph');
+		expect(session.activatePosition(0, 2)).toBe(true);
+		expect(session.snapshot()).toMatchObject({ typed: 'ph', inputValue: 'ph' });
+		const line = session.document()[0]?.lines[0];
+		expect(line?.typedRanges).toEqual([{ start: 1, end: 4, text: 'lph' }]);
+		expect(line?.charStates).toEqual(['pending', 'correct', 'correct', 'correct', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending', 'pending']);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.metrics?.correctCharacters).toBe(3);
+	});
+
+	it('clears only the active range on an empty edit and retains key metrics', () => {
+		const { session } = setup([makeChunk('alpha bravo')]);
+		session.typed('al');
+		session.typed('');
+		expect(session.document()[0]?.lines[0]).toMatchObject({ typedRanges: [{ start: 0, end: 2, text: '' }], charStates: Array(11).fill('pending') });
+		expect(session.snapshot().accuracy).toBe(1);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.metrics).toMatchObject({ keystrokes: 2, correctCharacters: 0 });
+	});
+
+	it('keeps a sparse active range and caret through line reflow', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'ha');
+		session.setLineLayout({ kind: 'width', maxCells: 12 });
+		const active = session.document()[0]?.lines.find((line) => line.status === 'active');
+		expect(active).toMatchObject({ typedRanges: [{ start: 3, text: 'ha' }], cursor: 5 });
+		expect(session.document()[0]?.lines.filter((line) => line.status === 'active')).toHaveLength(1);
+	});
+
+	it('does not complete a later line before skipped lines and keeps one active line while jumping', () => {
+		const { session } = setup([makeChunk(TEN)]);
+		const secondLineStart = TEN.indexOf('foxtrot');
+		expect(session.activatePosition(0, secondLineStart)).toBe(true);
+		typeChars(session, 'foxtrot golf hotel india juliet');
+		expect(session.snapshot().chunksDone).toBe(0);
+		expect(session.document()[0]?.lines.filter((line) => line.status === 'active')).toHaveLength(1);
+		expect(session.activatePosition(0, 0)).toBe(true);
+		expect(session.document()[0]?.lines.filter((line) => line.status === 'active')).toHaveLength(1);
+		typeChars(session, 'alpha bravo charlie delta echo ');
+		expect(session.snapshot()).toMatchObject({ chunksDone: 1, phase: 'finished' });
+	});
+
+	it('rejects surrogate-interior and newline offsets without moving the caret', () => {
+		const { session } = setup([makeChunk('a😀\nb')]);
+		const before = session.snapshot();
+		expect(session.activatePosition(0, 2)).toBe(false);
+		expect(session.activatePosition(0, 3)).toBe(false);
+		expect(session.activatePosition(0, 4)).toBe(true);
+		expect(session.snapshot().lineIndex).toBe(1);
+		expect(before.lineIndex).toBe(0);
+	});
+
+	it('restores a sparse checkpoint caret when the typed range cannot be represented in checkpoint text', () => {
+		const chunk = makeChunk('a😀—b');
+		const { session } = setup([chunk]);
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'b');
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		const restored = createLineSession([chunk], {
+			preset: { kind: 'none' }, layout: { kind: 'words' }, match: DEFAULT_MATCH_OPTIONS,
+			thresholds: DEFAULT_THRESHOLDS, dayStartsAt: DEFAULT_DAY_STARTS_AT, source: 'note',
+			restore: restoreCheckpointState(checkpoint),
+		}, makeDeps(new FakeClock()));
+		expect(restored.document()[0]?.lines[0]).toMatchObject({ cursor: 4 });
+		expect(restored.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })?.position.characterOffset).toBe(5);
+		expect(restored.document()[0]?.lines[0]?.typedRanges).toEqual([]);
+	});
+
+	it('serializes only a contiguous checkpoint prefix after jumping from sentence two to sentence six', () => {
+		const text = [
+			'Sentence one.',
+			'Sentence two.',
+			'Sentence three.',
+			'Sentence four.',
+			'Sentence five.',
+			'Sentence six.',
+		].join('\n');
+		const chunk = makeChunk(text);
+		const { session } = setup([chunk]);
+		typeChars(session, 'Sentence one.');
+		typeChars(session, 'Sentence two.');
+		const sixthStart = text.indexOf('Sentence six.');
+		expect(session.activatePosition(0, sixthStart)).toBe(true);
+		typeChars(session, 'Sentence six');
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.typed).toContain('Sentence one.\nSentence two.');
+		for (const skipped of ['Sentence three.', 'Sentence four.', 'Sentence five.', 'Sentence six.']) {
+			expect(checkpoint.characters[0]?.typed).not.toContain(skipped);
+		}
+		checkpoint.documentProgress = {
+			activeSentenceId: 'sentence-six',
+			ranges: [
+				{ rangeId: 'one', chunkId: chunk.id, startOffset: 0, endOffset: 13, typed: 'Sentence one.', completed: true },
+				{ rangeId: 'two', chunkId: chunk.id, startOffset: 14, endOffset: 27, typed: 'Sentence two.', completed: true },
+				{ rangeId: 'six', chunkId: chunk.id, startOffset: sixthStart, endOffset: text.length, typed: 'Sentence six', completed: false },
+			],
+		};
+		expect(checkpoint.documentProgress.ranges.at(-1)).toMatchObject({
+			rangeId: 'six', startOffset: sixthStart, typed: 'Sentence six', completed: false,
+		});
+	});
+
+	it('reactivates an explicitly finished unlimited session and resumes active time from that point', () => {
+		const { session, clock } = setup([makeChunk('alpha bravo')]);
+		session.typed('al');
+		clock.advance(3);
+		session.finish();
+		expect(session.snapshot()).toMatchObject({ phase: 'finished', activeSeconds: 3 });
+		expect(session.activatePosition(0, 6)).toBe(true);
+		expect(session.snapshot()).toMatchObject({ phase: 'typing', inputValue: '' , activeSeconds: 3 });
+		clock.advance(2);
+		session.typed('b');
+		expect(session.snapshot().activeSeconds).toBe(5);
+	});
+
+	it.each([
+		{ preset: { kind: 'time' as const, seconds: 10 }, finish: (session: LineSession, clock: FakeClock) => { session.typed('a'); clock.advance(11); session.tick(); } },
+		{ preset: { kind: 'words' as const, count: 1 }, finish: (session: LineSession, _clock: FakeClock) => typeChars(session, 'alpha') },
+	])('keeps a finished limited exercise closed for preset $preset.kind', ({ preset, finish }) => {
+		const { session, clock } = setup([makeChunk('alpha bravo')], { preset });
+		finish(session, clock);
+		expect(session.snapshot().phase).toBe('finished');
+		expect(session.activatePosition(0, 0)).toBe(false);
+		expect(session.snapshot().phase).toBe('finished');
+	});
+
+	it('hydrates sparse checkpoint ranges, reactivates them, and keeps an empty edit as a tombstone', () => {
+		const text = 'alpha beta gamma';
+		const chunk = makeChunk(text);
+		const original = setup([chunk]).session;
+		typeChars(original, 'alpha');
+		expect(original.activatePosition(0, 6)).toBe(true);
+		typeChars(original, 'be');
+		expect(original.activatePosition(0, 11)).toBe(true);
+		typeChars(original, 'ga');
+		const checkpoint = original.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		checkpoint.position.characterOffset = 8;
+		checkpoint.documentProgress = {
+			activeSentenceId: 'beta',
+			ranges: [
+				{ rangeId: 'alpha', chunkId: chunk.id, startOffset: 0, endOffset: 5, typed: 'alpha', completed: true },
+				{ rangeId: 'beta', chunkId: chunk.id, startOffset: 6, endOffset: 10, typed: 'be', completed: false },
+				{ rangeId: 'gamma', chunkId: chunk.id, startOffset: 11, endOffset: 16, typed: 'ga', completed: false },
+			],
+		};
+		const restored = restoreSession([chunk], checkpoint);
+		restored.resume();
+		const line = restored.document()[0]?.lines[0];
+		expect(restored.snapshot()).toMatchObject({ typed: 'be', inputValue: 'be', accuracy: 1 });
+		expect(line?.typedRanges).toEqual([
+			{ start: 0, end: 5, text: 'alpha' },
+			{ start: 6, end: 8, text: 'be' },
+			{ start: 11, end: 13, text: 'ga' },
+		]);
+		const restoredKeystrokes = restored.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })?.counters.keystrokes;
+		expect(restoredKeystrokes).toBe(checkpoint.counters.keystrokes);
+
+		expect(restored.activatePosition(0, 0)).toBe(true);
+		expect(restored.snapshot().inputValue).toBe('alpha');
+		expect(restored.activatePosition(0, 6)).toBe(true);
+		expect(restored.snapshot().inputValue).toBe('be');
+		restored.typed('');
+		expect(restored.snapshot()).toMatchObject({ typed: '', inputValue: '' });
+		expect(restored.activatePosition(0, 0)).toBe(true);
+		expect(restored.document()[0]?.lines[0]?.typedRanges).toEqual([
+			{ start: 0, end: 5, text: 'alpha' },
+			{ start: 6, end: 8, text: '' },
+			{ start: 11, end: 13, text: 'ga' },
+		]);
+		expect(restored.activatePosition(0, 6)).toBe(true);
+		expect(restored.snapshot().inputValue).toBe('');
+		expect(restored.document()[0]?.lines[0]?.charStates.slice(6, 10)).toEqual(Array(4).fill('pending'));
+		expect(restored.activatePosition(0, 11)).toBe(true);
+		expect(restored.snapshot().inputValue).toBe('ga');
+	});
+
+	it('restores auto-consumed punctuation into sparse input maps without replaying keystrokes', () => {
+		const text = 'alpha—beta gamma';
+		const chunk = makeChunk(text);
+		const original = setup([chunk]).session;
+		original.typed('alphab');
+		const checkpoint = original.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		checkpoint.documentProgress = {
+			activeSentenceId: 'dash',
+			ranges: [{ rangeId: 'dash', chunkId: chunk.id, startOffset: 0, endOffset: 10, typed: 'alpha—b', autoConsumedOffsets: [5], completed: false }],
+		};
+		const restored = restoreSession([chunk], checkpoint);
+		expect(restored.snapshot()).toMatchObject({ typed: 'alpha—b', inputValue: 'alphab' });
+		expect(restored.document()[0]?.lines[0]).toMatchObject({ autoConsumedOffsets: [5] });
+		expect(restored.document()[0]?.lines[0]?.charStates[5]).toBe('pending');
+		expect(restored.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })?.counters.keystrokes)
+			.toBe(checkpoint.counters.keystrokes);
+	});
+
+	it('gives completed checkpoint ranges precedence over later overlapping partial ranges', () => {
+		const chunk = makeChunk('alpha beta');
+		const original = setup([chunk]).session;
+		original.typed('a');
+		const checkpoint = original.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		checkpoint.documentProgress = {
+			activeSentenceId: null,
+			ranges: [
+				{ rangeId: 'complete', chunkId: chunk.id, startOffset: 0, endOffset: 5, typed: 'alpha', completed: true },
+				{ rangeId: 'later-partial', chunkId: chunk.id, startOffset: 0, endOffset: 5, typed: 'zz', completed: false },
+			],
+		};
+		const restored = restoreSession([chunk], checkpoint);
+		expect(restored.document()[0]?.lines[0]?.typedRanges?.[0]).toMatchObject({ start: 0, end: 5, text: 'alpha' });
+		expect(restored.document()[0]?.lines[0]?.charStates.slice(0, 5)).toEqual(Array(5).fill('correct'));
+		expect(restored.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })?.counters.keystrokes)
+			.toBe(checkpoint.counters.keystrokes);
+	});
+
+	it('restores sparse ranges after astral code points using UTF-16 chunk offsets', () => {
+		const text = 'A😀, B';
+		const chunk = makeChunk(text);
+		const original = setup([chunk]).session;
+		expect(original.activatePosition(0, 3)).toBe(true);
+		typeChars(original, ' B');
+		const checkpoint = original.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		checkpoint.documentProgress = {
+			activeSentenceId: 'astral',
+			ranges: [{ rangeId: 'astral', chunkId: chunk.id, startOffset: 3, endOffset: 6, typed: ', B', autoConsumedOffsets: [3], completed: true }],
+		};
+		const restored = restoreSession([chunk], checkpoint);
+		const line = restored.document()[0]?.lines[0];
+		expect(line).toMatchObject({ autoConsumedOffsets: [3], cursor: 5 });
+		expect(line?.typedRanges).toEqual([{ start: 2, end: 5, text: ', B' }]);
+		expect(line?.charStates).toEqual(['pending', 'pending', 'pending', 'correct', 'correct']);
+	});
+
+	it('does not complete or count skipped text until every required character has been typed', () => {
+		const { session } = setup([makeChunk('alpha bravo')]);
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'ha bravo');
+		expect(session.snapshot()).toMatchObject({ chunksDone: 0, chunk: { id: 'hash0:0' }, lineIndex: 0 });
+		expect(session.document()[0]?.lines[0]?.typedRanges).toEqual([{ start: 3, end: 11, text: 'ha bravo' }]);
+		expect(session.toSummary()?.chunks[0]?.completed).toBe(false);
+		expect(session.toSummary()?.chunks[0]?.wordsTyped).toBe(2);
+		const checkpoint = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(checkpoint.characters[0]?.metrics?.correctCharacters).toBe(8);
+		expect(session.activatePosition(0, 0)).toBe(true);
+		typeChars(session, 'alp');
+		expect(session.snapshot()).toMatchObject({ chunksDone: 1, phase: 'finished' });
+		expect(session.toSummary()?.chunks[0]?.completed).toBe(true);
+	});
+
+	it('retains a completed run and its statistics when navigating back to it', () => {
+		const { session } = setup([makeChunk('alpha, bravo', 0), makeChunk('charlie delta', 1)]);
+		typeChars(session, 'alpha bravo');
+		expect(session.snapshot().chunksDone).toBe(1);
+		typeChars(session, 'char');
+		const before = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+
+		expect(session.activatePosition(0, 0)).toBe(false);
+		expect(session.snapshot()).toMatchObject({ chunkIndex: 1, chunksDone: 1, chunk: { id: 'hash1:0' } });
+		expect(session.activatePosition(1, 0)).toBe(true);
+		const after = session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })!;
+		expect(after.characters[0]).toMatchObject({ completed: true, typed: 'alpha, bravo', autoConsumedOffsets: [5] });
+		expect(after.characters[0]?.metrics).toEqual(before.characters[0]?.metrics);
+		expect(after.characters[1]?.typed).toBe('char');
 	});
 
 	it('counts a wrong keystroke against accuracy even after backspacing it', () => {
@@ -1094,6 +1453,17 @@ describe('automatic progression across synthetic structural joins', () => {
 		expect(cp.counters.correctCharacters).toBe(41);
 		expect(summary.netWpm).toBeCloseTo((41 / 5) / (10 / 60), 6);
 		expect(summary.rawWpm).toBeCloseTo((42 / 5) / (10 / 60), 6);
+	});
+
+	it('derives synthetic join masks from UTF-16 chunk positions after astral characters', () => {
+		const chunks = extractedChunks('A😀\n\nB');
+		const { session } = setup(chunks, { layout: { kind: 'width', maxCells: 200 } });
+		expect(chunks[0]?.text).toBe('A😀 B');
+		expect(session.activatePosition(0, 3)).toBe(true);
+		typeChars(session, 'B');
+		expect(session.snapshot()).toMatchObject({ phase: 'typing', accuracy: 1 });
+		expect(session.document()[0]?.lines[0]?.typedRanges).toEqual([{ start: 2, end: 4, text: ' B' }]);
+		expect(session.toCheckpoint({ notePath: 'n.md', markdownFingerprint: fingerprintMarkdown('raw'), config: cpConfig })?.counters.keystrokes).toBe(1);
 	});
 
 	it('advances across excluded read-only blocks and excluded headings, and locks wrapped lines ending on a synthetic join', () => {

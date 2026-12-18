@@ -20,9 +20,10 @@ export function clockSeconds(preset: Preset, activeSeconds: number): number {
 /** Progress text: chunk position, plus words against the target for a word limit. */
 export function progressText(
 	preset: Preset,
-	snap: Pick<LineSnapshot, 'chunksDone' | 'chunkCount' | 'wordsDone'>,
+	snap: Pick<LineSnapshot, 'chunkIndex' | 'chunksDone' | 'chunkCount' | 'wordsDone'>,
 ): string {
-	const chunk = `Chunk ${Math.min(snap.chunksDone + 1, snap.chunkCount)} of ${snap.chunkCount}`;
+	const position = Math.min(Math.max(snap.chunkIndex + 1, 0), snap.chunkCount);
+	const chunk = `Chunk ${position} of ${snap.chunkCount}`;
 	if (preset.kind !== 'words') return chunk;
 	return `${chunk} · ${Math.min(snap.wordsDone, preset.count)} of ${preset.count} words`;
 }
