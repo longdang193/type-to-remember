@@ -10,7 +10,7 @@ import type { LineLayout } from '../../core/types';
 import type { LineDocumentChunk, LineDocumentLine, LineSession, LineSnapshot } from '../../modes/line/session';
 import type { TypingSession } from '../../modes/types';
 import { labelWithHiddenText } from '../a11y';
-import { lineStartOffsets, utf16OffsetForCodePoints } from '../../modes/line/focused-attempt';
+import { lineStartOffsets } from '../../modes/line/focused-attempt';
 import { buildInlineDocument } from './inline-document';
 import { isTypeableInlineBlock, sentenceButtonLabel } from './inline-controls';
 import type {
@@ -28,6 +28,26 @@ const SPACE_CELLS = 1.5;
 
 const PROBE_CHARS = 64;
 const MAX_LAYOUT_PENALTY = 3;
+const TEXT_INDEX_CACHE_SIZE = 8;
+
+interface TextIndex {
+	chars: string[];
+	/** UTF-16 boundaries, including the end-of-line caret. */
+	offsets: number[];
+	charIndexAt: Map<number, number>;
+}
+
+function firstOffsetAtLeast(offsets: readonly number[], target: number): number {
+	let start = 0;
+	let end = offsets.length;
+	while (start < end) {
+		const mid = start + Math.floor((end - start) / 2);
+		if (offsets[mid]! < target) start = mid + 1;
+		else end = mid;
+	}
+	return start;
+}
+
 
 interface InlineLineDom {
 	row: HTMLElement;
@@ -113,6 +133,7 @@ export class LineStage implements Stage {
 	private sourceState: SourceRenderState | null = null;
 	private activeSegKey: string | null = null;
 	private activePrefix = '';
+	private readonly textIndexes = new Map<string, TextIndex>();
 	private liveEdit: { chunkIndex: number; lineId: string; startOffset: number; typedEndOffset: number } | null = null;
 	private inlineCaretSpan: HTMLElement | null = null;
 	private inlineCaretPrompt: HTMLElement | null = null;
@@ -130,8 +151,30 @@ export class LineStage implements Stage {
 	destroy(): void {
 		this.relayoutPending = true;
 		this.liveEdit = null;
+		this.textIndexes.clear();
 		this.sourceState?.component.unload();
 		this.sourceState = null;
+	}
+
+	private textIndex(text: string): TextIndex {
+		const cached = this.textIndexes.get(text);
+		if (cached) return cached;
+		const chars = Array.from(text);
+		const offsets = [0];
+		let offset = 0;
+		const charIndexAt = new Map([[0, 0]]);
+		for (let index = 0; index < chars.length; index++) {
+			offset += chars[index]!.length;
+			offsets.push(offset);
+			charIndexAt.set(offset, index + 1);
+		}
+		const result = { chars, offsets, charIndexAt };
+		if (this.textIndexes.size >= TEXT_INDEX_CACHE_SIZE) {
+			const oldest = this.textIndexes.keys().next().value;
+			if (oldest !== undefined) this.textIndexes.delete(oldest);
+		}
+		this.textIndexes.set(text, result);
+		return result;
 	}
 
 	private line(): LineSession | null {
@@ -600,7 +643,8 @@ export class LineStage implements Stage {
 
 	/** Update the active line and caret without walking or reconciling the rest of the document. */
 	private updateInlineInput(session: LineSession | null, snap: LineSnapshot): void {
-		const active = session?.document()[snap.chunkIndex]?.lines[snap.lineIndex] ?? null;
+		const item = session?.document()[snap.chunkIndex];
+		const active = item?.lines[snap.lineIndex] ?? null;
 
 		if (!this.input) {
 			return;
@@ -637,7 +681,7 @@ export class LineStage implements Stage {
 			const typedChars = Array.from(active.typed);
 			const cursorCodePoints = active.cursor;
 			const typedStart = Math.max(0, cursorCodePoints - typedChars.length);
-			const item = session?.document()[snap.chunkIndex];
+			const activeIndex = this.textIndex(active.text);
 			const projectionStarts = item ? lineStartOffsets(item.chunk.text, item.lines) : null;
 			const lineStart = projectionStarts?.[snap.lineIndex] ?? 0;
 			const auto = new Set(active.autoConsumedOffsets ?? []);
@@ -646,7 +690,7 @@ export class LineStage implements Stage {
 				let result = '';
 				for (let index = 0; index < Math.min(Math.max(0, end - typedStart), typedChars.length); index++) {
 					const lineCharIndex = typedStart + index;
-					const offset = lineStart + utf16OffsetForCodePoints(active.text, lineCharIndex);
+					const offset = lineStart + (activeIndex.offsets[lineCharIndex] ?? active.text.length);
 					if (!auto.has(offset) && !synthetic.has(offset)) result += typedChars[index] ?? '';
 				}
 				return result;
@@ -661,10 +705,10 @@ export class LineStage implements Stage {
 			}
 			const rawValue = Array.from(active.inputValue ?? '');
 			const typedBeforeSegment = typedPrefix(projectionSeg.charStart);
-			const expectedPrefix = Array.from(active.text).slice(0, typedStart).join('');
+			const expectedPrefix = active.text.slice(0, activeIndex.offsets[typedStart] ?? active.text.length);
 			const segTyped = rawValue.slice(Array.from(typedBeforeSegment).length).join('');
 			this.activePrefix = expectedPrefix + typedBeforeSegment;
-			const canonical = this.host.activeCanonicalPosition?.() ?? null;
+			const canonical = this.host.activeCanonicalPosition?.(snap) ?? null;
 			if (!canonical) {
 				this.liveEdit = null;
 				this.activeSegKey = projectionSeg.key;
@@ -696,7 +740,7 @@ export class LineStage implements Stage {
 			const surfaceLineStart = starts?.[surfaceLineIndex];
 			const lineOffset = canonical && surfaceLineStart !== undefined ? canonical.offset - surfaceLineStart : -1;
 			const lineCharOffset = surfaceLine && lineOffset >= 0
-				? Array.from(surfaceLine.text.slice(0, lineOffset)).length
+				? this.textIndex(surfaceLine.text).charIndexAt.get(lineOffset) ?? -1
 				: -1;
 			const surfaceSegments = surfaceLine ? this.sourceDoc.segmentsByLineId.get(surfaceLine.id) ?? [] : [];
 			const surfaceSeg = surfaceSegments.find((seg, index) =>
@@ -705,8 +749,8 @@ export class LineStage implements Stage {
 			if (surfaceChunk && starts && surfaceLine && surfaceLineStart !== undefined && surfaceSeg && segDom && lineCharOffset >= surfaceSeg.charStart) {
 				const localOffset = Math.min(segDom.spans.length, lineCharOffset - surfaceSeg.charStart);
 				this.setInlineCaret(segDom, localOffset);
-				const activeTypedStartUtf16 = utf16OffsetForCodePoints(active.text, typedStart);
-				const activeTypedEndUtf16 = utf16OffsetForCodePoints(active.text, cursorCodePoints);
+				const activeTypedStartUtf16 = activeIndex.offsets[typedStart] ?? active.text.length;
+				const activeTypedEndUtf16 = activeIndex.offsets[cursorCodePoints] ?? active.text.length;
 				const activeStartOffset = canonical.offset - (activeTypedEndUtf16 - activeTypedStartUtf16);
 				const activeTypedEndOffset = canonical.offset;
 				const prev = this.liveEdit;
@@ -716,7 +760,7 @@ export class LineStage implements Stage {
 					prev.startOffset === activeStartOffset
 					? prev.typedEndOffset
 					: activeTypedEndOffset;
-				this.updateCanonicalCharacterFeedback(active, activeStartOffset, activeTypedStartUtf16, activeTypedEndOffset, prevTypedEndOffset, surfaceChunk, starts);
+				this.updateCanonicalCharacterFeedback(active, activeIndex, activeStartOffset, activeTypedStartUtf16, activeTypedEndOffset, prevTypedEndOffset, surfaceChunk, starts);
 				this.liveEdit = {
 					chunkIndex: canonical.chunkIndex,
 					lineId: active.id,
@@ -792,11 +836,27 @@ export class LineStage implements Stage {
 	private updateActiveSentenceAt(lineId: string, charOffset: number): void {
 		if (this.sourceDoc?.status !== 'ready' || !this.sourceState) return;
 		const candidates = this.rangesByLine.get(lineId) ?? [];
-		const finalRangeEnd = Math.max(...candidates.map(({ range }) => range.lineCharEnd), -1);
-		const active = candidates.find(({ range }) => charOffset >= range.lineCharStart && charOffset < range.lineCharEnd)?.anchor
-			?? (charOffset === finalRangeEnd ? candidates.find(({ range }) => range.lineCharEnd === finalRangeEnd)?.anchor : null)
-			?? candidates.filter(({ range }) => range.lineCharEnd < charOffset).sort((a, b) => b.range.lineCharEnd - a.range.lineCharEnd)[0]?.anchor
-			?? null;
+		let active: InlineDocumentAnchor | null = null;
+		let last: InlineDocumentAnchor | null = null;
+		let lastEnd = -1;
+		let previous: InlineDocumentAnchor | null = null;
+		let previousEnd = -1;
+		for (const { anchor, range } of candidates) {
+			const end = range.lineCharEnd;
+			if (charOffset >= range.lineCharStart && charOffset < end) {
+				active = anchor;
+				break;
+			}
+			if (end > lastEnd) {
+				last = anchor;
+				lastEnd = end;
+			}
+			if (end < charOffset && end > previousEnd) {
+				previous = anchor;
+				previousEnd = end;
+			}
+		}
+		active ??= charOffset === lastEnd ? last : previous;
 		if (active?.id === this.activeSentenceId) return;
 		this.clearActiveSentenceDecoration();
 		if (!active) return;
@@ -816,6 +876,7 @@ export class LineStage implements Stage {
 
 	private updateCanonicalCharacterFeedback(
 		active: LineDocumentLine,
+		activeIndex: TextIndex,
 		activeStartOffset: number,
 		activeTypedStartUtf16: number,
 		activeTypedEndOffset: number,
@@ -826,7 +887,6 @@ export class LineStage implements Stage {
 		const sourceDoc = this.sourceDoc;
 		const updateEndOffset = Math.max(activeTypedEndOffset, prevTypedEndOffset);
 		if (updateEndOffset <= activeStartOffset || sourceDoc?.status !== 'ready') return;
-		const activeChars = Array.from(active.text);
 		for (let lineIdx = 0; lineIdx < surfaceChunk.lines.length; lineIdx++) {
 			const line = surfaceChunk.lines[lineIdx];
 			const lineStart = surfaceStarts[lineIdx];
@@ -836,35 +896,33 @@ export class LineStage implements Stage {
 			this.refreshSentenceMarkers(line.id);
 			const segments = sourceDoc.segmentsByLineId.get(line.id) ?? [];
 			if (segments.length === 0) continue;
-			const sourceOffsets: number[] = [];
-			let sourceOffset = lineStart;
-			for (const character of line.text) {
-				sourceOffsets.push(sourceOffset);
-				sourceOffset += character.length;
-			}
-			const surfaceChars = Array.from(line.text);
+			const surfaceIndex = this.textIndex(line.text);
+			const from = firstOffsetAtLeast(surfaceIndex.offsets, activeStartOffset - lineStart);
+			const to = firstOffsetAtLeast(surfaceIndex.offsets, updateEndOffset - lineStart);
 			for (const segment of segments) {
 				const dom = this.sourceState?.segments.get(segment.key);
 				if (!dom) continue;
-				for (let local = 0; local < dom.spans.length; local++) {
-					const surfaceCharIndex = segment.charStart + local;
-					const charOffset = sourceOffsets[surfaceCharIndex];
-					if (charOffset === undefined || charOffset < activeStartOffset || charOffset >= updateEndOffset) continue;
+				const start = Math.max(from, segment.charStart);
+				const end = Math.min(to, segment.charStart + dom.spans.length);
+				for (let index = start; index < end; index++) {
+					const charOffset = lineStart + surfaceIndex.offsets[index]!;
+					const local = index - segment.charStart;
 					if (charOffset >= activeTypedEndOffset) {
 						this.setSourceCharacterState(dom, local, 'pending');
 						continue;
 					}
-					const activeCharIndex = Array.from(active.text.slice(0, activeTypedStartUtf16 + (charOffset - activeStartOffset))).length;
-					if (surfaceChars[surfaceCharIndex] !== activeChars[activeCharIndex]) continue;
-					this.setSourceCharacterState(dom, local, active.charStates[activeCharIndex] ?? 'pending');
+					const activeChar = activeIndex.charIndexAt.get(activeTypedStartUtf16 + charOffset - activeStartOffset);
+					if (activeChar === undefined || surfaceIndex.chars[index] !== activeIndex.chars[activeChar]) continue;
+					this.setSourceCharacterState(dom, local, active.charStates[activeChar] ?? 'pending');
 				}
 			}
 		}
 	}
 
 	private setInlineCaret(line: Pick<InlineLineDom, 'prompt' | 'spans'>, index: number): void {
-		this.clearInlineCaret();
 		const span = line.spans[index];
+		if (span ? this.inlineCaretSpan === span : this.inlineCaretPrompt === line.prompt) return;
+		this.clearInlineCaret();
 		if (span) {
 			span.addClass('ttr-inline-caret-before');
 			this.inlineCaretSpan = span;
@@ -1369,11 +1427,14 @@ export class LineStage implements Stage {
 	private updateSentenceMarker(button: HTMLButtonElement, anchor: InlineDocumentAnchor): void {
 		const complete = this.isSentenceComplete(anchor);
 		const correctable = complete && (this.host.canCorrectSentence?.(anchor) ?? false);
-		button.disabled = complete && !correctable;
+		const disabled = complete && !correctable;
+		if (button.disabled !== disabled) button.disabled = disabled;
 		const label = correctable ? `Correct errors: ${anchor.text}` : sentenceButtonLabel(anchor.text);
-		button.setAttribute('aria-label', label);
-		button.setAttribute('title', label);
-		button.toggleClass('ttr-sentence-correctable', correctable);
+		if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+		if (button.getAttribute('title') !== label) button.setAttribute('title', label);
+		if (button.classList.contains('ttr-sentence-correctable') !== correctable) {
+			button.toggleClass('ttr-sentence-correctable', correctable);
+		}
 	}
 
 	private updateSentenceMarkerStates(dom: InlineSegDom): void {

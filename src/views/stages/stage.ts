@@ -3,7 +3,7 @@ import type { MatchOptions, Chunk } from '../../core/types';
 import type { LineLayout } from '../../core/types';
 import type { PluginSettings, LineLevel } from '../../core/settings';
 import type { TypingSession } from '../../modes/types';
-import type { LineDocumentChunk } from '../../modes/line/session';
+import type { LineDocumentChunk, LineSnapshot } from '../../modes/line/session';
 import type { InlineDocumentAnchor } from './inline-document';
 
 /** What a stage may ask of the practice view that hosts it. */
@@ -22,7 +22,7 @@ export interface StageHost {
 	/** Keep the stable document surface laid out at the active pane width. */
 	setDocumentSurfaceLayout?(layout: LineLayout): void;
 	/** Canonical chunk occurrence and UTF-16 caret offset for the active projection. */
-	activeCanonicalPosition?(): { chunkIndex: number; offset: number } | null;
+	activeCanonicalPosition?(snapshot: Pick<LineSnapshot, 'chunkIndex' | 'lineIndex'>): { chunkIndex: number; offset: number } | null;
 	/** Render read-only Markdown using Obsidian's native renderer and note context. */
 	renderMarkdown?(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void>;
 	/** Notify the host when source-aware Inline mapping needs a local Inline text view. */
